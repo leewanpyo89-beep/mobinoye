@@ -109,9 +109,9 @@ async function post<T>(target: Target, action: string, args: Record<string, unkn
 
 export async function fetchDashboard(conn: Conn): Promise<Dashboard> {
   const sentAt = Date.now();
-  const res = await post<Dashboard & { ok: true }>(conn, 'dashboard');
+  const res = await post<Dashboard & { ok: true; ms?: number }>(conn, 'dashboard');
   syncClock(res.serverNow, sentAt, Date.now());
-  const { ok: _ok, ...data } = res;
+  const { ok: _ok, ms: _ms, ...data } = res; // ms: 서버 안에서 걸린 시간(화면에는 안 씀)
   return normalizeDashboard(data);
 }
 

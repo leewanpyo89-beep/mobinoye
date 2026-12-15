@@ -55,6 +55,7 @@ class FakeRange {
   getNumColumns() { return this.nc; }
   getValues() {
     this.sh.ss.stats.reads++;
+    this.sh.ss.stats.ops.push('R ' + this.sh.name); // 읽기·쓰기 순서(쓰기 뒤에 다시 읽는지 확인용)
     const out = [];
     for (let i = 0; i < this.nr; i++) {
       const row = [];
@@ -72,6 +73,7 @@ class FakeRange {
       throw new Error('setValues 크기가 범위와 달라요');
     }
     this.sh.ss.stats.writes++;
+    this.sh.ss.stats.ops.push('W ' + this.sh.name);
     for (let i = 0; i < this.nr; i++) {
       for (let j = 0; j < this.nc; j++) {
         let v = values[i][j];
@@ -119,6 +121,16 @@ class FakeSheet {
     for (const row of this.vals) for (let c = row.length - 1; c >= m; c--) if (!isEmpty(row[c])) { m = c + 1; break; }
     return m;
   }
+  /** getSheetValues(1, 1, -1, -1): 데이터가 있는 범위 값을 한 번에(-1은 마지막 줄·칸). 빈 탭이면 범위 오류 */
+  getSheetValues(r, c, nr, nc) {
+    if (nr === -1) nr = this.getLastRow() - r + 1;
+    if (nc === -1) nc = this.getLastColumn() - c + 1;
+    return new FakeRange(this, r, c, nr, nc).getValues();
+  }
+  /** 데이터가 있는 범위(A1부터 마지막 줄·칸까지). 빈 탭이면 A1 한 칸 */
+  getDataRange() {
+    return new FakeRange(this, 1, 1, Math.max(this.getLastRow(), 1), Math.max(this.getLastColumn(), 1));
+  }
   getRange(a, b, c, d) {
     if (typeof a === 'string') {
       const m = a.match(/^([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$/);
@@ -158,7 +170,7 @@ class FakeSheet {
 
 class FakeSpreadsheet {
   constructor() {
-    this.stats = { reads: 0, writes: 0, deletes: 0 };
+    this.stats = { reads: 0, writes: 0, deletes: 0, ops: [] };
     this.sheets = [new FakeSheet(this, '시트1')];
   }
   getSheetByName(n) { return this.sheets.find((s) => s.name === n) || null; }
@@ -178,7 +190,7 @@ class FakeSpreadsheet {
 
 function makeServer({ secret = SECRET, now = kst('2026-12-15T12:00:00') } = {}) {
   const clock = { now };
-  const state = { ss: new FakeSpreadsheet(), props: new Map(), cache: new Map(), lockBusy: false, lockHeld: false, lockTries: 0, logs: [] };
+  const state = { ss: new FakeSpreadsheet(), props: new Map(), cache: new Map(), cacheCalls: 0, cachePutFail: false, lockBusy: false, lockHeld: false, lockTries: 0, logs: [] };
   if (secret !== null) state.props.set('SECRET_TOKEN', secret);
 
   const MimeType = { JSON: 'application/json', TEXT: 'text/plain' };
@@ -218,6 +230,19 @@ function makeServer({ secret = SECRET, now = kst('2026-12-15T12:00:00') } = {}) 
           state.cache.set(k, { v: String(v), exp: clock.now + sec * 1000 });
         },
         remove(k) { state.cache.delete(k); },
+        getAll(keys) {
+          state.cacheCalls++;
+          const out = {};
+          for (const k of keys) { const v = this.get(k); if (v !== null) out[k] = v; }
+          return out;
+        },
+        putAll(obj, ttl = 600) {
+          state.cacheCalls++;
+          if (state.cachePutFail) throw new Error('캐시 쓰기 실패(시험)');
+          // 진짜 캐시는 UTF-8로 두므로 짝 잃은 서로게이트는 깨진다(이모지를 가르면 안 됨)
+          for (const [k, v] of Object.entries(obj)) this.put(k, String(v).replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, '\ufffd'), ttl);
+        },
+        removeAll(keys) { for (const k of keys) state.cache.delete(k); },
       }),
     },
     ContentService: {
@@ -282,6 +307,7 @@ function makeServer({ secret = SECRET, now = kst('2026-12-15T12:00:00') } = {}) 
       sh.fmts[r - 1][c] = '@';
       sh.vals[r - 1][c] = v;
     }
+    ctx.onEdit({ range: { getSheet: () => sh } }); // 사람이 시트에서 고치면 단순 트리거가 온다
   };
   const appendDirect = (name, obj) => {
     const r = Math.max(sheet(name).getLastRow(), 1) + 1;
@@ -343,7 +369,7 @@ test('정적 검사: 금지 API·전역 이름·문법·매니페스트', () => 
     for (const m of code.matchAll(/^function\s+([A-Za-z0-9_$]+)\s*\(/gm)) {
       ok(!seen.has(m[1]), `함수 이름 겹침: ${m[1]} (${seen.get(m[1])}, ${file})`);
       seen.set(m[1], file);
-      if (!m[1].endsWith('_')) ok(['doGet', 'doPost', 'setup'].includes(m[1]), '공개 함수가 되면 안 됨: ' + m[1]);
+      if (!m[1].endsWith('_')) ok(['doGet', 'doPost', 'setup', 'onEdit'].includes(m[1]), '공개 함수가 되면 안 됨: ' + m[1]);
     }
     for (const m of code.matchAll(/^(?:var|let|const)\s+([A-Za-z0-9_$]+)/gm)) {
       ok(!seen.has('var:' + m[1]), `전역 변수 겹침: ${m[1]}`);
@@ -485,8 +511,9 @@ test('setup: 토큰 없을 때 안내, 첫 시트에 내용이 있으면 이름�
 test('dashboard: 모양과 기본값', () => {
   const s = ready();
   const d = good(s.api('dashboard'));
-  eq(Object.keys(d).sort(), ['checks', 'commands', 'dayKey', 'items', 'materials', 'nextDailyReset', 'nextWeeklyReset',
+  eq(Object.keys(d).sort(), ['checks', 'commands', 'dayKey', 'items', 'materials', 'ms', 'nextDailyReset', 'nextWeeklyReset',
     'ok', 'pc', 'prep', 'serverNow', 'settings', 'weekKey']);
+  ok(Number.isInteger(d.ms) && d.ms >= 0, 'ms: 서버 안에서 걸린 시간');
   eq(d.serverNow, s.clock.now);
   eq(d.dayKey, 'D2026-12-15');
   eq(d.weekKey, 'W2026-12-14');
@@ -1038,7 +1065,7 @@ test('pairStart / pairClaim: 일회용, 5분, 토큰 없이', () => {
   // 토큰 없이 받기
   const claim = good(s.call({ action: 'pairClaim', code: p.code }));
   eq(claim.token, SECRET);
-  eq(Object.keys(claim).sort(), ['ok', 'token']);
+  eq(Object.keys(claim).sort(), ['ms', 'ok', 'token']);
   err(s.call({ action: 'pairClaim', code: p.code }), 'not_found', '두 번째는 안 됨');
   // 소문자·공백·하이픈 섞여도 됨
   const p2 = good(s.api('pairStart'));
@@ -1168,7 +1195,7 @@ test('server_error: 예외 내용·스택은 응답에 안 나감', () => {
   err(res, 'server_error');
   ok(!JSON.stringify(res).includes(leak));
   ok(!JSON.stringify(res).includes('at line'));
-  eq(Object.keys(res).sort(), ['error', 'message', 'ok']);
+  eq(Object.keys(res).sort(), ['error', 'message', 'ms', 'ok']);
   ok(s.state.logs.some((l) => l.includes('처리 중 예외')));
   ok(s.state.logs.every((l) => !l.includes(leak)), '실행 기록에서도 긴 ID 모양은 가림');
 });
@@ -1646,6 +1673,289 @@ test('runnerSync: 점호·노동·교환 준비에 준비물을 주고, 퇴근�
   addCmd(s, 'cmd-prep-02', '준비');
   addCmd(s, 'cmd-stop-01', '퇴근');
   eq(cmdRow(s, 'cmd-prep-02')['상태'], '취소');
+});
+
+test('runnerPoll claim: 대기 지시가 있으면 확인하면서 바로 접수, 없으면 잠금 없이 캐시만', () => {
+  const s = ready();
+  const body = (o = {}) => ({ runnerId: RID, startedAt: kst('2026-12-15T08:00:00'), status: st(), claim: true, ...o });
+  sync(s, true); // 대기 표시를 시트로 맞춤
+  const tries = s.state.lockTries;
+  let p = good(s.api('runnerPoll', body()));
+  eq([p.waiting, p.sync], [false, undefined]);
+  eq(s.state.lockTries, tries, '대기 지시가 없으면 잠금을 안 잡음');
+  addCmd(s, 'cmd-roll-01', '점호');
+  p = good(s.api('runnerPoll', body()));
+  eq(p.waiting, true);
+  eq([p.sync.command.id, p.sync.command.status], ['cmd-roll-01', '진행']);
+  ok(p.sync.prep && Array.isArray(p.sync.prep.names), '점호엔 준비물 이름도');
+  eq(p.sync.settings.modelRollCall, 'haiku', '설정도');
+  eq(typeof p.sync.serverNow, 'number');
+  eq(cmdRow(s, 'cmd-roll-01')['상태'], '진행');
+  eq(pcVal(s, '현재작업id'), 'cmd-roll-01');
+  eq(good(s.api('runnerPoll', {})).waiting, false, '접수한 뒤엔 대기 표시가 내려감');
+  result(s, 'cmd-roll-01', null);
+  // claim 없이 보낸 확인(작업 중 확인)은 접수하지 않음
+  addCmd(s, 'cmd-stop-01', '퇴근');
+  p = good(s.api('runnerPoll', {}));
+  eq([p.waiting, p.stopWaiting, p.sync], [true, true, undefined]);
+  eq(cmdRow(s, 'cmd-stop-01')['상태'], '대기');
+  // 실행기 인자가 틀리면 접수하지 않고 bad_request, 잠금을 못 잡으면 busy(다음 확인에서 다시)
+  err(s.api('runnerPoll', body({ runnerId: 'x y' })), 'bad_request');
+  s.state.lockBusy = true;
+  err(s.api('runnerPoll', body()), 'busy');
+  s.state.lockBusy = false;
+  eq(cmdRow(s, 'cmd-stop-01')['상태'], '대기');
+  eq(s.state.lockHeld, false);
+  eq(good(s.api('runnerPoll', body())).sync.command.id, 'cmd-stop-01');
+});
+
+test('빠르게: 한 요청에서 같은 탭은 한 번만 읽고, 쓰기 요청은 다 읽은 뒤에 씀', () => {
+  const s = ready();
+  const ops = (fn) => {
+    const stats = s.state.ss.stats;
+    const a = stats.ops.length;
+    fn();
+    return stats.ops.slice(a);
+  };
+  const readsOf = (list) => list.filter((o) => o[0] === 'R').map((o) => o.slice(2));
+  const readAfterWrite = (list) => {
+    const firstW = list.findIndex((o) => o[0] === 'W');
+    return firstW >= 0 && list.slice(firstW).some((o) => o[0] === 'R');
+  };
+  const once = (list, msg) => {
+    const r = readsOf(list);
+    eq(r.length, new Set(r).size, msg + ': 같은 탭을 두 번 읽음 ' + r.join(','));
+  };
+  // 대시보드: 항목·재료·체크·PC상태·명령·설정 한 번씩(예전엔 체크·PC상태·설정을 두 번씩)
+  let o = ops(() => good(s.api('dashboard')));
+  eq(readsOf(o).sort(), ['PC상태', '명령', '설정', '재료', '체크', '항목'].sort());
+  // 놀 때 접수: 명령·설정·PC상태만, 쓰기는 읽기를 다 한 뒤
+  o = ops(() => sync(s, true));
+  eq(readsOf(o).sort(), ['PC상태', '명령', '설정'].sort());
+  ok(!readAfterWrite(o), '쓴 뒤에 다시 읽으면 느림: ' + o.join(','));
+  // 점호 접수: 준비물까지 읽어도 한 번씩, 쓰기는 끝에
+  addCmd(s, 'cmd-roll-01', '점호');
+  o = ops(() => sync(s, true));
+  once(o, '점호 접수');
+  ok(!readAfterWrite(o), '점호 접수: ' + o.join(','));
+  // 점호 결과(오늘 두 번째): 판정에 쓰는 표를 먼저 읽고 끝에 씀
+  yesterday(s, '2026-12-15 05:40:10', BASE);
+  result(s, 'cmd-roll-01', rc(kst('2026-12-15T11:50:00'), { ...BASE }));
+  addCmd(s, 'cmd-roll-02', '점호');
+  sync(s, true);
+  o = ops(() => result(s, 'cmd-roll-02', rc(kst('2026-12-15T11:59:00'), { ...BASE, logs: 520 })));
+  once(o, '점호 결과');
+  ok(!readAfterWrite(o), '점호 결과: ' + o.join(','));
+  // 진행도: 명령·PC상태 한 번씩, 쓰기는 끝에
+  addCmd(s, 'cmd-labor-1', '노동');
+  sync(s, true);
+  o = ops(() => good(s.api('runnerProgress', { id: 'cmd-labor-1', progress: '경갑 3/30' })));
+  eq(readsOf(o).sort(), ['PC상태', '명령'].sort());
+  ok(!readAfterWrite(o), '진행도: ' + o.join(','));
+  // 작업분 기록: 길어지는 기준값 탭은 머리글만 읽고 붙임
+  for (let i = 0; i < 40; i++) s.appendDirect('기준값', { '기준종류': '작업', '기간키': 'D2026-12-14', '종류': '채집', '통나무': '1' });
+  const snapAt = (logs) => ({ items: { '통나무': logs, '생가죽': 0, '상급 생가죽': 0, '상급 생가죽+': 0 }, gold: 10 });
+  const before = s.rows('기준값').length;
+  o = ops(() => good(s.api('runnerWork', { id: 'cmd-labor-1', kind: '채집', startedAt: s.clock.now - 60000, endedAt: s.clock.now, before: snapAt(10), after: snapAt(30) })));
+  eq(readsOf(o), ['설정', '기준값']);
+  eq(s.rows('기준값').length, before + 1);
+  eq(s.rows('기준값').at(-1)['통나무'], '20');
+});
+
+test('빠르게: 마지막 재료는 점호 저장 뒤 캐시에서, 캐시가 없으면 재료 탭 끝 30줄만', () => {
+  const s = ready();
+  const t = (ms) => s.ctx.kstText_(ms);
+  // 시각 순으로 쌓인 재료 60줄(끝 30줄 안에서는 순서가 조금 뒤섞여도 가장 늦은 시각)
+  for (let i = 0; i < 60; i++) {
+    const at = kst('2026-12-15T06:00:00') + (i === 58 ? 59 : i === 59 ? 58 : i) * 60000;
+    s.appendDirect('재료', { '시각': t(at), '게임일': 'D2026-12-15', '통나무': String(i), '골드': '7' });
+  }
+  const readsOf = (fn) => {
+    const stats = s.state.ss.stats;
+    const a = stats.ops.length;
+    fn();
+    return stats.ops.slice(a).filter((o) => o === 'R 재료').length;
+  };
+  let d;
+  eq(readsOf(() => { d = good(s.api('dashboard')); }), 2, '머리글 + 끝 30줄');
+  eq([d.materials.logs, d.materials.at], [58, kst('2026-12-15T06:59:00')]);
+  // 점호 결과를 저장하면 캐시에 들어가서 다음부터 재료 탭을 안 읽음
+  addCmd(s, 'cmd-roll-01', '점호');
+  sync(s, true);
+  const bag = { '야채볶음': 2, '통나무': 500 };
+  result(s, 'cmd-roll-01', rc(kst('2026-12-15T11:59:40'), { ...BASE }, { bagItems: bag }));
+  eq(readsOf(() => { d = good(s.api('dashboard')); }), 0, '캐시에서');
+  eq([d.materials.logs, d.materials.at, d.materials.bagItems], [500, kst('2026-12-15T11:59:40'), bag]);
+  eq(readsOf(() => sync(s, true, {}, { holding: ['cmd-labor-x'] })), 0, '노동 중 접수(준비물)도 캐시에서');
+  // 캐시를 지워도 시트에서 같은 값
+  s.state.cache.delete('mbny.mat.latest');
+  const d2 = good(s.api('dashboard'));
+  eq(d2.materials, d.materials, '캐시와 시트가 같은 값');
+  // 늦게 온 더 이른 기록은 캐시의 더 늦은 기록을 덮지 않음
+  result(s, 'cmd-roll-01', rc(kst('2026-12-15T12:01:00'), { ...BASE, logs: 600 }));
+  s.clock.now += 60_000;
+  result(s, 'cmd-roll-01', rc(kst('2026-12-15T11:58:00'), { ...BASE, logs: 400 }));
+  eq(good(s.api('dashboard')).materials.logs, 600);
+  // 캐시에 못 넣으면 버전을 지워서 옛 값을 못 쓰고 시트를 읽게 함
+  const realPut = s.state.cache.set.bind(s.state.cache);
+  s.state.cache.set = (k, v) => { if (k === 'mbny.mat.latest') throw new Error('too big'); return realPut(k, v); };
+  result(s, 'cmd-roll-01', rc(kst('2026-12-15T12:02:30'), { ...BASE, logs: 700 }));
+  s.state.cache.set = realPut;
+  eq(s.state.cache.has('mbny.tv.재료'), false, '재료 버전을 지움');
+  eq(good(s.api('dashboard')).materials.logs, 700);
+  // 재료를 손으로 고치면(onEdit) 바로 보임
+  const lastRow = s.rows('재료').at(-1)._row;
+  s.writeDirect('재료', lastRow, { '통나무': '777' });
+  eq(good(s.api('dashboard')).materials.logs, 777);
+});
+
+// 표 캐시 테스트 도우미: 캐시 탭을 시트에서 읽었는지, 캐시 없이 읽은 답(비교용)
+const CACHED_TABS = ['항목', '설정', '체크', 'PC상태', '명령'];
+const pickDash = (d) => ({ items: d.items, checks: d.checks, pc: d.pc, commands: d.commands, settings: d.settings, prep: d.prep });
+function cacheProbe(s) {
+  const run = (fn) => {
+    const stats = s.state.ss.stats;
+    const a = stats.ops.length;
+    const res = fn();
+    const reads = stats.ops.slice(a).filter((o) => o[0] === 'R').map((o) => o.slice(2)).filter((n) => CACHED_TABS.includes(n));
+    return { res, reads: [...new Set(reads)].sort() };
+  };
+  const dash = () => run(() => pickDash(good(s.api('dashboard'))));
+  const truth = () => {
+    const keep = s.ctx.TCACHE_TABS_;
+    s.ctx.TCACHE_TABS_ = [];
+    try {
+      return pickDash(good(s.api('dashboard')));
+    } finally {
+      s.ctx.TCACHE_TABS_ = keep;
+    }
+  };
+  return { run, dash, truth };
+}
+
+test('빠르게: 표 캐시 — 두 번째 새로고침은 캐시에서, 앱·실행기·손으로 고친 건 바로 보임', () => {
+  const s = ready();
+  const { dash, truth } = cacheProbe(s);
+  let r = dash();
+  eq(r.reads, [...CACHED_TABS].sort(), '처음은 시트에서 읽어 캐시에 넣음');
+  r = dash();
+  eq(r.reads, [], '두 번째는 캐시에서');
+  eq(r.res, truth(), '캐시에서 꺼내도 같아야 해요');
+
+  // 앱이 쓴 것: 쓴 요청이 저장 뒤 새 값을 넣어 두므로 바로 보이고 시트도 안 읽음
+  const before = r.res;
+  good(s.api('check', { itemId: before.items[0].id, periodKey: 'D2026-12-15', op: 'done' }));
+  r = dash();
+  eq(r.reads, [], '체크한 요청이 새 값을 넣어 둠');
+  ok(JSON.stringify(r.res.checks) !== JSON.stringify(before.checks), '체크가 바로 보임');
+  eq(r.res, truth());
+  addCmd(s, 'cmd-cache-01', '점호');
+  r = dash();
+  eq(r.reads, []);
+  ok(r.res.commands.some((c) => c.id === 'cmd-cache-01'), '지시가 바로 보임');
+  eq(r.res, truth());
+
+  // 실행기가 쓴 것(접수·상태)
+  sync(s, true, { progress: '점호 중' });
+  r = dash();
+  eq(r.reads, []);
+  eq(r.res.commands.find((c) => c.id === 'cmd-cache-01').status, '진행');
+  eq(r.res, truth());
+
+  // 사람이 시트 칸을 고치면(onEdit) 그 탭만 다시 읽어 바로 보임
+  const row = s.rows('설정').find((x) => x['키'] === 'popupLimitMin');
+  s.writeDirect('설정', row._row, { '값': '45' });
+  r = dash();
+  eq(r.reads, ['설정']);
+  eq(r.res.settings.popupLimitMin, 45);
+  eq(r.res, truth());
+  eq(dash().reads, []);
+
+  // 줄 삭제처럼 onEdit이 안 오는 변경은 늦어도 5분 뒤에 보임
+  s.sheet('설정').vals[row._row - 1][1] = '50';
+  eq(dash().res.settings.popupLimitMin, 45, '5분 안에는 캐시 값');
+  s.clock.now += 301000;
+  r = dash();
+  eq(r.res.settings.popupLimitMin, 50);
+  eq(r.res, truth());
+  // 다른 탭·이상한 이벤트의 onEdit은 아무 일 없음
+  s.ctx.onEdit({});
+  s.ctx.onEdit(null);
+  s.ctx.onEdit({ range: { getSheet: () => s.sheet('메모') } });
+  eq(dash().reads, []);
+});
+
+test('빠르게: 표 캐시 — 읽는 사이에 써도 옛 값은 안 쓰임, 실패한 쓰기·캐시 오류·큰 표도 안전', () => {
+  const s = ready();
+  const { dash, truth } = cacheProbe(s);
+  dash();
+  // 읽는 요청 R이 버전을 보고 시트를 읽음(아직 안 넣음) → 그사이 쓰는 요청 W가 저장 → R이 늦게 넣음
+  s.state.cache.delete('mbny.tc.체크');
+  s.ctx.resetRequest_();
+  s.ctx.tcachePrefetch_(['체크']);
+  s.ctx.openTable_('체크', false);
+  const late = s.ctx.TCACHE_PENDING_;
+  ok(late['체크'], 'R은 읽은 값을 넣으려고 기억함');
+  const item = truth().items[1];
+  good(s.api('check', { itemId: item.id, periodKey: 'D2026-12-15', op: 'done' }));
+  s.ctx.TCACHE_PENDING_ = late;
+  s.ctx.tcacheFlushPending_();
+  let r = dash();
+  eq(r.reads, ['체크'], 'R이 넣은 옛 값은 버전이 달라 안 쓰고 시트에서 읽음');
+  eq(r.res, truth());
+  ok(JSON.stringify(r.res.checks).includes('완료'), 'W가 쓴 체크가 보임');
+
+  // 잠금 안에서 쓰다가 실패해도 쓴 칸이 남을 수 있으니 그 탭 캐시는 버림
+  eq(dash().reads, []);
+  s.ctx.resetRequest_();
+  assert.throws(() => s.ctx.withLock_(() => {
+    const t = s.ctx.openTable_('설정', true);
+    const row = s.ctx.keyRows_(t).popupLimitMin;
+    s.ctx.set_(t, row, { '값': '33' });
+    s.ctx.writeRow_(t, row);
+    throw new Error('중간 실패(시험)');
+  }), /중간 실패/);
+  ok(!s.state.lockHeld && !s.ctx.IN_LOCK_, '실패해도 잠금이 풀림');
+  r = dash();
+  eq(r.reads, ['설정']);
+  eq(r.res.settings.popupLimitMin, 33);
+
+  // 캐시에서 꺼낸 표에는 쓸 수 없음(옛 줄 번호로 쓰지 않게)
+  s.ctx.resetRequest_();
+  const cachedT = s.ctx.openTable_('설정', false);
+  ok(cachedT.fromCache, '잠금 밖 읽기는 캐시에서');
+  assert.throws(() => s.ctx.writeRow_(cachedT, cachedT.rows[0]), /캐시에서 꺼낸 표/);
+  ok(!s.ctx.openTable_('설정', true).fromCache, '쓸 표는 시트에서 새로');
+
+  // 쓴 뒤 캐시에 못 넣으면 그 탭 캐시를 지움 → 시트에서 읽음
+  s.state.cachePutFail = true;
+  good(s.api('check', { itemId: item.id, periodKey: 'D2026-12-15', op: 'undo' }));
+  ok(!s.state.cache.has('mbny.tc.체크') && !s.state.cache.has('mbny.tv.체크'), '버전·값 머리를 지움');
+  r = dash();
+  ok(r.reads.includes('체크'));
+  eq(r.res, truth());
+  s.state.cachePutFail = false;
+
+  // 표가 너무 크면 캐시하지 않고 늘 시트에서(답은 같음)
+  s.ctx.TCACHE_CHUNK_ = 40;
+  s.state.cache.clear();
+  dash();
+  r = dash();
+  ok(r.reads.includes('항목') && !s.state.cache.has('mbny.tc.항목'), '8조각(320자)을 넘는 항목 탭은 캐시하지 않고 시트에서: ' + r.reads.join(','));
+  eq(r.res, truth());
+
+  // 여러 조각으로 나눠도 이모지가 깨지지 않음
+  s.ctx.TCACHE_MAX_CHUNKS_ = 400;
+  addCmd(s, 'cmd-emoji-01', '자유', '🐔'.repeat(20) + ' 달걀 😀 모으기 🥚');
+  for (let size = 7; size <= 13; size++) {
+    s.ctx.TCACHE_CHUNK_ = size;
+    s.state.cache.clear();
+    dash();
+    r = dash();
+    eq(r.reads, [], '조각 ' + size + '자: 캐시에서');
+    eq(r.res.commands.find((c) => c.id === 'cmd-emoji-01').text, '🐔'.repeat(20) + ' 달걀 😀 모으기 🥚');
+    eq(r.res, truth());
+  }
 });
 
 // ---------------------------------------------------------------------------

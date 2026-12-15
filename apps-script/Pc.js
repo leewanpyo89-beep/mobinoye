@@ -56,25 +56,41 @@ function ensurePcKeys_() {
   return add.length;
 }
 
-/** 화면용 Materials: 재료 탭에서 시각이 가장 늦은 줄 (없으면 null) */
+// 마지막 재료 기록은 점호 결과를 저장할 때 캐시에도 넣어 둔다(재료 탭은 가방 목록 때문에 커서 통째로 읽으면 느림).
+// 캐시는 실행기 쓰기(잠금 안, 저장이 끝난 뒤)만 넣는다. 캐시에 없으면 재료 탭 끝 30줄만 읽는다(줄은 시각 순으로 붙음).
+var MAT_CACHE_KEY_ = 'mbny.mat.latest';
+var MAT_TAIL_ROWS_ = 30;
+
+/**
+ * 마지막 재료(시각이 가장 늦은 줄). 재료 탭은 계속 길어지므로 캐시의 버전 붙은 값을 먼저 쓰고(TableCache.js),
+ * 없으면 탭 끝 30줄만 읽는다. 점호 결과를 저장하면 새 값이 들어간다.
+ */
 function latestMaterials_() {
-  var t = openTable_(TAB_MATERIALS_, false);
+  var c = tcacheValueGet_(TAB_MATERIALS_, MAT_CACHE_KEY_);
+  if (c.hit && (c.value === null || (isPlainObject_(c.value) && typeof c.value.at === 'number'))) return c.value;
+  var best = latestFromRows_(openTableTail_(TAB_MATERIALS_, MAT_TAIL_ROWS_));
+  tcacheValueRemember_(TAB_MATERIALS_, MAT_CACHE_KEY_, best);
+  return best;
+}
+
+/** 표 줄들 중 시각이 가장 늦은 재료(같으면 아래 줄) */
+function latestFromRows_(t) {
   var best = null;
-  var bestAt = -1;
   for (var i = 0; i < t.rows.length; i++) {
-    var r = t.rows[i];
-    var at = parseKst_(get_(t, r, '시각').trim());
-    if (at === null) continue;
-    if (at >= bestAt) {
-      best = r;
-      bestAt = at;
-    }
+    var m = materialsFromRow_(t, t.rows[i]);
+    if (m && (!best || m.at >= best.at)) best = m;
   }
-  if (!best) return null;
-  var n = function (h) { return numOr_(get_(t, best, h), 0); };
+  return best;
+}
+
+/** 재료 줄 → 화면용 Materials (시각을 못 읽으면 null) */
+function materialsFromRow_(t, r) {
+  var at = parseKst_(get_(t, r, '시각').trim());
+  if (at === null) return null;
+  var n = function (h) { return numOr_(get_(t, r, h), 0); };
   return {
-    at: bestAt,
-    dayKey: get_(t, best, '게임일').trim(),
+    at: at,
+    dayKey: get_(t, r, '게임일').trim(),
     logs: n('통나무'),
     hide: n('생가죽'),
     fineHide: n('상급 생가죽'),
@@ -83,7 +99,7 @@ function latestMaterials_() {
     bagWeight: n('가방무게'),
     bagMax: n('가방최대'),
     alteringDone: n('가공완료'),
-    bagItems: bagItemsFromText_(get_(t, best, '가방목록'))
+    bagItems: bagItemsFromText_(get_(t, r, '가방목록'))
   };
 }
 

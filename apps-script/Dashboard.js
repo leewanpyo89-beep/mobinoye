@@ -3,6 +3,7 @@
 function dashboard_() {
   var now = now_();
   appSeenPut_();
+  tcachePrefetch_(TCACHE_TABS_, [[TAB_MATERIALS_, MAT_CACHE_KEY_]]); // 자주 읽는 탭과 마지막 재료를 캐시 호출 한 번으로
   var items = listItems_();
   var mat = latestMaterials_();
   return {

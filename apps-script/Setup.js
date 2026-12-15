@@ -22,7 +22,9 @@ function seedItemDefs_() {
 function setup() {
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(30000)) throw new Error('다른 작업이 진행 중이에요. 잠시 뒤 다시 실행해 주세요.');
+  IN_LOCK_ = true;
   try {
+    resetRequest_();
     var ss = ss_();
     var summary = { tabsCreated: [], renamedFirstSheet: false, itemsSeeded: 0, settingsAdded: 0, pcKeysAdded: 0, tokenSet: false };
 
@@ -47,6 +49,7 @@ function setup() {
     summary.settingsAdded = ensureSettingsKeys_();
     summary.pcKeysAdded = ensurePcKeys_();
     SpreadsheetApp.flush();
+    tcacheInvalidate_(TCACHE_TABS_); // 탭을 만들거나 바꿨을 수 있으니 표 캐시는 모두 버린다
 
     var secret = getSecret_();
     summary.tokenSet = !!secret;
@@ -61,6 +64,7 @@ function setup() {
     }
     return summary;
   } finally {
+    IN_LOCK_ = false;
     lock.releaseLock();
   }
 }

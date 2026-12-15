@@ -47,8 +47,11 @@ function runnerLine_(s, max) {
   return s.replace(/[\u0000-\u001F\u007F]/g, ' ').trim().slice(0, max);
 }
 
-/** PC상태 탭의 키 여러 개를 한 번에 쓴다(없는 키는 줄을 붙인다). */
-function writePcFields_(fields) {
+/**
+ * PC상태 탭의 키 여러 개: 메모리(이 요청에서 읽은 표)에 먼저 반영하고, 시트 쓰기는 돌려준 함수로 한다.
+ * 다른 표를 다 읽은 뒤에 쓰면 빠르다. 없는 키는 줄을 붙인다.
+ */
+function stagePcFields_(fields) {
   var t = openTable_(TAB_PC_, true);
   var rows = keyRows_(t);
   var add = [];
@@ -62,8 +65,15 @@ function writePcFields_(fields) {
       add.push({ '키': k, '값': fields[k] });
     }
   }
-  if (changed) writeColumn_(t, '값');
-  appendRows_(t, add);
+  return function () {
+    if (changed) writeColumn_(t, '값');
+    appendRows_(t, add);
+  };
+}
+
+/** PC상태 탭의 키 여러 개를 바로 쓴다. */
+function writePcFields_(fields) {
+  stagePcFields_(fields)();
 }
 
 /** 대기 중인 지시 가운데 다음에 할 것 (없으면 null) */
@@ -98,7 +108,10 @@ function runnerSync_(b) {
 
   var holding = Array.isArray(b.holding) ? b.holding.filter(function (x) { return typeof x === 'string'; }).slice(0, 5) : [];
   var memos = null;
+  // 읽기를 먼저 다 하고(명령·설정·PC상태, 필요하면 준비물·메모) 쓰기는 끝에 몰아서 한다.
   var t = openTable_(TAB_COMMANDS_, true);
+  var settings = readSettings_();
+  var dirty = [];
 
   if (claim) {
     for (var i = 0; i < t.rows.length; i++) {
@@ -106,13 +119,13 @@ function runnerSync_(b) {
       if (holding.indexOf(get_(t, r, 'id').trim()) >= 0) continue; // 실행기가 이어서 하는 중(노동)
       if (get_(t, r, 'id').trim() && get_(t, r, '상태').trim() === '진행') {
         set_(t, r, { '상태': '실패', '결과': '실패: 실행기가 결과를 보내지 못했어요. 다시 지시해 주세요.', '끝난시각': kstText_(now) });
-        writeRow_(t, r);
+        dirty.push(r);
       }
     }
     var next = nextWaitingRow_(t);
     if (next) {
       set_(t, next, { '상태': '진행', '시작시각': kstText_(now), '진행도': '', '결과': '' });
-      writeRow_(t, next);
+      dirty.push(next);
       command = commandFromRow_(t, next);
       fields['현재작업id'] = command.id;
       fields['진행도'] = '';
@@ -124,10 +137,9 @@ function runnerSync_(b) {
     var cur = typeof b.status === 'object' && b.status && typeof b.status.currentCmdId === 'string' ? b.status.currentCmdId : '';
     fields['현재작업id'] = /^[A-Za-z0-9_-]{0,64}$/.test(cur) ? cur : '';
   }
-  writePcFields_(fields);
+  var commitPc = stagePcFields_(fields);
   var flag = waitingFlag_(t);
   var stopWaiting = flag === 'stop';
-  runnerFlagPut_(flag);
   // 점호·노동·교환 준비·명령창에는 교환 준비물(이름·필요 수)을 같이 준다
   // (점호는 가방 개수를 읽을 이름, 노동은 준비 목표, 명령창은 '노동 계획' 미리보기)
   var prep = null;
@@ -135,7 +147,11 @@ function runnerSync_(b) {
     var p = currentPrep_(null, now);
     prep = { names: p.names, need: p.rows.map(function (r) { return { name: r.name, need: r.need }; }) };
   }
-  return { command: command, settings: readSettings_(), serverNow: now, stopWaiting: stopWaiting, memos: memos, prep: prep };
+  // 쓰기는 여기서 한 번에
+  dirty.forEach(function (row) { writeRow_(t, row); });
+  commitPc();
+  runnerFlagPut_(flag);
+  return { command: command, settings: settings, serverNow: now, stopWaiting: stopWaiting, memos: memos, prep: prep };
 }
 
 /** runnerProgress: 진행 중인 지시의 진행도 (예 '경갑 12/30') */
@@ -143,12 +159,13 @@ function runnerProgress_(b) {
   var id = idArg_(b.id, 'id');
   var progress = textArg_(typeof b.progress === 'string' ? b.progress.slice(0, RUNNER_PROGRESS_MAX_) : b.progress, '진행도', RUNNER_PROGRESS_MAX_);
   var t = openTable_(TAB_COMMANDS_, false);
+  var commitPc = stagePcFields_({ '진행도': progress, '마지막보고': kstText_(now_()) }); // 읽기 먼저
   var r = t.sheet ? findCommandRow_(t, id) : null;
   if (r && get_(t, r, '상태').trim() === '진행') {
     set_(t, r, { '진행도': progress });
     writeRow_(t, r);
   }
-  writePcFields_({ '진행도': progress, '마지막보고': kstText_(now_()) });
+  commitPc();
   return { command: r ? commandFromRow_(t, r) : null };
 }
 
@@ -162,12 +179,15 @@ function runnerResult_(b) {
   var result = textArg_(typeof b.result === 'string' ? b.result.slice(0, RUNNER_RESULT_MAX_) : '', '결과', RUNNER_RESULT_MAX_, { multiline: true });
   var now = now_();
 
+  // 쓰기 전에 쓸 표를 먼저 읽어 둔다(점호 자료가 있으면 판정에 쓰는 표까지)
+  var t = openTable_(TAB_COMMANDS_, false);
+  openTable_(TAB_PC_, true);
   var applied = null;
   if (b.rollCall !== undefined && b.rollCall !== null) {
+    [TAB_SETTINGS_, TAB_ITEMS_, TAB_CHECKS_, TAB_BASELINES_].forEach(function (name) { openTable_(name, false); });
     applied = applyRollCall_(b.rollCall, id, now);
   }
 
-  var t = openTable_(TAB_COMMANDS_, false);
   var r = t.sheet ? findCommandRow_(t, id) : null;
   var kind = '';
   if (r) {
@@ -241,7 +261,7 @@ function runnerWork_(b) {
   if (!any) return { recorded: false, delta: delta };
   var row = { '기준종류': BASELINE_WORK_, '기간키': dayKey_(end), '종류': kind, '시각': kstText_(end), '명령id': id, '시작시각': kstText_(start), '끝시각': kstText_(end) };
   MAT_FIELDS_.forEach(function (f) { row[f.h] = delta[f.k]; });
-  appendRows_(openTable_(TAB_BASELINES_, true), [row]);
+  appendRows_(openAppend_(TAB_BASELINES_), [row]); // 기준값 탭은 작업분으로 계속 길어지므로 머리글만 읽고 붙인다
   return { recorded: true, delta: delta };
 }
 
@@ -331,8 +351,12 @@ function appSeen_() {
   }
 }
 
-/** runnerPoll: { waiting, stopWaiting, appActive } (캐시에 없으면 시트를 읽어 셈, 이때는 캐시에 안 씀) */
-function runnerPoll_() {
+/**
+ * runnerPoll: { waiting, stopWaiting, appActive, sync? } (캐시에 없으면 시트를 읽어 셈, 이때는 캐시에 안 씀)
+ * 실행기가 runnerSync 인자와 claim=true를 같이 보내면, 대기 지시가 있을 때 여기서 바로 접수까지 한다
+ * (sync = runnerSync 결과). 대기 지시가 없으면 잠금 없이 캐시만 보고 끝난다. 요청 왕복이 한 번 줄어든다.
+ */
+function runnerPoll_(b) {
   var flag = null;
   try {
     flag = CacheService.getScriptCache().get(RUNNER_FLAG_KEY_);
@@ -340,5 +364,7 @@ function runnerPoll_() {
     flag = null;
   }
   if (flag !== 'none' && flag !== 'wait' && flag !== 'stop') flag = waitingFlag_(openTable_(TAB_COMMANDS_, false));
-  return { waiting: flag !== 'none', stopWaiting: flag === 'stop', appActive: appSeen_() };
+  var out = { waiting: flag !== 'none', stopWaiting: flag === 'stop', appActive: appSeen_() };
+  if (out.waiting && b && b.claim === true) out.sync = withLock_(function () { return runnerSync_(b); });
+  return out;
 }

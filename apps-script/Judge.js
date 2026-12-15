@@ -103,11 +103,13 @@ function applyRollCall_(raw, cmdId, now) {
   var baseline = matKnown ? dayBaseline_(dayKey, rc.at) : null;
 
   if (rc.items || rc.gold !== null || rc.bagCur !== null || rc.alteringDone !== null) {
-    var mt = openTable_(TAB_MATERIALS_, true);
+    var mt = openAppend_(TAB_MATERIALS_); // 재료 탭은 크므로 머리글만 읽고 붙인다
     var row = { '시각': kstText_(rc.at), '게임일': dayKey, '가방무게': rc.bagCur, '가방최대': rc.bagMax, '가공완료': rc.alteringDone, '명령id': cmdId, '읽은시각': kstText_(now),
       '가방목록': rc.bagItems ? JSON.stringify(rc.bagItems) : '' };
     MAT_FIELDS_.forEach(function (f) { row[f.h] = mat[f.k]; });
     appendRows_(mt, [row]);
+    // 저장 뒤 새 마지막 재료를 캐시에(화면·접수가 재료 탭을 안 읽게). 탭 끝을 읽어 둔 때만 정확히 안다(아니면 캐시만 버림).
+    if (mt.full || mt.tail >= MAT_TAIL_ROWS_) tcacheValueOnCommit_(TAB_MATERIALS_, MAT_CACHE_KEY_, latestFromRows_(mt));
   }
 
   var barter = null;
@@ -221,7 +223,8 @@ function dayBaseline_(dayKey, at) {
   }
   var resetAt = dailyResetAt_(at);
   var prevKey = dayKey_(resetAt - 1);
-  var mt = openTable_(TAB_MATERIALS_, false);
+  // 재료 줄은 시각 순으로 붙으므로 끝 200줄에 어제 마지막 기록이 들어 있다(오늘 줄이 200개를 넘지 않는 한)
+  var mt = openTableTail_(TAB_MATERIALS_, 200);
   var best = null;
   var bestAt = -1;
   var bestVals = null;

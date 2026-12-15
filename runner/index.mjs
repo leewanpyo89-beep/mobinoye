@@ -231,8 +231,9 @@ let labor = null; // { cmd, mode, batch, history, idle, stop, first, last, waitU
 let lastPrep = null; // 서버가 준 교환 준비물 { names, need }
 let current = null; // { kind, cmdId, handle, stopping }
 
-async function sync(claim, gameRunning) {
-  const res = await api('runnerSync', {
+/** runnerSync 인자(runnerPoll에 claim과 같이 보내면 대기 지시가 있을 때 확인하면서 바로 접수) */
+function syncBody(claim, gameRunning) {
+  return {
     runnerId: RUNNER_ID,
     startedAt: STARTED_AT,
     claim,
@@ -249,10 +250,18 @@ async function sync(claim, gameRunning) {
       planNext: live.planNext,
       blocked: blockedNow(),
     },
-  });
+  };
+}
+
+/** runnerSync 결과(또는 runnerPoll의 sync)에서 설정·준비물을 기억 */
+function applySync(res) {
   if (res.settings) lastSettings = res.settings;
   if (res.prep) lastPrep = res.prep;
   return res;
+}
+
+async function sync(claim, gameRunning) {
+  return applySync(await api('runnerSync', syncBody(claim, gameRunning)));
 }
 
 async function sendResult(id, status, result, rollCall) {
@@ -1017,17 +1026,26 @@ function keepWarm(game, settings) {
   else if (game === false) warmDown();
 }
 
-/** 지시 가져와 실행(접수). 게임 확인은 접수와 동시에, 상태 보고는 뒤에서. 노동을 막 시작했으면 첫 묶음까지 바로 */
-async function tick() {
+/**
+ * 지시 가져와 실행(접수). 게임 확인은 접수와 동시에, 상태 보고는 뒤에서. 노동을 막 시작했으면 첫 묶음까지 바로.
+ * pre: 확인(runnerPoll)에서 이미 접수한 결과(있으면 다시 접수하지 않음)
+ */
+async function tick(pre) {
   checkConnectorCleared();
   const gp = isGameRunning().then((g) => (lastGame = g));
-  await maybeAutoRollCall(lastGame);
-  const res = await sync(true, lastGame);
+  let res = pre;
+  if (!res) {
+    await maybeAutoRollCall(lastGame);
+    res = await sync(true, lastGame);
+  }
   const game = await gp;
   keepWarm(game, res.settings || lastSettings);
   if (res.command) {
     const cmd = res.command;
-    if (cmd.createdAt && res.serverNow) log(`접수: 지시가 들어온 지 ${(Math.max(0, res.serverNow - cmd.createdAt) / 1000).toFixed(1)}초`);
+    const sec = (ms) => (Math.max(0, ms || 0) / 1000).toFixed(1);
+    if (cmd.createdAt && res.serverNow) {
+      log(`접수: 지시가 들어온 지 ${sec(res.serverNow - cmd.createdAt)}초 · 접수 요청 ${sec(res.rtt)}초(서버 안 ${sec(res.ms)}초${pre ? ', 확인과 함께' : ''})`);
+    }
     await execute(cmd, res.settings || {}, res.memos, game);
     if (cmd.kind === '퇴근') {
       stopRequested = false;
@@ -1083,7 +1101,12 @@ async function main() {
     process.exit(0);
   }
   loadState();
-  api = makeApi(url, token, { onSlow: (action, ms) => log(`서버 느림: ${action} ${(ms / 1000).toFixed(1)}초`) });
+  api = makeApi(url, token, {
+    onSlow: (action, ms, serverMs, res) => {
+      if (action === 'runnerPoll' && res && res.sync) return; // 확인하면서 접수한 건 접수 줄에 남김
+      log(`서버 느림: ${action} ${(ms / 1000).toFixed(1)}초${serverMs !== null ? ` (서버 안 ${(serverMs / 1000).toFixed(1)}초)` : ''}`);
+    },
+  });
   process.on('exit', () => warmDown());
   pruneLogs();
   log(`실행기 시작 (id ${RUNNER_ID}, node ${process.version}${ONCE ? ', 한 번만' : ''})`);
@@ -1093,18 +1116,21 @@ async function main() {
   for (;;) {
     let worked = false;
     try {
-      // 대기 지시는 가벼운 확인(runnerPoll)으로 보고, 있을 때만 접수(runnerSync). 30초마다는 상태 보고 겸 접수.
+      // 대기 지시는 가벼운 확인(runnerPoll)으로 본다. 확인에 접수 인자를 같이 보내서, 대기 지시가 있으면
+      // 서버가 같은 요청에서 바로 접수까지 한다(왕복 한 번 줄임). 30초마다는 상태 보고 겸 접수.
       // 노동 중에는 묶음 사이에 접수를 기다리지 않음: 대기 지시가 있을 때만 접수하고, 상태 보고는 뒤에서.
       const due = Date.now() - lastFull >= SYNC_MS;
       let waiting = false;
+      let pre = null;
       if (!due || labor) {
-        const p = await api('runnerPoll', {});
+        const p = await api('runnerPoll', syncBody(true, lastGame));
         waiting = p.waiting === true;
         appActive = p.appActive === true;
+        if (p.sync) pre = Object.assign(applySync(p.sync), { rtt: p.rtt, ms: p.ms });
       }
       if (waiting || (due && !labor)) {
         lastFull = Date.now();
-        worked = await tick();
+        worked = await tick(pre);
       } else if (labor) {
         if (due) {
           lastFull = Date.now();
@@ -1114,8 +1140,10 @@ async function main() {
       }
       errors = 0;
     } catch (e) {
-      errors++;
-      if (errors <= 3 || errors % 20 === 0) log(`반복 중 오류(${errors}): ${e.code || ''} ${e.message}`);
+      // 잠금을 못 잡은 건(busy) 잠깐 겹친 것이라 30초 쉬지 않고 다음 확인에서 다시
+      if (e.code === 'busy') log('서버가 다른 요청을 처리 중이라 바로 다시 확인해요');
+      else errors++;
+      if (e.code !== 'busy' && (errors <= 3 || errors % 20 === 0)) log(`반복 중 오류(${errors}): ${e.code || ''} ${e.message}`);
       if (e.code === 'forbidden' || e.code === 'no_token_config') {
         const t = readSecret('MOBINOYE_TOKEN');
         const u = readSecret('MOBINOYE_URL');

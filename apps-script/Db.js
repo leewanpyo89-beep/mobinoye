@@ -30,8 +30,36 @@ var TAB_ORDER_ = ['항목', '체크', 'PC상태', '명령', '재료', '기준값
 
 var TEXT_FORMAT_ = '@';
 
+// 빠르게: 시트 호출은 한 번에 0.1~0.2초라 횟수를 줄인다(탭 하나 읽기 = 탭 찾기 + 값 읽기).
+// 1) 한 요청 안: 같은 탭은 한 번만 읽고 기억해 둔다(요청 시작과 잠금을 잡은 직후에 비움).
+//    표를 바꾸는 도우미(set_·writeRow_·appendRows_·writeColumn_)는 기억해 둔 표도 같이 바꾸므로 그대로 맞다.
+//    줄을 지우면(deleteRows_) 줄 번호가 바뀌므로 그 탭은 잊는다.
+// 2) 요청 사이: 자주 읽는 탭은 잠금 밖에서 읽기만 할 때 캐시에서 꺼낸다(TableCache.js).
+// 3) 쓰기 요청은 필요한 표를 먼저 다 읽고 쓰기는 끝에 몰아서 한다(쓰기 사이에 읽으면 그때마다 저장을 기다림).
+var TABLE_MEMO_ = {};
+var TAIL_MEMO_ = {}; // 끝부분만 읽은 표(재료 탭)
+
+function resetRequest_() {
+  TABLE_MEMO_ = {};
+  TAIL_MEMO_ = {};
+  tcacheReset_();
+}
+
+// 시간 재기: 요청에 timing: true를 보내면 응답 timing에 단계별 ms를 준다(느린 곳 찾기용). doPost가 요청마다 비운다.
+var TIMING_ = {};
+var WANT_TIMING_ = false;
+
+function timed_(label, fn) {
+  var t = Date.now();
+  try {
+    return fn();
+  } finally {
+    TIMING_[label] = (TIMING_[label] || 0) + (Date.now() - t);
+  }
+}
+
 function ss_() {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var ss = timed_('시트 열기', function () { return SpreadsheetApp.getActiveSpreadsheet(); });
   if (!ss) throw new Error('스프레드시트에 붙은 스크립트가 아니에요.');
   return ss;
 }
@@ -52,29 +80,39 @@ function ensureCols_(sh, lastColNeeded) {
   if (lastColNeeded > max) sh.insertColumnsAfter(max, lastColNeeded - max);
 }
 
+/** 새 탭(전체 글자 형식, 머리글 줄 고정). 머리글은 ensureHeaders_가 넣는다. */
+function newSheet_(name) {
+  var sh = ss_().insertSheet(name);
+  textFormatAll_(sh);
+  sh.setFrozenRows(1);
+  DIRTY_[name] = 'other';
+  return sh;
+}
+
+function sheetByName_(name) {
+  var ss = ss_();
+  return timed_('탭 찾기', function () { return ss.getSheetByName(name); });
+}
+
 /** 탭과 머리글을 보장한다. 없으면 만들고, 빠진 머리글은 오른쪽 끝에 붙인다. */
 function ensureSheet_(name) {
   var headers = TAB_HEADERS_[name];
   if (!headers) throw new Error('모르는 탭: ' + name);
-  var ss = ss_();
-  var sh = ss.getSheetByName(name);
-  if (!sh) {
-    sh = ss.insertSheet(name);
-    textFormatAll_(sh);
-    sh.setFrozenRows(1);
-  }
-  ensureHeaders_(sh, headers);
+  var sh = sheetByName_(name) || newSheet_(name);
+  ensureHeaders_(sh, headers, name);
   return sh;
 }
 
-function ensureHeaders_(sh, headers) {
+/** 빠진 머리글을 오른쪽 끝에 붙인다. 붙인 뒤의 머리글 줄(글자 목록)을 돌려준다. */
+function ensureHeaders_(sh, headers, name) {
   var lastCol = sh.getLastColumn();
   var current = [];
   if (lastCol > 0) {
     current = sh.getRange(1, 1, 1, lastCol).getValues()[0].map(function (v) { return cellText_(v).trim(); });
   }
   var missing = headers.filter(function (h) { return current.indexOf(h) < 0; });
-  if (!missing.length) return;
+  if (!missing.length) return current;
+  if (name) DIRTY_[name] = 'other';
   var lastFilled = 0;
   for (var i = 0; i < current.length; i++) if (current[i]) lastFilled = i + 1;
   var start = lastFilled + 1;
@@ -82,30 +120,114 @@ function ensureHeaders_(sh, headers) {
   var range = sh.getRange(1, start, 1, missing.length);
   range.setNumberFormat(TEXT_FORMAT_);
   range.setValues([missing]);
+  var head = current.slice();
+  for (var j = 0; j < missing.length; j++) head[lastFilled + j] = missing[j];
+  return head;
 }
 
 /**
- * 표 읽기. create=true면 탭·머리글을 먼저 보장한다(쓰기 전용).
- * 결과: { name, sheet, col: {머리글: 0부터 열 번호}, width, rows: [{ row: 시트 줄 번호, v: [글자...] }] }
+ * 표 읽기. create=true면 탭·머리글을 보장한다(쓰기 전용). 한 요청에서 두 번째부터는 기억해 둔 표.
+ * 결과: { name, sheet, col: {머리글: 0부터 열 번호}, width, rows: [{ row: 시트 줄 번호, v: [글자...] }], lastRow, full }
  * rows는 2번 줄부터 마지막 줄까지 빠짐없이(빈 줄 포함) 들어 있다.
  */
 function openTable_(name, create) {
-  var sh = create ? ensureSheet_(name) : ss_().getSheetByName(name);
-  var t = { name: name, sheet: sh, col: {}, width: 0, rows: [] };
-  if (!sh) return t;
-  var lastRow = sh.getLastRow();
-  var lastCol = sh.getLastColumn();
-  if (lastRow < 1 || lastCol < 1) return t;
-  var values = sh.getRange(1, 1, lastRow, lastCol).getValues();
-  var head = values[0];
-  for (var c = 0; c < head.length; c++) {
-    var h = cellText_(head[c]).trim();
-    if (h && !hasOwn_(t.col, h)) t.col[h] = c;
+  if (create && !TAB_HEADERS_[name]) throw new Error('모르는 탭: ' + name);
+  var memo = hasOwn_(TABLE_MEMO_, name) ? TABLE_MEMO_[name] : null;
+  if (memo && memo.fromCache && create) memo = null; // 쓸 표는 시트에서 새로 읽는다
+  if (memo && !create) return memo;
+  if (memo && memo.sheet && !missingHeaders_(memo).length) return memo;
+  if (!create) {
+    var cached = tcacheTable_(name); // 잠금 밖 읽기만: 캐시에 지금 값이 있으면 시트를 안 읽는다
+    if (cached) {
+      TABLE_MEMO_[name] = cached;
+      return cached;
+    }
   }
-  t.width = lastCol;
+  var sh = memo && memo.sheet ? memo.sheet : sheetByName_(name);
+  if (!sh && create) sh = newSheet_(name);
+  var t = readTable_(name, sh);
+  if (create && missingHeaders_(t).length) {
+    ensureHeaders_(sh, TAB_HEADERS_[name], name);
+    t = readTable_(name, sh);
+  }
+  if (!create) tcacheRemember_(name, t);
+  TABLE_MEMO_[name] = t;
+  return t;
+}
+
+/** 탭 전체를 시트 호출 한 번으로 읽는다(데이터가 있는 범위). */
+function readTable_(name, sh) {
+  var t = { name: name, sheet: sh, col: {}, width: 0, rows: [], lastRow: 0, full: true };
+  if (!sh) return t;
+  var values = timed_('읽기 ' + name, function () { return sheetValues_(sh); });
+  if (WANT_TIMING_) TIMING_['줄 ' + name] = values.length;
+  if (values.length === 1 && values[0].length === 1 && cellText_(values[0][0]) === '') return t; // 빈 탭
+  headTable_(t, values[0]);
+  t.lastRow = values.length;
   for (var r = 1; r < values.length; r++) {
     t.rows.push({ row: r + 1, v: values[r].map(cellText_) });
   }
+  return t;
+}
+
+/** 탭의 데이터 범위(A1부터 마지막 줄·칸) 값을 시트 호출 한 번으로. 빈 탭이면 [['']] */
+function sheetValues_(sh) {
+  try {
+    var v = sh.getSheetValues(1, 1, -1, -1);
+    if (v && v.length) return v;
+  } catch (e) {
+    // 빈 탭이면 범위가 없어 오류가 날 수 있다
+  }
+  return sh.getDataRange().getValues();
+}
+
+/** 머리글 줄 → t.head(글자), t.col(머리글: 열 번호), t.width */
+function headTable_(t, head) {
+  t.head = [];
+  for (var c = 0; c < head.length; c++) {
+    t.head.push(cellText_(head[c]));
+    var h = t.head[c].trim();
+    if (h && !hasOwn_(t.col, h)) t.col[h] = c;
+  }
+  t.width = head.length;
+}
+
+function missingHeaders_(t) {
+  return (TAB_HEADERS_[t.name] || []).filter(function (h) { return !hasOwn_(t.col, h); });
+}
+
+/**
+ * 줄을 붙이기만 할 표: 머리글 줄만 읽는다(작업분·재료처럼 계속 길어지는 탭을 통째로 읽지 않게).
+ * 이 요청에서 이미 읽은 표가 있으면 그것을 쓴다(붙인 줄 번호가 서로 맞게). 기억해 두지는 않는다.
+ */
+function openAppend_(name) {
+  var memo = hasOwn_(TABLE_MEMO_, name) ? TABLE_MEMO_[name] : (hasOwn_(TAIL_MEMO_, name) ? TAIL_MEMO_[name] : null);
+  if (memo && memo.sheet && !memo.fromCache && !missingHeaders_(memo).length) return memo;
+  var headers = TAB_HEADERS_[name];
+  if (!headers) throw new Error('모르는 탭: ' + name);
+  var sh = sheetByName_(name) || newSheet_(name);
+  var t = { name: name, sheet: sh, col: {}, width: 0, rows: [], lastRow: null, full: false };
+  headTable_(t, ensureHeaders_(sh, headers, name));
+  return t;
+}
+
+/** 끝에서 n줄만 읽은 표(읽기 전용, 기억하지 않음). 줄이 적으면 통째로 읽는다. */
+function openTableTail_(name, n) {
+  if (hasOwn_(TABLE_MEMO_, name)) return TABLE_MEMO_[name];
+  if (hasOwn_(TAIL_MEMO_, name) && TAIL_MEMO_[name].tail >= n) return TAIL_MEMO_[name];
+  var sh = sheetByName_(name);
+  var lastRow = sh ? timed_('끝 줄 ' + name, function () { return sh.getLastRow(); }) : 0;
+  if (!sh || lastRow <= n + 1) {
+    TABLE_MEMO_[name] = readTable_(name, sh);
+    return TABLE_MEMO_[name];
+  }
+  var lastCol = timed_('끝 칸 ' + name, function () { return sh.getLastColumn(); });
+  var t = { name: name, sheet: sh, col: {}, width: 0, rows: [], lastRow: lastRow, full: false, tail: n };
+  headTable_(t, timed_('머리글 ' + name, function () { return sh.getRange(1, 1, 1, lastCol).getValues()[0]; }));
+  var start = lastRow - n + 1;
+  var values = timed_('끝 읽기 ' + name, function () { return sh.getRange(start, 1, n, lastCol).getValues(); });
+  for (var r = 0; r < values.length; r++) t.rows.push({ row: start + r, v: values[r].map(cellText_) });
+  TAIL_MEMO_[name] = t; // 같은 요청에서 줄을 붙일 때 머리글을 다시 안 읽게
   return t;
 }
 
@@ -133,6 +255,7 @@ function padRow_(t, v) {
 
 /** 줄 하나를 시트에 쓴다(글자 형식 먼저). */
 function writeRow_(t, r) {
+  markWrite_(t, r);
   padRow_(t, r.v);
   var range = t.sheet.getRange(r.row, 1, 1, t.width);
   range.setNumberFormat(TEXT_FORMAT_);
@@ -142,8 +265,9 @@ function writeRow_(t, r) {
 /** 새 줄들을 표 끝에 붙인다. fields 목록 → 추가된 줄 목록 */
 function appendRows_(t, list) {
   if (!list.length) return [];
+  markWrite_(t);
   var sh = t.sheet;
-  var start = Math.max(sh.getLastRow(), 1) + 1;
+  var start = Math.max(t.full ? t.lastRow : sh.getLastRow(), 1) + 1; // 통째로 읽은 표는 마지막 줄을 안다
   var added = [];
   var values = [];
   for (var i = 0; i < list.length; i++) {
@@ -157,12 +281,14 @@ function appendRows_(t, list) {
   range.setNumberFormat(TEXT_FORMAT_);
   range.setValues(values);
   for (var j = 0; j < added.length; j++) t.rows.push(added[j]);
+  if (t.full) t.lastRow = start + list.length - 1;
   return added;
 }
 
 /** 머리글 h 열 전체(2번 줄~끝)를 메모리 값대로 한 번에 쓴다. */
 function writeColumn_(t, h) {
   if (!t.rows.length) return;
+  markWrite_(t);
   var c = t.col[h];
   var values = t.rows.map(function (r) { return [toCell_(r.v[c])]; });
   var range = t.sheet.getRange(2, c + 1, t.rows.length, 1);
@@ -173,6 +299,8 @@ function writeColumn_(t, h) {
 /** 줄들을 지운다(아래부터, 붙은 줄은 한 번에). 지운 뒤 t는 다시 읽어야 한다. */
 function deleteRows_(t, rowNumbers) {
   if (!rowNumbers.length) return;
+  markWrite_(t);
+  DIRTY_[t.name] = 'other'; // 줄 번호가 바뀌므로 캐시에는 새 값을 넣지 않고 버리기만
   var sh = t.sheet;
   // 고정 줄(머리글) 말고 남는 줄이 하나도 없으면 시트가 지우기를 거부하므로 여유 줄을 먼저 만든다.
   if (sh.getMaxRows() - rowNumbers.length <= 1) sh.insertRowsAfter(sh.getMaxRows(), 10);
@@ -186,6 +314,8 @@ function deleteRows_(t, rowNumbers) {
       start = rows[i];
     }
     sh.deleteRows(start, end - start + 1);
+    delete TABLE_MEMO_[t.name]; // 줄 번호가 바뀌었으니 다음엔 새로 읽는다
+    delete TAIL_MEMO_[t.name];
     i++;
   }
 }

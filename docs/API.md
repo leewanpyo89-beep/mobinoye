@@ -7,8 +7,10 @@
 
 - `POST <웹앱 주소>` 한 가지만 쓴다. `Content-Type: text/plain;charset=utf-8` (CORS 사전 요청을 피하려고), 본문은 JSON 문자열.
 - 본문: `{ "token": "<SECRET_TOKEN>", "action": "<이름>", ...인자 }`
-- 성공: `{ "ok": true, ...결과 }`
-- 실패: `{ "ok": false, "error": "<코드>", "message": "<한국어 한 줄>" }`
+- 성공: `{ "ok": true, ...결과, "ms": <서버 안에서 걸린 시간(ms)> }`
+- 실패: `{ "ok": false, "error": "<코드>", "message": "<한국어 한 줄>", "ms": <ms> }`
+- `ms`는 느린 곳을 찾는 데만 쓴다(실행기 기록의 `서버 안 N초`). 화면은 안 쓴다.
+- 요청에 `"timing": true`를 넣으면(토큰이 맞을 때만) 응답 `timing`에 단계별 ms(`잠금`, `탭 찾기`, `읽기 <탭>`, `캐시 읽기` 등)와 읽은 줄 수(`줄 <탭>`)를 준다. 데이터는 안 들어 있다. 화면·실행기는 안 쓴다.
 
 | error | 뜻 | 화면 처리 |
 |---|---|---|
@@ -23,6 +25,8 @@
 
 - `doGet`은 데이터 없이 `모비노예 서버가 켜져 있어요` 글자만 돌려준다(배포 확인용).
 - 쓰기 요청은 `LockService.getScriptLock()`을 10초 기다리고, 못 잡으면 `busy`.
+- 빠르게(시트에서 탭 하나 읽기가 0.2초쯤이라 횟수를 줄인다): 한 요청 안에서는 같은 탭을 한 번만 읽고(탭 하나를 호출 한 번으로), 쓰기 요청은 필요한 표를 먼저 다 읽은 뒤 끝에 몰아서 쓴다. 계속 길어지는 탭(기준값 작업분·재료)에 줄을 붙일 때는 머리글만 읽는다.
+- 표 캐시(요청 사이, `apps-script/TableCache.js`): 항목·설정·체크·PC상태·명령 탭은 잠금 밖에서 읽기만 할 때 CacheService에서 꺼낸다(새로고침은 캐시 호출 한 번). 재료 탭은 '마지막 재료' 값 하나만 둔다(접수 준비물처럼 잠금 안에서도 꺼냄). 탭마다 버전이 있어 지금 버전의 값만 쓴다: 읽는 쪽은 버전을 먼저 보고(없으면 정하고) 시트를 읽은 뒤 그 버전을 붙여 넣고, 쓰기 요청은 저장(flush)한 뒤 쓴 탭의 버전을 바꾸며 새 값을 넣는다. 그래서 앱·실행기로 바뀐 건 바로 보인다. 쓰기 요청은 표를 늘 시트에서 읽는다. 시트를 손으로 고치면 단순 트리거 `onEdit`이 그 탭 캐시를 버린다. 줄 삽입·삭제나 다른 프로그램으로 고친 것은 onEdit이 안 와서 늦어도 5분(캐시 유지 시간) 뒤에 보인다. 값이 크면 25000자씩 8조각까지 나눠 넣고, 넘으면 그 탭은 시트에서 읽는다.
 - 토큰 비교는 길이와 상관없이 끝까지 비교한다(시간차 공격 방지).
 - 응답과 오류 메시지에 토큰, 시트 ID, 배포 ID를 넣지 않는다.
 
@@ -161,7 +165,7 @@ Prep = {
 | action | 인자 | 결과 | 동작 |
 |---|---|---|---|
 | `runnerSync` | `runnerId`, `startedAt`, `claim`, `holding?: string[]`, `status: { gameRunning, connector, currentCmdId, progress, popupMinutes, lastError, manualCook?, planNow?, planNext?, blocked? }` | `{ command: Command\|null, settings, serverNow, stopWaiting, memos: string[]\|null, prep: { names, need: {name, need}[] }\|null }` | PC상태 탭에 상태 기록(마지막보고=서버 시각). `claim=true`(실행기가 다음 지시를 받을 수 있음)면 남아 있던 `진행` 지시는 `실패`로 닫고(단 `holding`에 있는 id = 실행기가 이어서 하는 노동은 그대로), `대기` 중 다음 지시를 `진행`으로 바꿔 돌려준다. `stopWaiting`: `퇴근`이 `대기` 중인지(실행 중인 작업을 멈추라는 신호). `memos`: 돌려준 지시가 `노동`·`준비`·`자유`면 메모 탭에서 사용 칸이 빈 최근 메모 40개. `prep`: 돌려준 지시가 `점호`·`노동`·`준비`·`자유`이거나 `holding`이 있으면 교환 준비물 이름·필요 수. `manualCook`(보냈을 때만)은 PC상태 `직접요리`에, `planNow`·`planNext`·`blocked`(보냈을 때만)는 `지금할일`·`다음할일`·`막힌일`(줄바꿈으로 나눔)에 씀 |
-| `runnerPoll` | – | `{ waiting, stopWaiting, appActive }` | 시트를 안 읽고 캐시만 봄(캐시에 없으면 시트로 셈). `waiting`: `대기` 지시가 있는지, `stopWaiting`: `퇴근`이 `대기` 중인지, `appActive`: 2분 안에 앱이 `dashboard`를 읽었거나 지시를 넣었는지(실행기는 이때 1.5초, 아니면 5초마다 확인) |
+| `runnerPoll` | 없음, 또는 `runnerSync` 인자 전부(`claim: true`) | `{ waiting, stopWaiting, appActive, sync? }` | 시트를 안 읽고 캐시만 봄(캐시에 없으면 시트로 셈). `waiting`: `대기` 지시가 있는지, `stopWaiting`: `퇴근`이 `대기` 중인지, `appActive`: 2분 안에 앱이 `dashboard`를 읽었거나 지시를 넣었는지(실행기는 이때 1.5초, 아니면 5초마다 확인). `runnerSync` 인자와 `claim: true`를 같이 보내면 `waiting`일 때 같은 요청에서 잠금을 잡고 `runnerSync`까지 해서 `sync`에 그 결과를 준다(접수 왕복 한 번 줄임). 대기 지시가 없으면 잠금 없이 끝남 |
 | `runnerProgress` | `id`, `progress`(60자) | `{ command }` | 진행 중인 지시와 PC상태의 진행도 |
 | `runnerResult` | `id`, `status`(`완료`\|`실패`), `result`(500자), `rollCall?` | `{ command, applied }` | `진행`인 지시만 끝냄. 점호 자료가 있으면 지시가 없어도 반영(아래). 마지막점호(시도)·마지막점호성공(읽은 시각) 기록 |
 | `runnerEnqueueAuto` | `id` | `{ command, added }` | 출처 `자동` 점호 넣기. 점호가 `대기`·`진행` 중이면 안 넣음(실행기가 1시간마다·05:40) |

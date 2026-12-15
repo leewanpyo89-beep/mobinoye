@@ -10,17 +10,23 @@ export class ApiError extends Error {
 const SLOW_MS = { runnerPoll: 3000 };
 const SLOW_DEFAULT_MS = 6000;
 
-/** opts.onSlow(action, ms): 느린 요청 알림(시간 기록용, 인자·주소는 안 넘김) */
+/**
+ * opts.onSlow(action, ms, serverMs, res): 느린 요청 알림(시간 기록용, 인자·주소는 안 넘김).
+ * serverMs는 서버 안에서 걸린 시간(응답의 ms, 없으면 null). 돌려주는 응답에는 왕복 시간 rtt(ms)를 붙인다.
+ */
 export function makeApi(url, token, { onSlow } = {}) {
   return async function call(action, args = {}, timeoutMs = 60_000) {
     const t0 = Date.now();
+    let res = null;
     try {
-      return await send(action, args, timeoutMs);
+      res = await send(action, args, timeoutMs);
+      return res;
     } finally {
       const ms = Date.now() - t0;
+      if (res) res.rtt = ms;
       if (onSlow && ms > (SLOW_MS[action] || SLOW_DEFAULT_MS)) {
         try {
-          onSlow(action, ms);
+          onSlow(action, ms, res && typeof res.ms === 'number' ? res.ms : null, res);
         } catch {
           /* 무시 */
         }
