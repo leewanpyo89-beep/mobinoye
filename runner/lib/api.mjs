@@ -6,9 +6,9 @@ export class ApiError extends Error {
   }
 }
 
-/** 느린 요청으로 보는 시간(ms): 가벼운 확인(runnerPoll)은 더 길게 */
+/** 느린 요청으로 보는 시간(ms): 보통 2~5초라 그보다 많이 느릴 때만. 가벼운 확인(runnerPoll)은 3초 */
 const SLOW_MS = { runnerPoll: 3000 };
-const SLOW_DEFAULT_MS = 1500;
+const SLOW_DEFAULT_MS = 6000;
 
 /** opts.onSlow(action, ms): 느린 요청 알림(시간 기록용, 인자·주소는 안 넘김) */
 export function makeApi(url, token, { onSlow } = {}) {
