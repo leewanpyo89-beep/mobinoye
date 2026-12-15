@@ -1,6 +1,6 @@
 import { ChevronDown, Loader2 } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
-import { ApiError, ERROR_TEXT, fetchDashboard } from '../lib/api';
+import { ApiError, ERROR_TEXT, TIMEOUT_TEXT, fetchDashboard } from '../lib/api';
 import { isValidApiUrl, maskApiUrl, parseConnectCode } from '../lib/connect';
 import type { Conn } from '../lib/storage';
 import type { Dashboard } from '../lib/types';
@@ -12,7 +12,9 @@ function connectError(e: unknown): string {
   if (e instanceof ApiError) {
     if (e.code === 'forbidden') return '토큰이 맞지 않아요';
     if (e.code === 'no_token_config') return '서버에 토큰 설정이 없어요';
-    if (e.code === 'network') return '서버에 연결하지 못했어요. 주소와 인터넷 연결을 확인해 주세요.';
+    if (e.code === 'network' && e.message === TIMEOUT_TEXT) return TIMEOUT_TEXT;
+    if (e.code === 'network')
+      return '서버에 연결하지 못했어요. 인터넷 연결을 확인하고, 광고 차단 확장 프로그램이나 브라우저 추적 방지(엄격)가 script.google.com을 막고 있지 않은지 봐 주세요.';
     return e.message || ERROR_TEXT[e.code];
   }
   return ERROR_TEXT.server_error;

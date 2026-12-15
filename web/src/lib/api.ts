@@ -15,7 +15,9 @@ import type {
   Settings,
 } from './types';
 
-const TIMEOUT_MS = 20_000;
+const TIMEOUT_MS = 30_000;
+/** 응답이 늦어서 끊은 경우의 문구 (연결이 막힌 경우와 구분) */
+export const TIMEOUT_TEXT = '서버 응답이 30초 넘게 없어요. 잠시 뒤 다시 해 주세요.';
 
 export class ApiError extends Error {
   readonly code: ApiErrorCode;
@@ -41,6 +43,7 @@ export const ERROR_TEXT: Record<ApiErrorCode, string> = {
 
 export function errorText(e: unknown): string {
   if (e instanceof ApiError) {
+    if (e.code === 'network' && e.message === TIMEOUT_TEXT) return TIMEOUT_TEXT;
     if (e.code === 'network' || e.code === 'forbidden' || e.code === 'no_token_config') return ERROR_TEXT[e.code];
     return e.message || ERROR_TEXT[e.code];
   }
@@ -86,7 +89,7 @@ async function post<T>(target: Target, action: string, args: Record<string, unkn
       signal: ctrl.signal,
     });
   } catch {
-    throw new ApiError('network', ERROR_TEXT.network);
+    throw new ApiError('network', ctrl.signal.aborted ? TIMEOUT_TEXT : ERROR_TEXT.network);
   } finally {
     clearTimeout(timer);
   }
