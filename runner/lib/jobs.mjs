@@ -27,7 +27,7 @@ const RUNNER_NOTES = [
   `- 커넥터는 Bash로 "${CLI} <명령> [본문]" 한 줄씩만 부른다. 파이프·리다이렉트·여러 명령 잇기는 막혀 있다.`,
   "- 본문은 base64를 직접 만들지 말고(규칙의 base64 안내 대신) 작은따옴표로 감싸 그대로 쓴다. 감시 훅이 자동으로 base64로 바꿔 준다. 본문 안에 작은따옴표는 쓰지 않는다.",
   `  예: ${CLI} execute_gathering '{"displayName":"통나무"}' / ${CLI} get_craftable_items '경갑' / ${CLI} get_items '{"name":"가죽"}'`,
-  "- 본문 모양: execute_gathering·execute_altering = {\"displayName\":\"이름\"} / execute_crafting = {\"displayName\":\"이름\",\"variant\":N,\"craftCount\":N} / complete_altering_work = {\"displayName\":\"get_altering_works의 FacilityName\"} / get_items = {\"name\":\"이름 일부\"} / get_gatherable_items·get_alterable_items·get_craftable_items = 이름 일부(글자 그대로).",
+  "- 본문 모양: execute_gathering·execute_altering = {\"displayName\":\"이름\"} / execute_crafting = {\"displayName\":\"이름\",\"variant\":N,\"craftCount\":N} / complete_altering_work = {\"displayName\":\"get_altering_works에서 그 시설의 완료된(IsCompleted) 작업 DisplayName\"} / get_items = {\"name\":\"이름 일부\"} / get_gatherable_items·get_alterable_items·get_craftable_items = 이름 일부(글자 그대로).",
   '- Read·Write 같은 파일 도구가 없다. 한글 결과는 훅이 풀어서 덧붙여 주므로 last-response.json·CAPABILITIES.json은 읽지 않는다. 명령 목록·본문 모양이 필요하면 capabilities 명령을 부른다.',
   '- 답할 사람이 없으니 질문하지 않는다. PushNotification도 없다. 막히면 더 하지 말고 "막힘: 이유" 한 줄을 쓰고 끝낸다.',
   '- 진행 상황은 실행 명령 전후로 "진행: 경갑 제작 12/30" 같은 한 줄을 글로 쓴다(앱에 보임).',
@@ -134,8 +134,9 @@ export const STOP_PROMPT = `Bash로 ${CLI} stop_action 을 그대로 한 번 실
 
 export function collectPrompt() {
   return [
-    '가공품 수거: 먼저 get_altering_works를 부른다. 완료된(IsCompleted) 작업의 FacilityName마다 complete_altering_work를 한 번씩 부른다.',
-    `예: ${CLI} complete_altering_work '{"displayName":"금속 가공 시설"}'  (base64를 직접 만들지 말 것, 작은따옴표 그대로)`,
+    '가공품 수거: 먼저 get_altering_works를 부른다. 완료된(IsCompleted) 작업이 있는 시설(FacilityName)마다 complete_altering_work를 한 번씩 부른다.',
+    '- displayName에는 시설 이름이 아니라 그 시설에서 완료된 작업의 DisplayName(가공품 이름)을 넣는다. 같은 이름이 아직 진행 중이면 거절되니, 진행 중인 게 없는 완료 이름을 고른다.',
+    `예: ${CLI} complete_altering_work '{"displayName":"밀가루"}'  (base64를 직접 만들지 말 것, 작은따옴표 그대로)`,
     '완료된 게 없으면 다른 명령은 하지 말고 "요약: 수거할 가공품이 없어요"로 끝낸다.',
     '끝나면 "요약: 시설별로 받은 것" 한 줄.',
   ].join('\n');

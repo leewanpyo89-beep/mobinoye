@@ -12,7 +12,7 @@ import { POLICY, STOP_COMMANDS, connectorFromCalls, parseSnapshot, prepRows, pre
 import { decide } from '../runner/guard.cjs';
 import { toastForConnector, toastForResult } from '../runner/lib/toast.mjs';
 import {
-  DEFAULT_LEVEL, blockText, buildPlan, classifyCall, connectorCmd, defaultBase, defaultLate, execLines, execPrompt, matchCalls,
+  DEFAULT_LEVEL, blockText, buildPlan, classifyCall, completedPicks, connectorCmd, defaultBase, defaultLate, execLines, execPrompt, matchCalls,
   parseRead, planReadCommands, planText, readTargets, recipeLookupCommands, recipesFromLookup, skillOrder, snapshotOf,
 } from '../runner/lib/plan.mjs';
 
@@ -217,7 +217,8 @@ eq(JSON.parse(dec(connectorCmd('execute_crafting', { displayName: '야채볶음'
 ok(/^[\x20-\x7e]+$/.test(connectorCmd('execute_gathering', { displayName: '통나무' })), '한글 없이 ASCII만');
 
 const rl = planReadCommands({ withGather: true, craftNames: ['야채볶음', '야채볶음'], useNames: ['통나무'] });
-eq(rl.map((x) => x.key), ['items', 'works', 'alter', 'info', 'daily', 'weekly', 'currencies', 'gather', 'craft:야채볶음', 'uses:통나무']);
+eq(rl.map((x) => x.key), ['items', 'works', 'alter', 'info', 'currencies', 'daily', 'weekly', 'gather', 'craft:야채볶음', 'uses:통나무']);
+eq(planReadCommands({ withMissions: false }).map((x) => x.key), ['items', 'works', 'alter', 'info', 'currencies'], '미션은 가끔만');
 eq(planReadCommands().length, 7, '기본은 7개');
 const bashEv = (command) => ({ tool_name: 'Bash', tool_input: { command } });
 ok(rl.every((x) => decide(bashEv(x.cmd), { mode: 'exact', commands: rl.map((y) => y.cmd) }).ok), '읽기 명령은 그대로 허용');
@@ -265,7 +266,12 @@ eq(rd.items.통나무, 505);
 eq(rd.cats.야채볶음, 'Food');
 eq(rd.gold, 1234);
 eq(rd.bagPct, 92);
-eq(rd.completed, ['목재 가공 시설']);
+eq(rd.completed, [{ facility: '목재 가공 시설', name: '목재' }], '받기는 완료된 가공품 이름으로');
+eq(completedPicks([
+  { name: '상급 옷감', facility: '옷감', done: true }, { name: '상급 옷감', facility: '옷감', done: false },
+  { name: '옷감+', facility: '옷감', done: true }, { name: '밀가루', facility: '식재료', done: true },
+]), [{ facility: '옷감', name: '옷감+' }, { facility: '식재료', name: '밀가루' }], '아직 진행 중인 이름은 피함');
+eq(parseRead(planReadCommands({ withMissions: false }), []).missions, null, '미션을 안 읽으면 null');
 eq(rd.missions.length, 2);
 eq(rd.skills.find((x) => x.name === '연금술').ratio, null, '만렙은 비율 없음');
 eq(rd.craft.야채볶음[0].inputs, [{ name: '감자', qty: 8 }, { name: '양파', qty: 3 }]);
@@ -295,6 +301,7 @@ const plan = buildPlan({ read: rd, settings: ST, need: NEED, gatherable: rd.gath
 const keys = plan.lines.map((l) => l.key);
 eq(plan.lines[0].key, 'collect:목재 가공 시설', '① 끝난 가공품 받기가 맨 앞');
 eq(plan.lines[0].step, 1);
+eq(JSON.parse(dec(plan.lines[0].cmd)), { displayName: '목재' }, '시설 이름이 아니라 가공품 이름');
 ok(plan.lines.findIndex((l) => l.kind === 'alter') < plan.lines.findIndex((l) => l.kind === 'gather'), '가공 넣기는 채집보다 앞');
 eq(plan.lines.filter((l) => l.key === 'alter:목재').length, 2, '상급 목재 재료(목재 6개 부족) → 목재 가공 2번(5개씩)');
 eq(plan.lines.find((l) => l.key === 'alter:목재').step, 5, '후반 재료를 위한 가공');
@@ -350,6 +357,18 @@ eq(buildPlan({ read: rd2, settings: ST, need: [], fishing: '농어', now: 1000 }
 const rd3 = { ...rd2, alter: [{ name: '상급 목재', ok: true, makes: 1, reason: '', missing: [] }], uses: { 목재: ['상급 목재'] } };
 ok(!buildPlan({ read: rd3, settings: ST, need: [{ name: '목재', need: 3 }], now: 1000 }).lines.some((l) => l.key === 'alter:상급 목재'), '목재 4개(교환 3+여유30 미만)면 상급 목재 가공 안 함');
 ok(buildPlan({ read: { ...rd3, bag: { ...rd3.bag, 목재: 40 } }, settings: ST, need: [{ name: '목재', need: 3 }], now: 1000 }).lines.some((l) => l.key === 'alter:상급 목재'), '여유가 있으면 가공');
+
+// 같은 이름 가공이 여럿이면 커넥터는 첫 번째를 실행 → 첫 번째가 재료 부족이면 그 재료부터
+const rd5 = { ...rd2, alter: [
+  { name: '은합금괴', ok: false, makes: 3, reason: 'not_enough_ingredient', missing: [{ name: '특수강괴', req: 5, own: 0 }] },
+  { name: '은합금괴', ok: true, makes: 3, reason: '', missing: [] },
+  { name: '특수강괴', ok: true, makes: 3, reason: '', missing: [] },
+] };
+const p5 = buildPlan({ read: rd5, settings: { ...ST, laborLate: [{ name: '은합금괴', target: 5 }] }, need: [], now: 1000 });
+ok(!p5.lines.some((l) => l.key === 'alter:은합금괴'), '첫 번째 은합금괴는 재료 부족이라 안 넣음');
+ok(p5.lines.some((l) => l.key === 'alter:특수강괴' && l.step === 5), '특수강괴부터 가공');
+eq(defaultLate({ alter: rd5.alter }).map((x) => x.name), ['은합금괴', '특수강괴'], '후반 재료 기본값은 이름 하나씩');
+ok(execPrompt(p5.lines, rl).endsWith(rl[rl.length - 1].cmd), '실행 뒤에 다음 묶음 읽기');
 
 // 실행할 줄: 오래 걸리는 일 최대 2개, 낚시 뒤는 다음 묶음
 const ex = execLines(plan.lines);

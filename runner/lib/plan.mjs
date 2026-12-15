@@ -71,16 +71,18 @@ const str = (v) => (typeof v === 'string' ? v : '');
  * 묶음 시작 때 읽을 명령(정해진 것만): 가방 전체, 가공 현황, 가공 목록, 내 정보(스킬·가방 무게), 미션, 골드
  * withGather: 채집 목록(가끔), craftNames: 제작·요리 레시피를 볼 이름, useNames: 교환용 재료를 쓰는 가공을 찾을 이름
  */
-export function planReadCommands({ withGather = false, craftNames = [], useNames = [] } = {}) {
+export function planReadCommands({ withGather = false, withMissions = true, craftNames = [], useNames = [] } = {}) {
   const list = [
     { key: 'items', cmd: connectorCmd('get_items') },
     { key: 'works', cmd: connectorCmd('get_altering_works') },
     { key: 'alter', cmd: connectorCmd('get_alterable_items') },
     { key: 'info', cmd: connectorCmd('get_my_info') },
-    { key: 'daily', cmd: connectorCmd('get_daily_missions') },
-    { key: 'weekly', cmd: connectorCmd('get_weekly_missions') },
     { key: 'currencies', cmd: connectorCmd('get_currencies') },
   ];
+  if (withMissions) {
+    list.push({ key: 'daily', cmd: connectorCmd('get_daily_missions') });
+    list.push({ key: 'weekly', cmd: connectorCmd('get_weekly_missions') });
+  }
   if (withGather) list.push({ key: 'gather', cmd: connectorCmd('get_gatherable_items') });
   for (const n of [...new Set(craftNames)].slice(0, 12)) list.push({ key: 'craft:' + n, cmd: connectorCmd('get_craftable_items', n) });
   for (const n of [...new Set(useNames)].slice(0, 8)) list.push({ key: 'uses:' + n, cmd: connectorCmd('get_alterable_items', n) });
@@ -138,7 +140,7 @@ export function parseRead(list, calls) {
   const by = new Map(calls.map((c) => [c.command, c]));
   const out = {
     ok: true, problems: [], items: {}, bag: {}, cats: {}, gold: null, bagPct: null, satiety: null,
-    skills: [], works: [], completed: [], alter: [], missions: [], gather: null, craft: {}, uses: {},
+    skills: [], works: [], completed: [], alter: [], missions: null, gather: null, craft: {}, uses: {},
   };
   for (const x of list) {
     const c = by.get(x.cmd);
@@ -163,7 +165,7 @@ export function parseRead(list, calls) {
       out.works = w.filter((i) => i && typeof i.DisplayName === 'string').map((i) => ({
         name: i.DisplayName, facility: str(i.FacilityName), done: i.IsCompleted === true, state: str(i.State), left: num(i.RemainingSeconds) || 0,
       }));
-      out.completed = [...new Set(out.works.filter((i) => i.done && i.facility).map((i) => i.facility))];
+      out.completed = completedPicks(out.works);
     } else if (x.key === 'alter') {
       if (!b || !Array.isArray(b.items)) { out.problems.push(x.key); continue; }
       out.alter = alterRecipes(b);
@@ -180,6 +182,7 @@ export function parseRead(list, calls) {
       }));
     } else if (x.key === 'daily' || x.key === 'weekly') {
       const arr = Array.isArray(b) ? b : [];
+      if (!out.missions) out.missions = [];
       for (const m of arr) {
         if (!m || typeof m.Title !== 'string') continue;
         out.missions.push({ cycle: x.key, title: m.Title, desc: str(m.Description), cur: num(m.CurrentCount) || 0, goal: num(m.GoalCount) || 0, done: m.IsCompleted === true });
@@ -196,6 +199,23 @@ export function parseRead(list, calls) {
     }
   }
   out.ok = !out.problems.some((k) => ['items', 'works', 'alter', 'info'].includes(k));
+  return out;
+}
+
+/**
+ * 받을 가공품: 시설마다 완료된 작업의 가공품 이름 하나 → [{ facility, name }]
+ * complete_altering_work는 가공품 이름으로 시설을 고르고, 그 이름이 아직 진행 중이면 not_completed_yet으로 거절한다.
+ */
+export function completedPicks(works) {
+  const out = [];
+  const facilities = [...new Set(works.filter((w) => w.done && w.facility).map((w) => w.facility))];
+  for (const f of facilities) {
+    const at = works.filter((w) => w.facility === f);
+    const pending = new Set(at.filter((w) => !w.done).map((w) => w.name));
+    const done = at.filter((w) => w.done);
+    const pick = done.find((w) => !pending.has(w.name)) || done[0];
+    out.push({ facility: f, name: pick.name });
+  }
   return out;
 }
 
@@ -313,11 +333,9 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
   const use = (n, q) => used.set(n, (used.get(n) || 0) + q);
   const isBlocked = (key) => blocked[key] && blocked[key].until > now;
   const gatherSet = gatherable ? new Map(gatherable.map((g) => [g.name, g])) : null;
+  // 같은 이름 가공이 여럿이면 execute_altering은 목록의 첫 번째를 실행한다(이름만 받음) → 첫 번째 기준
   const alterBy = new Map();
-  for (const a of read.alter) {
-    const cur = alterBy.get(a.name);
-    if (!cur || (!cur.ok && a.ok)) alterBy.set(a.name, a);
-  }
+  for (const a of read.alter) if (!alterBy.has(a.name)) alterBy.set(a.name, a);
   const craftBy = (name, variant) => {
     for (const list of Object.values(read.craft)) {
       for (const r of list) if (r.name === name && (variant == null || r.variant === variant)) return r;
@@ -347,7 +365,7 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
   const why = (step) => ['', '가공', '미션', '교환', '기본 재료', '후반 재료', '레벨업'][step];
 
   const L = {
-    collect: (facility) => ({ key: 'collect:' + facility, kind: 'collect', name: facility, how: '가공', text: `${facility} 가공품 받기`, cmd: connectorCmd('complete_altering_work', { displayName: facility }) }),
+    collect: (c) => ({ key: 'collect:' + c.facility, kind: 'collect', name: c.facility, how: '가공', text: `${c.facility} 가공품 받기`, cmd: connectorCmd('complete_altering_work', { displayName: c.name }) }),
     alter: (name) => ({ key: 'alter:' + name, kind: 'alter', name, how: '가공', text: `${name} 가공 넣기`, cmd: connectorCmd('execute_altering', { displayName: name }) }),
     craft: (name, variant, count, makes, how) => ({
       key: 'craft:' + name, kind: 'craft', name, how, count,
@@ -481,7 +499,7 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
 
   // ② 미션 (노동만)
   if (!prepOnly) {
-    for (const m of read.missions) {
+    for (const m of read.missions || []) {
       if (m.done || m.goal <= m.cur) continue;
       const left = m.goal - m.cur;
       const label = `미션: ${m.title} ${m.cur}/${m.goal}`;
@@ -493,7 +511,8 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
         if (e) obtain(e.name, left, 2, 0, { count: Math.min(left, MAX_CRAFT_COUNT), how: '요리' });
       } else if (/가공/.test(m.desc)) {
         const late = (Array.isArray(settings.laborLate) ? settings.laborLate : []).map((x) => x.name);
-        const a = read.alter.find((x) => x.ok && late.includes(x.name)) || read.alter.find((x) => x.ok);
+        const firsts = [...alterBy.values()];
+        const a = firsts.find((x) => x.ok && late.includes(x.name)) || firsts.find((x) => x.ok);
         if (a && !isBlocked('alter:' + a.name) && reserveSafeAlter(a.name, 2)) push({ ...L.alter(a.name), step: 2, why: why(2) });
       }
       // 던전·몬스터·음식 먹기 같은 미션은 커넥터로 못 해서 넘어간다
@@ -585,7 +604,8 @@ export function execLines(lines, { maxLong = 2, maxAlter = 6 } = {}) {
   return out;
 }
 
-export function execPrompt(lines) {
+/** 실행 지시문. reads: 끝나고 이어서 읽을 상태(다음 묶음용) */
+export function execPrompt(lines, reads = []) {
   return [
     '[모비노예 노동 실행] 아래 커넥터 명령을 위에서부터 하나씩 Bash로 글자 그대로 실행하세요.',
     '- Bash 한 번에 명령 한 줄만 넣으세요(여러 줄을 한 번에 넣으면 거절돼요).',
@@ -593,6 +613,7 @@ export function execPrompt(lines) {
     '- 결과는 해석하지 말고, 다 끝나면 "끝"만 답하세요.',
     '',
     ...lines.map((l) => l.cmd),
+    ...reads.map((x) => x.cmd),
   ].join('\n');
 }
 
@@ -709,7 +730,10 @@ export function recipesFromLookup(names, list, calls, cats = {}) {
 /** 후반 재료 기본 목록: 가공 목록에서 상급·최상급·특급 가공품과 상위 금속 */
 export function defaultLate(read) {
   const names = [];
+  const seenName = new Set();
   for (const a of read.alter) {
+    if (seenName.has(a.name)) continue;
+    seenName.add(a.name);
     if ((/^(상급|최상급|특급) /.test(a.name) || LATE_METALS.includes(a.name)) && !names.includes(a.name)) names.push(a.name);
   }
   return names.slice(0, 40).map((name) => ({ name, target: DEFAULT_LATE_TARGET }));
