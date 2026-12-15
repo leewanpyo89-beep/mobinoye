@@ -32,7 +32,19 @@ function runnerStatusFields_(b, now) {
       .map(function (x) { return x.replace(/[,\u0000-\u001F\u007F]/g, ' ').trim().slice(0, 30); })
       .filter(Boolean).slice(0, 10).join(', ');
   }
+  // 노동 할 일: 지금 하는 일 → 다음 할 일, 막힌 일(이유). 보낸 때만 바꾼다.
+  if (typeof st.planNow === 'string') out['지금할일'] = runnerLine_(st.planNow, 60);
+  if (typeof st.planNext === 'string') out['다음할일'] = runnerLine_(st.planNext, 60);
+  if (Array.isArray(st.blocked)) {
+    out['막힌일'] = st.blocked.filter(function (x) { return typeof x === 'string'; })
+      .map(function (x) { return runnerLine_(x, 60); }).filter(Boolean).slice(0, 5).join('\n');
+  }
   return out;
+}
+
+/** 한 줄 글: 제어 문자는 띄어쓰기로, 길이 제한 */
+function runnerLine_(s, max) {
+  return s.replace(/[\u0000-\u001F\u007F]/g, ' ').trim().slice(0, max);
 }
 
 /** PC상태 탭의 키 여러 개를 한 번에 쓴다(없는 키는 줄을 붙인다). */

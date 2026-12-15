@@ -8,9 +8,13 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { itemQueries, prepNames, rollCallCommands, buildRollCall, isPopup, sumItems } from '../runner/lib/rollcall.mjs';
 import { CLI } from '../runner/lib/config.mjs';
-import { POLICY, STOP_COMMANDS, connectorFromCalls, laborPrompt, parseSnapshot, prepRows, preparedText, snapshotCommands, summaryOf, tagLines } from '../runner/lib/jobs.mjs';
+import { POLICY, STOP_COMMANDS, connectorFromCalls, parseSnapshot, prepRows, preparedText, snapshotCommands, summaryOf, tagLines } from '../runner/lib/jobs.mjs';
 import { decide } from '../runner/guard.cjs';
 import { toastForConnector, toastForResult } from '../runner/lib/toast.mjs';
+import {
+  DEFAULT_LEVEL, blockText, buildPlan, classifyCall, connectorCmd, defaultBase, defaultLate, execLines, execPrompt, matchCalls,
+  parseRead, planReadCommands, planText, readTargets, recipeLookupCommands, recipesFromLookup, skillOrder, snapshotOf,
+} from '../runner/lib/plan.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 let n = 0;
@@ -197,19 +201,203 @@ eq(preparedText(prep, { bag: { 야채볶음: 0, 통나무: 7 } }, { bag: { 야�
 eq(preparedText(prep, { bag: { 통나무: 9 } }, { bag: { 통나무: 7 } }), '', '줄어든 건 안 셈');
 eq(preparedText(prep, null, { bag: {} }), '');
 eq(sumItems([{ DisplayName: 'a', Count: 1, Location: 'inventory' }, { DisplayName: 'a', Count: 1, Location: 'inventory' }, { DisplayName: 'a', Count: 4, Location: 'character_storage' }]), { items: { a: 5 }, bag: { a: 1 } }, '같은 (이름, 위치)는 한 번');
-let lp = laborPrompt(1, [], { rows: prepRows(prep, sn2.bag), manualCook: ['야채볶음'] });
-ok(lp.includes('① 미션에 필요한 작업 ② 생활 스킬 레벨업 ③ 남는 시간에 교환 준비물'), '노동 순서');
-ok(lp.includes('- 야채볶음: 필요 2 · 가방 1 · 부족 1 (직접 요리 필요로 표시됨)'));
-ok(lp.includes('교환용 몫'), '교환 몫은 다른 데 안 씀');
-ok(!/85|창고 정리/.test(lp), '가방 85% 규칙 없음');
-lp = laborPrompt(2, ['묶음 1: 요리'], { mode: '준비', rows: [{ name: '통나무', need: 10, bag: 10, short: 0 }] });
-ok(lp.startsWith('[모비노예 교환 준비 · 묶음 2]'));
-ok(lp.includes('부족한 게 없어요'));
-ok(laborPrompt(1, [], {}).includes('가방 개수를 못 읽었어요'));
 eq(tagLines('대기: 5\n직접요리: 사과 수플레', '대기'), ['5']);
 eq(toastForResult({ kind: '준비', id: 'x' }, '완료', '끝').title, '교환 준비 끝');
 eq(parseSnapshot(snapList, snapCalls.slice(0, 2)), null, '하나라도 못 읽으면 null');
 eq(parseSnapshot(snapList, [snapCalls[0], { ...snapCalls[1], exitCode: 1 }, snapCalls[2]]), null);
+
+// ---------- 노동 할 일 목록 (lib/plan.mjs) ----------
+const dec = (cmd) => {
+  const m = cmd.match(/ base64:(\S+)$/);
+  return m ? Buffer.from(m[1], 'base64').toString('utf8') : null;
+};
+eq(connectorCmd('get_items'), `${CLI} get_items`);
+eq(dec(connectorCmd('get_craftable_items', '야채볶음')), '야채볶음', '문자열 본문은 그대로');
+eq(JSON.parse(dec(connectorCmd('execute_crafting', { displayName: '야채볶음', craftCount: 2 }))), { displayName: '야채볶음', craftCount: 2 });
+ok(/^[\x20-\x7e]+$/.test(connectorCmd('execute_gathering', { displayName: '통나무' })), '한글 없이 ASCII만');
+
+const rl = planReadCommands({ withGather: true, craftNames: ['야채볶음', '야채볶음'], useNames: ['통나무'] });
+eq(rl.map((x) => x.key), ['items', 'works', 'alter', 'info', 'daily', 'weekly', 'currencies', 'gather', 'craft:야채볶음', 'uses:통나무']);
+eq(planReadCommands().length, 7, '기본은 7개');
+const bashEv = (command) => ({ tool_name: 'Bash', tool_input: { command } });
+ok(rl.every((x) => decide(bashEv(x.cmd), { mode: 'exact', commands: rl.map((y) => y.cmd) }).ok), '읽기 명령은 그대로 허용');
+ok(!decide(bashEv(connectorCmd('execute_gathering', { displayName: '통나무' })), { mode: 'exact', commands: rl.map((y) => y.cmd) }).ok, '목록에 없는 명령은 거절');
+
+// 가짜 게임 상태
+const G = {
+  items: [
+    { DisplayName: '통나무', Count: 5, Location: 'inventory', Category: 'Material' },
+    { DisplayName: '통나무', Count: 500, Location: 'account_storage', Category: 'Material' },
+    { DisplayName: '감자', Count: 30, Location: 'inventory', Category: 'Material' },
+    { DisplayName: '양파', Count: 3, Location: 'inventory', Category: 'Material' },
+    { DisplayName: '양털', Count: 50, Location: 'inventory', Category: 'Material' },
+    { DisplayName: '철 광석', Count: 2, Location: 'inventory', Category: 'Material' },
+    { DisplayName: '야채볶음', Count: 1, Location: 'inventory', Category: 'Food' },
+    { DisplayName: '목재', Count: 4, Location: 'inventory', Category: 'Material' },
+  ],
+  works: { completedCount: 1, works: [{ DisplayName: '목재', FacilityName: '목재 가공 시설', State: 'Completed', IsCompleted: true, RemainingSeconds: 0 }] },
+  alter: { items: [
+    { DisplayName: '목재', Alterable: true, ProducedPerWork: 5 },
+    { DisplayName: '상급 목재', Alterable: false, ProducedPerWork: 1, Reason: 'not_enough_ingredient', MissingIngredients: [{ DisplayName: '목재', Required: 10, Owned: 4 }] },
+    { DisplayName: '특급 목재', Alterable: false, ProducedPerWork: 1, Reason: 'insufficient_facility_level' },
+    { DisplayName: '강철괴', Alterable: false, ProducedPerWork: 3, Reason: 'queue_full' },
+  ] },
+  info: { LivingSkills: [
+    { DisplayName: '대장 기술', Level: 18, Exp: 50, MaxExp: 100 },
+    { DisplayName: '요리', Level: 18, Exp: 10, MaxExp: 100 },
+    { DisplayName: '연금술', Level: 10, Exp: null, MaxExp: null },
+    { DisplayName: '일상 채집', Level: 5, Exp: 0, MaxExp: 100 },
+    { DisplayName: '나무 베기', Level: 30, Exp: 0, MaxExp: 100 },
+  ], Vitals: { InventoryWeightCurrent: 920, InventoryWeightMax: 1000, SatietyRatio: 0 } },
+  daily: [{ Title: '재료 채집', Description: '재료 아이템 3회 채집', CurrentCount: 1, GoalCount: 3, IsCompleted: false }, { Title: '던전', Description: '던전 1회 클리어', CurrentCount: 0, GoalCount: 1, IsCompleted: false }],
+  weekly: [],
+  currencies: [{ DisplayName: '골드', Amount: 1234 }],
+  gather: { items: [{ DisplayName: '통나무', ToolOk: true }, { DisplayName: '감자', ToolOk: true }, { DisplayName: '양파', ToolOk: true }, { DisplayName: '양털', ToolOk: true }, { DisplayName: '철 광석', ToolOk: false }, { DisplayName: '농어', ToolOk: true }] },
+  'craft:야채볶음': { craftingUnlocked: true, items: [{ DisplayName: '야채볶음', Craftable: true, ProducedPerCraft: 1, Ingredients: [{ DisplayName: '감자', Required: 8, Owned: 30 }, { DisplayName: '양파', Required: 3, Owned: 3 }] }] },
+};
+const gl = planReadCommands({ withGather: true, craftNames: ['야채볶음'] });
+const gCalls = gl.map((x) => ({ command: x.cmd, exitCode: 0, stdout: esc(G[x.key]) }));
+const rd = parseRead(gl, gCalls);
+eq(rd.ok, true);
+eq(rd.problems, []);
+eq(rd.bag.통나무, 5, '가방 개수만(창고는 없는 셈)');
+eq(rd.items.통나무, 505);
+eq(rd.cats.야채볶음, 'Food');
+eq(rd.gold, 1234);
+eq(rd.bagPct, 92);
+eq(rd.completed, ['목재 가공 시설']);
+eq(rd.missions.length, 2);
+eq(rd.skills.find((x) => x.name === '연금술').ratio, null, '만렙은 비율 없음');
+eq(rd.craft.야채볶음[0].inputs, [{ name: '감자', qty: 8 }, { name: '양파', qty: 3 }]);
+eq(snapshotOf(rd, ['통나무', '생가죽'], 7), { items: { 통나무: 505, 생가죽: 0 }, bag: { 통나무: 5, 생가죽: 0 }, gold: 1234, bagPct: 92, at: 7 }, '기록용은 필요한 이름만');
+const bad = parseRead(gl, gCalls.map((c, i) => (i === 0 ? { ...c, exitCode: 5, stdout: '' } : c)));
+eq(bad.ok, false, '가방을 못 읽으면 ok=false');
+ok(bad.problems.includes('items'));
+eq(parseRead(gl, gCalls.map((c, i) => (i === 3 ? { ...c, stdout: '{"status":"blocked","error":"continuous_run_limit"}' } : c))).ok, false, '팝업 응답은 못 읽은 것');
+eq(parseRead(gl, gCalls.map((c) => ({ ...c, stdout: JSON.stringify({ status: 'ok', body: JSON.parse(c.stdout) }) }))).bag.감자, 30, '{status, body} 모양도 읽음');
+
+// 레벨업 순서: 만렙·연금술 빼고, 일상 채집은 다른 스킬이 더 높을 때까지 미룸
+eq(skillOrder(rd.skills).map((x) => x.name), ['일상 채집', '요리', '대장 기술', '나무 베기'], '나머지가 모두 더 높으면 일상 채집도');
+eq(skillOrder([{ name: '일상 채집', level: 5, ratio: 0 }, { name: '요리', level: 3, ratio: 0 }]).map((x) => x.name), ['요리'], '일상 채집이 더 높으면 미룸');
+
+const ST = {
+  laborRecipes: [
+    { name: '야채볶음', how: '요리', makes: 1, variant: null, inputs: [{ name: '감자', qty: 8 }, { name: '양파', qty: 3 }] },
+    { name: '호박 수프', how: '직접', makes: 1, variant: null, inputs: [] },
+    { name: '통나무', how: '채집', makes: 1, variant: null, inputs: [] },
+  ],
+  laborBase: [{ name: '통나무', min: 20, max: 40 }, { name: '양털', min: 20, max: 40 }, { name: '철 광석', min: 20, max: 40 }],
+  laborLate: [{ name: '상급 목재', target: 20 }, { name: '특급 목재', target: 20 }],
+  laborLevel: DEFAULT_LEVEL,
+};
+const NEED = [{ name: '야채볶음', need: 3 }, { name: '호박 수프', need: 2 }, { name: '통나무', need: 30 }, { name: '수수께끼', need: 1 }];
+const plan = buildPlan({ read: rd, settings: ST, need: NEED, gatherable: rd.gather, now: 1000 });
+const keys = plan.lines.map((l) => l.key);
+eq(plan.lines[0].key, 'collect:목재 가공 시설', '① 끝난 가공품 받기가 맨 앞');
+eq(plan.lines[0].step, 1);
+ok(plan.lines.findIndex((l) => l.kind === 'alter') < plan.lines.findIndex((l) => l.kind === 'gather'), '가공 넣기는 채집보다 앞');
+eq(plan.lines.filter((l) => l.key === 'alter:목재').length, 2, '상급 목재 재료(목재 6개 부족) → 목재 가공 2번(5개씩)');
+eq(plan.lines.find((l) => l.key === 'alter:목재').step, 5, '후반 재료를 위한 가공');
+ok(!keys.includes('alter:특급 목재'), '시설 레벨 부족은 안 넣음');
+eq(plan.blocks, [{ key: 'alter:특급 목재', reason: '시설 레벨 부족' }]);
+ok(plan.notes.includes('강철괴: 가공 자리 없음') || !keys.includes('alter:강철괴'));
+// ② 미션: 채집 미션 → 기본 재료 하나(철 광석은 도구 없음이라 빼고, 통나무가 비율 가장 낮음)
+const mission = plan.lines.find((l) => l.step === 2);
+eq(mission.key, 'gather:통나무');
+ok(mission.text.includes('미션: 재료 채집 1/3'));
+// ③ 교환: 야채볶음 부족 2 → 감자 8×2 OK, 양파 3×2 중 3개뿐 → 양파 채집 먼저, 요리는 다음에
+ok(keys.includes('gather:양파'), '재료 부족 → 그 재료 채집을 끼워 넣음');
+ok(!keys.includes('craft:야채볶음'), '재료가 모자라면 이번엔 요리 안 함');
+eq(plan.lines.find((l) => l.key === 'gather:양파').step, 3);
+eq(plan.manual, ['호박 수프'], '직접 요리 필요');
+eq(plan.unknown, ['수수께끼'], '제작표에 없는 건 찾아보기 대상');
+// ④ 기본 재료: 통나무(가방 5 < 최소 20)는 이미 미션 줄로 들어감 → 중복 없음
+eq(keys.filter((k) => k === 'gather:통나무').length, 1, '같은 줄은 한 번만');
+// ⑥ 레벨업: 요리(18, 10%)가 가장 낮음 → 야채볶음 2개 요리인데 양파가 교환 몫으로 잡혀 있어 못 씀 → 양파 채집은 이미 있음 → 다음 스킬(대장 기술: 숏소드 레시피 없음)
+ok(plan.lines.every((l) => l.cmd.startsWith(CLI + ' ')), '모두 커넥터 명령');
+
+// 재료가 넉넉하면 요리 줄: 양파가 충분할 때
+const rd2 = { ...rd, completed: [], missions: [], bag: { ...rd.bag, 양파: 30 } };
+const plan2 = buildPlan({ read: rd2, settings: ST, need: [{ name: '야채볶음', need: 3 }], gatherable: rd.gather, now: 1000 });
+const cook = plan2.lines.find((l) => l.key === 'craft:야채볶음');
+eq(cook.text, '야채볶음 2개 요리');
+eq(cook.step, 3);
+eq(JSON.parse(dec(cook.cmd)), { displayName: '야채볶음', craftCount: 2 });
+// 레벨업 요리는 교환 몫(감자 16·양파 6)을 뺀 나머지로: 감자 30-16=14 → 1번만 가능한데 표는 2번 → 감자 채집
+eq(plan2.lines.filter((l) => l.key === 'craft:야채볶음').length, 1, '교환용 몫은 레벨업에 안 씀');
+ok(plan2.lines.some((l) => l.key === 'gather:감자' && l.step === 6), '레벨업 재료 부족 → 채집');
+
+// 준비 모드: ①과 ③만
+const plan3 = buildPlan({ read: rd, settings: ST, need: NEED, mode: '준비', gatherable: rd.gather, now: 1000 });
+ok(plan3.lines.every((l) => l.step === 1 || l.step === 3), '준비는 받기 + 교환 부족분만');
+ok(plan3.lines.some((l) => l.key === 'gather:통나무' && l.step === 3), '교환 부족분 통나무(30-5)');
+
+// 막힌 일은 쉬는 동안 빠짐, 같은 재료 두 묶음 넘게 연달아 안 캠, 최대 보유량이면 안 캠
+const plan4 = buildPlan({ read: rd2, settings: ST, need: [], gatherable: rd.gather, now: 1000, blocked: { 'craft:야채볶음': { until: 2000 } } });
+ok(!plan4.lines.some((l) => l.key === 'craft:야채볶음'), '막힌 일은 쉼');
+const plan5 = buildPlan({ read: { ...rd2, bag: { ...rd2.bag, 통나무: 5 } }, settings: ST, need: [], gatherable: rd.gather, now: 1000, gatherLog: [['통나무'], ['통나무']] });
+ok(!plan5.lines.some((l) => l.key === 'gather:통나무'), '같은 재료 연달아 2묶음 넘게 안 캠');
+const plan6 = buildPlan({ read: { ...rd2, bag: { ...rd2.bag, 통나무: 40 } }, settings: ST, need: [], gatherable: rd.gather, now: 1000 });
+ok(!plan6.lines.some((l) => l.key === 'gather:통나무'), '최대 보유량이면 안 캠');
+const plan7 = buildPlan({ read: { ...rd2, bag: { ...rd2.bag, 통나무: 40 } }, settings: ST, need: [{ name: '통나무', need: 60 }], gatherable: rd.gather, now: 1000 });
+ok(plan7.lines.some((l) => l.key === 'gather:통나무' && l.step === 3), '교환에 필요하면 최대 보유량 넘어도 캠');
+// 자동 낚시 중이면 먼저 멈춤
+eq(buildPlan({ read: rd2, settings: ST, need: [], fishing: '농어', now: 1000 }).lines[0].kind, 'stop');
+// 교환용 재료를 쓰는 가공은 여유가 있을 때만
+const rd3 = { ...rd2, alter: [{ name: '상급 목재', ok: true, makes: 1, reason: '', missing: [] }], uses: { 목재: ['상급 목재'] } };
+ok(!buildPlan({ read: rd3, settings: ST, need: [{ name: '목재', need: 3 }], now: 1000 }).lines.some((l) => l.key === 'alter:상급 목재'), '목재 4개(교환 3+여유30 미만)면 상급 목재 가공 안 함');
+ok(buildPlan({ read: { ...rd3, bag: { ...rd3.bag, 목재: 40 } }, settings: ST, need: [{ name: '목재', need: 3 }], now: 1000 }).lines.some((l) => l.key === 'alter:상급 목재'), '여유가 있으면 가공');
+
+// 실행할 줄: 오래 걸리는 일 최대 2개, 낚시 뒤는 다음 묶음
+const ex = execLines(plan.lines);
+ok(ex.filter((l) => ['gather', 'craft', 'fish'].includes(l.kind)).length <= 2);
+eq(execLines([{ kind: 'fish' }, { kind: 'gather' }]).length, 1, '자동 낚시 뒤는 미룸');
+eq(execLines(Array.from({ length: 9 }, () => ({ kind: 'alter' }))).length, 6);
+ok(execPrompt(ex).includes(ex[0].cmd));
+ok(execPrompt(ex).includes('판단하지 말고'));
+ok(planText(plan).startsWith('① 목재 가공 시설 가공품 받기'));
+eq(planText({ lines: [] }), '할 일이 없어요');
+
+// 결과 분류: 노동 전체 멈춤은 팝업·로그아웃·가방 가득 참(+정령의 날개)뿐
+eq(classifyCall({ exitCode: 0, stdout: '{"result":"accepted"}' }).outcome, 'ok');
+eq(classifyCall({ exitCode: 5, stdout: '' }).reason, '로그아웃·게임 꺼짐');
+eq(classifyCall({ exitCode: 0, stdout: '{"status":"blocked","error":"continuous_run_limit"}' }).reason, '1시간 팝업');
+eq(classifyCall({ exitCode: 1, stdout: '{"error":"overweight"}' }).reason, '가방 가득 참');
+eq(classifyCall({ exitCode: 1, stdout: '{"error":"insufficient_living_skill_level"}' }).outcome, 'block');
+eq(classifyCall({ exitCode: 1, stdout: '{"error":"tool_broken"}' }).reason, '도구 고장');
+eq(classifyCall({ exitCode: 1, stdout: '{"error":"queue_full"}' }).outcome, 'skip');
+eq(classifyCall({ exitCode: 1, stdout: '{"error":"not_enough_ingredient"}' }).outcome, 'block', '재료 부족은 잠깐 쉼');
+eq(classifyCall({ exitCode: 1, stdout: '{"error":"not_enough_currency"}' }).outcome, 'stop');
+eq(classifyCall({ denied: true }).outcome, 'skip');
+eq(blockText('insufficient_living_skill_level', { how: '요리' }), '요리 레벨 부족');
+eq(blockText('insufficient_living_skill_level', { skill: '대장 기술' }), '대장 기술 레벨 부족');
+eq(blockText('not_found'), '레시피 없음');
+const mc = matchCalls([{ cmd: 'a' }, { cmd: 'a' }, { cmd: 'b' }], [{ command: 'a', exitCode: 0 }, { command: 'b', exitCode: 1 }]);
+eq(mc.map((x) => (x.call ? x.call.exitCode : null)), [0, null, 1], '같은 명령은 순서대로 짝');
+
+// 제작표 만들기
+const lk = recipeLookupCommands(['농어', '야채볶음', '상급 목재', '호박 수프']);
+eq(lk.length, 12);
+const lkOut = {
+  'g:농어': { items: [{ DisplayName: '농어', ToolOk: true }] },
+  'c:야채볶음': { items: [{ DisplayName: '야채볶음', Craftable: true, ProducedPerCraft: 1, Ingredients: [{ DisplayName: '감자', Required: 8, Owned: 1 }] }] },
+  'a:상급 목재': { items: [{ DisplayName: '상급 목재', Alterable: false, ProducedPerWork: 1, Reason: 'not_enough_ingredient', MissingIngredients: [{ DisplayName: '목재', Required: 10, Owned: 0 }] }] },
+};
+const lkCalls = lk.map((x) => ({ command: x.cmd, exitCode: 0, stdout: esc(lkOut[x.key] || { items: [] }) }));
+const rec = recipesFromLookup(['농어', '야채볶음', '상급 목재', '호박 수프'], lk, lkCalls, { 야채볶음: 'Food' });
+eq(rec.rows, [
+  { name: '농어', how: '낚시', makes: 1, variant: null, inputs: [] },
+  { name: '야채볶음', how: '요리', makes: 1, variant: null, inputs: [{ name: '감자', qty: 8 }] },
+  { name: '상급 목재', how: '가공', makes: 1, variant: null, inputs: [{ name: '목재', qty: 10 }] },
+  { name: '호박 수프', how: '직접', makes: 1, variant: null, inputs: [] },
+]);
+eq(rec.next, ['감자', '목재']);
+eq(recipesFromLookup(['x'], recipeLookupCommands(['x']), []).failed, ['x'], '못 읽으면 다음에');
+eq(defaultLate(rd).map((x) => x.name), ['상급 목재', '특급 목재']);
+eq(defaultBase([{ name: '통나무', how: '채집' }, { name: '농어', how: '낚시' }]), [{ name: '통나무', min: 20, max: 40 }]);
+const tg = readTargets(ST, NEED, rd.skills);
+ok(tg.craftNames.includes('야채볶음'));
+eq(tg.useNames, ['야채볶음', '호박 수프', '통나무', '수수께끼']);
 
 // 게임 PC Windows 알림 규칙
 eq(toastForConnector('정상', '팝업').title, '감독관 등장: 팝업 확인 필요');

@@ -1,9 +1,12 @@
 // 모비노예 실행기 (집 PC). 로그인할 때 작업 스케줄러가 숨김으로 켠다(runner/install-task.ps1).
 // - 30초마다 서버에 상태를 보고하고(runnerSync), 놀고 있으면 지시를 하나 가져와 실행한다.
 // - 커넥터는 반드시 헤드리스 Claude Code가 부른다. 실행기는 커넥터 CLI를 직접 부르지 않는다.
-// - 지시: 점호(haiku) · 수거·채집·퇴근(haiku) · 노동·명령창(sonnet). 모델은 앱 설정.
+// - 지시: 점호(haiku) · 수거·채집·퇴근(haiku) · 노동(haiku, 목록 실행만) · 명령창(sonnet). 모델은 앱 설정.
 // - 노동·교환 준비는 짧은 묶음으로 계속 돌리고, 묶음 사이에 다른 지시를 먼저 한다(퇴근 > 점호 > 수거·채집·명령창 > 노동).
-// - 노동 순서: 미션 → 생활 스킬 레벨업 → 교환 준비물 부족분. 교환 준비는 부족분만. 팝업이 가까우면 새 묶음을 안 연다.
+// - 노동: 할 일은 코드(lib/plan.mjs)가 정한다. 묶음마다 게임 상태를 읽고 → 할 일 목록을 만들고 → Claude는 그 명령만 그대로 실행.
+//   순서 ① 가공 시설 ② 미션 ③ 교환 물품 부족분 ④ 기본 재료 ⑤ 후반 재료 ⑥ 레벨업. 막힌 일은 몇 시간 쉬고 다음 줄로.
+//   노동 전체를 멈추는 건 1시간 팝업, 로그아웃·게임 꺼짐, 사용량 한도, 가방 가득 참뿐. 팝업이 가까우면 새 묶음을 안 연다.
+// - 명령창에 '노동 계획 보여줘'면 실행 없이 지금 상태로 만든 할 일 목록만 돌려준다.
 // - 퇴근: 채집 중이면 바로 stop_action, 제작·가공은 지금 1건이 끝나면 멈춤. 대기 중 노동·채집은 서버가 취소.
 // - 게임이 켜져 있고 일이 없으면 1시간마다, 그리고 매일 05:40에 점호를 자동으로 넣는다.
 // 사용법: node runner/index.mjs          (계속 실행)
@@ -18,9 +21,13 @@ import { startClaude } from './lib/claude.mjs';
 import { showToast, toastForConnector, toastForResult } from './lib/toast.mjs';
 import { buildRollCall, prepNames, rollCallCommands, rollCallPrompt } from './lib/rollcall.mjs';
 import {
-  EXECUTE_RE, POLICY, STOP_COMMANDS, STOP_PROMPT, collectPrompt, connectorFromCalls, freePrompt, gatherPrompt, laborPrompt,
-  parseSnapshot, prepRows, preparedText, rulesSystem, snapshotCommands, snapshotPrompt, summaryOf, tagLines,
+  EXECUTE_RE, POLICY, STOP_COMMANDS, STOP_PROMPT, collectPrompt, connectorFromCalls, freePrompt, gatherPrompt,
+  parseSnapshot, preparedText, rulesSystem, snapshotCommands, snapshotPrompt, summaryOf, tagLines,
 } from './lib/jobs.mjs';
+import {
+  DEFAULT_LEVEL, blockText, buildPlan, classifyCall, defaultBase, defaultLate, execLines, execPrompt, matchCalls,
+  parseRead, planReadCommands, planText, readPrompt, readTargets, recipeLookupCommands, recipesFromLookup, snapshotOf,
+} from './lib/plan.mjs';
 
 const ONCE = process.argv.includes('--once');
 const RUNNER_ID = 'r' + randomUUID().replace(/-/g, '').slice(0, 15);
@@ -29,7 +36,10 @@ const MIN = 60_000;
 const IDLE_RESET_MS = 20 * MIN; // 커넥터를 20분 넘게 안 쓰면 감독관 시간 다시 셈(추정)
 const LABOR_MAX_BATCHES = 40;
 const POPUP_GUARD_MIN = 10; // 감독관 팝업까지 이보다 적게 남으면 새 묶음을 안 연다
-const WAIT_MAX_MIN = 15; // Claude가 '대기: N'으로 쉬라고 할 수 있는 최대(자동 낚시 등)
+const READ_FAIL_MAX = 2; // 게임 상태를 연달아 이만큼 못 읽으면 노동을 끝냄
+const IDLE_MAX = 3; // 할 일은 있는데 아무것도 못 한 묶음이 연달아 이만큼이면 끝냄
+const GATHER_LIST_MS = 6 * 3600_000; // 채집 목록은 6시간마다 새로 읽음
+const SHORT_BLOCK_MS = 30 * MIN; // 재료 부족으로 실패한 일은 30분 쉼
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -45,8 +55,28 @@ const state = {
   last0540Day: '',
   toasts: {}, // 알림 키 → 마지막으로 띄운 시각(같은 알림은 3시간에 한 번)
   manualCook: [], // 커넥터로 못 만드는 요리(곳간에 '직접 요리 필요')
+  blocked: {}, // 막힌 일: 키 → { until, name, reason } (몇 시간 쉬고 다시)
+  gatherList: null, // 채집 목록 { at, items }
+  skills: null, // 마지막으로 읽은 생활 스킬
+  defaultsSaved: false, // 기본 재료·후반 재료·레벨업 표 기본값을 한 번 넣었는지
 };
-const live = { lastError: '', currentCmdId: '', progress: '' };
+const live = { lastError: '', currentCmdId: '', progress: '', planNow: '', planNext: '' };
+
+/** 막힌 일 정리하고 지금 쉬는 것들 → ['호박 수프 (요리 레벨 부족)', ...] */
+function blockedNow() {
+  const now = Date.now();
+  if (!state.blocked || typeof state.blocked !== 'object') state.blocked = {};
+  for (const [k, v] of Object.entries(state.blocked)) if (!v || !(v.until > now)) delete state.blocked[k];
+  return Object.values(state.blocked)
+    .sort((a, b) => b.until - a.until)
+    .slice(0, 5)
+    .map((v) => `${v.name} (${v.reason})`);
+}
+function block(key, name, reason, ms) {
+  if (!state.blocked || typeof state.blocked !== 'object') state.blocked = {};
+  state.blocked[key] = { until: Date.now() + ms, name: String(name).slice(0, 30), reason: String(reason).slice(0, 30) };
+  log(`  막힘: ${name} (${reason}) · ${Math.round(ms / MIN)}분 쉼`);
+}
 
 function loadState() {
   try {
@@ -180,7 +210,7 @@ function kstNow() {
 
 let api;
 let lastSettings = {};
-let labor = null; // { cmd, mode, batch, history, memos, idle, stop, first, last, waitUntil }
+let labor = null; // { cmd, mode, batch, history, idle, stop, first, last, waitUntil, pending, gatherLog, fishing, readFails, done }
 let lastPrep = null; // 서버가 준 교환 준비물 { names, need }
 let current = null; // { kind, cmdId, handle, stopping }
 
@@ -198,6 +228,9 @@ async function sync(claim, gameRunning) {
       popupMinutes: popupMinutes(lastSettings),
       lastError: live.lastError,
       manualCook: Array.isArray(state.manualCook) ? state.manualCook : [],
+      planNow: live.planNow,
+      planNext: live.planNext,
+      blocked: blockedNow(),
     },
   });
   if (res.settings) lastSettings = res.settings;
@@ -286,10 +319,10 @@ async function finishWork(cmdId, kind, before, settings, extra = []) {
 let stopRequested = false;
 
 /** Claude 작업 실행: 실행 중에는 30초마다 상태 보고(퇴근 신호 확인), 진행·메모 줄 처리 */
-async function runJob({ kind, cmdId, model, prompt, policy, decode = false, system = '', timeoutMs }) {
+async function runJob({ kind, cmdId, model, prompt, policy, decode = false, system = '', timeoutMs, onCall }) {
   const memos = [];
   const handle = startClaude({
-    model, prompt, policy, decode, system, timeoutMs,
+    model, prompt, policy, decode, system, timeoutMs, onCall,
     onText: (t) => {
       const pr = tagLines(t, '진행');
       if (pr.length) sendProgress(cmdId, pr[pr.length - 1]);
@@ -326,7 +359,6 @@ async function runJob({ kind, cmdId, model, prompt, policy, decode = false, syst
   if (memos.length) {
     const res = await safeApi('runnerMemo', { id: cmdId, memos: [...new Set(memos)].slice(0, 10) });
     if (res) log(`  메모 ${res.added}개 저장`);
-    if (labor && labor.cmd.id === cmdId) labor.memos.push(...memos);
   }
   return r;
 }
@@ -358,8 +390,14 @@ function preflight(gameRunning) {
   return null;
 }
 
+/** Claude 사용량 한도(노동 전체를 멈추는 이유 중 하나) */
+const USAGE_RE = /usage limit|rate.?limit|limit reached|hit your limit|out of usage|사용량 한도/i;
+function usageLimited(r) {
+  return USAGE_RE.test([r.stderr, r.text, r.final].filter(Boolean).join(' '));
+}
 function noCallsReason(r) {
   if (r.timedOut) return 'Claude가 제한 시간 안에 끝내지 못했어요.';
+  if (usageLimited(r)) return 'Claude 사용량 한도에 걸렸어요.';
   if (/log ?in|auth|credential/i.test(r.stderr + r.text)) return 'Claude 로그인이 필요해요(tools/claude-login.cmd).';
   return 'Claude가 커넥터를 부르지 못했어요.';
 }
@@ -411,15 +449,41 @@ async function doWork(cmd, settings, gameRunning, memos) {
   return { status: '완료', result: '완료: ' + sum };
 }
 
-async function endLabor(status, result) {
+/** 작업 전후 기록에 남길 이름: 재료(통나무·생가죽·상급·상급+) + 교환 준비물 */
+function workNames(settings, need) {
+  return [...new Set([settings.nameLogs, settings.nameHide, settings.nameFineHide, settings.nameFineHidePlus, ...need.map((r) => r.name)]
+    .filter((s) => typeof s === 'string' && s.trim()).map((s) => s.trim()))].slice(0, 60);
+}
+
+/** 서버가 준 교환 준비물 필요 수 → [{ name, need }] */
+function prepNeed() {
+  const n = lastPrep && Array.isArray(lastPrep.need) ? lastPrep.need : [];
+  return n.filter((r) => r && typeof r.name === 'string' && typeof r.need === 'number' && r.need > 0).slice(0, 30);
+}
+
+/**
+ * 노동 끝: 마지막 묶음의 작업분을 기록하고, 결과에 한 줄 요약(준비한 것 · 가방 %)을 남긴다.
+ * defer: 퇴근처럼 빨리 끝내야 하면 마지막 재료 읽기를 퇴근 결과 뒤로 미룬다.
+ */
+async function endLabor(status, result, { defer = false } = {}) {
   if (!labor) return;
   const l = labor;
   labor = null;
   live.progress = '';
-  // 한 줄 요약: 준비한 것(가방에서 늘어난 교환 준비물) · 가방 무게
+  live.planNow = '';
+  live.planNext = '';
+  if (l.pending) {
+    if (defer || stopRequested) {
+      deferredWork = { cmdId: l.cmd.id, kind: l.mode, before: l.pending, settings: lastSettings };
+    } else {
+      const after = await snapshot(lastSettings, prepNeed().map((r) => r.name));
+      await recordWork(l.cmd.id, l.mode, l.pending, after);
+      if (after) l.last = { ...after, bagPct: after.bagPct ?? (l.last && l.last.bagPct) };
+    }
+  }
   const prepared = preparedText(lastPrep, l.first, l.last);
   const pct = l.last && typeof l.last.bagPct === 'number' ? ` · 가방 ${l.last.bagPct}%` : '';
-  const text = `${String(result).slice(0, 320)} · 묶음 ${l.batch}개 · 준비한 것: ${prepared || '없음'}${pct}`;
+  const text = `${String(result).slice(0, 300)} · 묶음 ${l.batch}개 · 준비한 것: ${prepared || '없음'}${pct}`;
   log(`노동 끝: ${status} · ${text}`);
   notify(toastForResult(l.cmd, status, text));
   await sendResult(l.cmd.id, status, text, null);
@@ -429,85 +493,235 @@ async function endLabor(status, result) {
 function laborHold(settings) {
   if (!labor) return null;
   const now = Date.now();
-  if (labor.waitUntil && now < labor.waitUntil) return `기다리는 중(${Math.ceil((labor.waitUntil - now) / MIN)}분)`;
+  if (labor.waitUntil && now < labor.waitUntil) return `${labor.fishing ? labor.fishing + ' 낚시 ' : ''}기다리는 중(${Math.ceil((labor.waitUntil - now) / MIN)}분)`;
   const pm = popupMinutes(settings);
   if (pm !== null && pm < POPUP_GUARD_MIN) return `팝업까지 ${pm}분: 새 묶음 안 함`;
   return null;
 }
 
-/** Claude가 쓴 '직접요리:' / '요리가능:' 줄로 커넥터로 못 만드는 요리 목록을 고친다 */
-function updateManualCook(text) {
-  const add = tagLines(text, '직접요리').map((s) => s.slice(0, 30));
-  const ok = tagLines(text, '요리가능').map((s) => s.slice(0, 30));
-  if (!add.length && !ok.length) return;
-  const cur = new Set(Array.isArray(state.manualCook) ? state.manualCook : []);
-  for (const a of add) cur.add(a);
-  for (const o of ok) cur.delete(o);
-  state.manualCook = [...cur].slice(0, 10);
+/** 게임 상태 읽기(정해진 명령만, 가벼운 모델). 연결 문제면 read.stop에 이유 */
+async function readGame(settings, need, cmdId, kind) {
+  const { craftNames, useNames } = readTargets(settings, need, state.skills);
+  const withGather = !state.gatherList || Date.now() - state.gatherList.at > GATHER_LIST_MS;
+  const list = planReadCommands({ withGather, craftNames, useNames });
+  const r = await runJob({ kind, cmdId, model: settings.modelRollCall || 'haiku', prompt: readPrompt(list), policy: { mode: 'exact', commands: list.map((x) => x.cmd) }, timeoutMs: 8 * MIN });
+  const read = parseRead(list, r.calls);
+  const conn = connectorFromCalls(r.calls, true);
+  setConnector(conn.connector);
+  read.stop = conn.fail ? conn.fail.replace(/^실패:\s*/, '') : null;
+  if (!r.calls.length && !read.stop) read.stop = noCallsReason(r);
+  if (read.gather) state.gatherList = { at: Date.now(), items: read.gather };
+  if (read.skills.length) state.skills = read.skills;
   saveState();
-  log('  직접 요리 필요: ' + (state.manualCook.join(', ') || '없음'));
+  if (read.problems.length) log('  못 읽음: ' + read.problems.join(', '));
+  return read;
+}
+
+/**
+ * 교환 물품 제작표: 교환 준비물(과 그 재료)이 제작표에 없으면 커넥터의 레시피·채집 조회로 찾아 설정에 더한다.
+ * 처음 한 번은 기본 재료·후반 재료·레벨업 표 기본값도 넣는다. 고친 설정을 돌려준다.
+ */
+async function ensureRecipes(settings, need, read, cmdId, kind) {
+  const recipes = Array.isArray(settings.laborRecipes) ? settings.laborRecipes.slice() : [];
+  const have = new Set(recipes.map((r) => r && r.name));
+  let names = need.map((r) => r.name);
+  for (const r of recipes) for (const i of (r && r.inputs) || []) names.push(i.name);
+  names = [...new Set(names.filter((n) => n && !have.has(n)))];
+  const added = [];
+  for (let round = 0; round < 3 && names.length; round++) {
+    const batch = names.slice(0, 8);
+    const list = recipeLookupCommands(batch);
+    log(`  제작표 찾기(${round + 1}): ${batch.join(', ')}`);
+    const r = await runJob({ kind, cmdId, model: settings.modelRollCall || 'haiku', prompt: readPrompt(list), policy: { mode: 'exact', commands: list.map((x) => x.cmd) }, timeoutMs: 8 * MIN });
+    const res = recipesFromLookup(batch, list, r.calls, read.cats);
+    for (const row of res.rows) {
+      if (have.has(row.name)) continue;
+      recipes.push(row);
+      have.add(row.name);
+      added.push(row);
+    }
+    if (res.failed.length === batch.length) break;
+    names = [...new Set([...names.slice(8), ...res.next])].filter((n) => !have.has(n));
+  }
+  const patch = {};
+  if (added.length) patch.laborRecipes = recipes.slice(0, 80);
+  if (!state.defaultsSaved) {
+    if (!(Array.isArray(settings.laborLate) && settings.laborLate.length)) patch.laborLate = defaultLate(read);
+    if (!(Array.isArray(settings.laborBase) && settings.laborBase.length)) patch.laborBase = defaultBase(recipes);
+    if (!(Array.isArray(settings.laborLevel) && settings.laborLevel.length)) patch.laborLevel = DEFAULT_LEVEL;
+  }
+  let out = settings;
+  if (Object.keys(patch).length) {
+    const res = await safeApi('settingsSave', { settings: patch });
+    if (res && res.settings) {
+      lastSettings = res.settings;
+      out = res.settings;
+      if (added.length) log(`  제작표에 ${added.length}줄 더함: ${added.map((x) => x.name + '=' + x.how).join(', ')}`);
+    } else {
+      out = { ...settings, ...patch };
+    }
+  }
+  if (!state.defaultsSaved) {
+    state.defaultsSaved = true;
+    saveState();
+  }
+  // 커넥터로 못 만드는 교환 요리 → 곳간에 '직접 요리 필요'
+  const manual = (out.laborRecipes || []).filter((r) => r && r.how === '직접' && need.some((n) => n.name === r.name)).map((r) => r.name);
+  state.manualCook = manual.slice(0, 10);
+  saveState();
+  return out;
+}
+
+/** 할 일 목록 만들기 + 계획에서 알게 된 막힌 일 기록 */
+function makePlan(read, settings, need, mode) {
+  const blockedMap = {};
+  blockedNow();
+  for (const [k, v] of Object.entries(state.blocked)) blockedMap[k] = v;
+  const plan = buildPlan({
+    read, settings, need, mode, blocked: blockedMap, now: Date.now(),
+    gatherLog: labor ? labor.gatherLog : [], fishing: labor ? labor.fishing : null,
+    gatherable: read.gather || (state.gatherList && state.gatherList.items) || null,
+  });
+  const hours = (settings.laborBlockHours || 3) * 60 * MIN;
+  for (const b of plan.blocks) if (!state.blocked[b.key]) block(b.key, b.key.split(':').slice(1).join(':'), b.reason, hours);
+  saveState();
+  return plan;
+}
+
+/** 명령창 '노동 계획 보여줘': 실행하지 않고 지금 상태로 만든 할 일 목록만 */
+async function doPlanPreview(cmd, settings, gameRunning) {
+  const pre = preflight(gameRunning);
+  if (pre) return { status: '실패', result: pre };
+  const need = prepNeed();
+  const read = await readGame(settings, need, cmd.id, '자유');
+  if (read.stop) return { status: '실패', result: '실패: ' + read.stop };
+  if (!read.ok) return { status: '실패', result: '실패: 게임 상태를 못 읽었어요(' + read.problems.join(', ') + ')' };
+  const s2 = await ensureRecipes(settings, need, read, cmd.id, '자유');
+  const plan = makePlan(read, s2, need, '노동');
+  const bl = blockedNow();
+  const bag = typeof read.bagPct === 'number' ? ` · 가방 ${read.bagPct}%` : '';
+  return { status: '완료', result: `노동 계획: ${planText(plan, 10)}${bl.length ? ' · 막힌 일: ' + bl.join(', ') : ''}${bag}` };
 }
 
 async function laborBatch(settings, gameRunning) {
   const pre = preflight(gameRunning);
   if (pre) return endLabor('실패', pre);
-  if (state.connector === '팝업') return endLabor('실패', '실패: 팝업 확인 필요');
+  if (state.connector === '팝업') return endLabor('실패', '실패: 1시간 팝업 확인 필요');
   if (state.connector === '로그아웃') return endLabor('실패', '실패: 로그아웃: 원격 화면에서 로그인 필요');
-  const prepOnly = labor.mode === '준비';
-  const extra = prepNames(lastPrep);
-  live.currentCmdId = labor.cmd.id;
-  const before = await snapshot(settings, extra);
-  if (!labor) return; // 그사이 퇴근
-  if (!labor.first) labor.first = before;
-  if (before) labor.last = before;
-  const rows = prepRows(lastPrep, before && before.bag);
-  if (prepOnly && rows && rows.every((x) => x.short === 0)) {
+  const cmdId = labor.cmd.id;
+  const mode = labor.mode;
+  const need = prepNeed();
+  live.currentCmdId = cmdId;
+  live.progress = '게임 상태 읽는 중';
+  const read = await readGame(settings, need, cmdId, mode);
+  if (!labor || labor.stop) return; // 그사이 퇴근
+  if (read.stop) return endLabor('실패', '실패: ' + read.stop);
+  if (!read.ok) {
+    labor.readFails++;
     live.currentCmdId = '';
-    return endLabor('완료', rows.length ? '완료: 교환 준비 끝(부족한 게 없어요)' : '완료: 이번 기간에 준비할 교환 재료가 없어요');
+    if (labor.readFails >= READ_FAIL_MAX) return endLabor('실패', '실패: 게임 상태를 못 읽었어요(' + read.problems.join(', ') + ')');
+    return;
+  }
+  labor.readFails = 0;
+  const snap = snapshotOf(read, workNames(settings, need));
+  if (labor.pending && snap) {
+    await recordWork(cmdId, mode, labor.pending, snap);
+    labor.pending = null;
+  }
+  if (snap && !labor.first) labor.first = snap;
+  if (snap) labor.last = snap;
+  settings = await ensureRecipes(settings, need, read, cmdId, mode);
+  if (!labor || labor.stop) return;
+
+  if (mode === '준비' && need.every((r) => (read.bag[r.name] || 0) >= r.need)) {
+    live.currentCmdId = '';
+    return endLabor('완료', need.length ? '완료: 교환 준비 끝(부족한 게 없어요)' : '완료: 이번 기간에 준비할 교환 재료가 없어요');
+  }
+  const plan = makePlan(read, settings, need, mode);
+  const run = execLines(plan.lines);
+  if (!run.length) {
+    live.currentCmdId = '';
+    const bl = blockedNow();
+    return endLabor('완료', '완료: 지금 할 수 있는 일이 없어요' + (bl.length ? ' · 막힌 일: ' + bl.join(', ') : ''));
   }
   labor.batch++;
   const n = labor.batch;
-  log(`${prepOnly ? '교환 준비' : '노동'} 묶음 ${n} 시작`);
+  log(`${mode === '준비' ? '교환 준비' : '노동'} 묶음 ${n}: ${run.map((l) => l.text).join(' / ')}`);
+  if (plan.notes.length) log('  참고: ' + plan.notes.slice(0, 6).join(' / '));
+  const rest = plan.lines.filter((l) => !run.includes(l));
+  let idx = 0;
+  const showLine = () => {
+    live.planNow = run[idx] ? run[idx].text : '';
+    live.planNext = run[idx + 1] ? run[idx + 1].text : rest[0] ? rest[0].text : '';
+    live.progress = live.planNow;
+    sendProgress(cmdId, live.planNow);
+  };
+  showLine();
+  let stopWhy = null;
   const r = await runJob({
-    kind: labor.mode, cmdId: labor.cmd.id, model: settings.modelLabor || 'sonnet',
-    prompt: laborPrompt(n, labor.history, { mode: labor.mode, rows, manualCook: state.manualCook || [] }),
-    policy: POLICY.노동, decode: true, system: rulesSystem(labor.memos), timeoutMs: 40 * MIN,
+    kind: mode, cmdId, model: settings.modelLabor || 'haiku', prompt: execPrompt(run),
+    policy: { mode: 'exact', commands: run.map((l) => l.cmd) }, timeoutMs: 40 * MIN,
+    onCall: (call) => {
+      const c = classifyCall(call);
+      if (c.outcome === 'stop' && !stopWhy) {
+        stopWhy = c.reason;
+        if (current) current.handle.stopAfterCurrentCall();
+      }
+      idx++;
+      showLine();
+    },
   });
-  updateManualCook(r.text);
-  const execs = r.calls.filter((c) => !c.denied && EXECUTE_RE.test(' ' + c.command)).length;
-  const after = execs ? await finishWork(labor.cmd.id, labor.mode, before, settings, extra) : null;
   live.currentCmdId = '';
+  live.planNow = '';
+  live.planNext = rest[0] ? rest[0].text : '';
   if (!labor) return; // 그사이 끝남
-  if (after) labor.last = after;
   const conn = connectorFromCalls(r.calls, gameRunning !== false);
   setConnector(conn.connector);
-  const sum = summaryOf(r.text) || '(요약 없음)';
-  labor.history.push(`묶음 ${n}: ${sum}`);
-  log(`  묶음 ${n} 요약: ${sum}`);
+
+  // 줄마다 결과: 성공 / 넘김 / 막힘(몇 시간 쉼) / 멈춤
+  const hours = (settings.laborBlockHours || 3) * 60 * MIN;
+  const done = [];
+  const gathered = [];
+  let ran = 0;
+  for (const { line, call } of matchCalls(run, r.calls)) {
+    if (!call) continue;
+    ran++;
+    const c = classifyCall(call);
+    if (c.outcome === 'stop') break;
+    if (c.outcome === 'block') {
+      block(line.key, line.name || line.text, blockText(c.code, line), c.code === 'not_enough_ingredient' ? SHORT_BLOCK_MS : hours);
+      continue;
+    }
+    if (c.outcome !== 'ok') continue;
+    done.push(line.text);
+    if (line.kind === 'gather') gathered.push(line.name);
+    if (line.kind === 'stop') labor.fishing = null;
+    if (line.kind === 'fish') {
+      labor.fishing = line.name;
+      labor.waitUntil = Date.now() + (settings.laborFishMin || 10) * MIN;
+    }
+  }
+  saveState();
+  labor.gatherLog = [...labor.gatherLog, gathered].slice(-5);
+  if (ran) labor.pending = snap;
+  labor.history.push(`묶음 ${n}: ${done.join(', ') || '한 일 없음'}`);
+  log(`  묶음 ${n} 결과: ${done.join(', ') || '한 일 없음'}`);
+
   if (conn.fail) return endLabor('실패', conn.fail);
   if (labor.stop) return; // 퇴근이 끝낸다
-  const blocked = tagLines(r.text, '막힘');
-  if (blocked.length) return endLabor('실패', '실패: ' + blocked[blocked.length - 1]);
+  if (r.isError && usageLimited(r)) return endLabor('실패', '멈춤: Claude 사용량 한도');
+  if (stopWhy) return endLabor('실패', '멈춤: ' + stopWhy);
   if (!r.calls.length) return endLabor('실패', '실패: ' + noCallsReason(r));
-  // '대기: N' = 자동 낚시처럼 게임이 혼자 하는 일을 기다림(묶음을 빈 것으로 세지 않음)
-  const wait = tagLines(r.text, '대기').map((s) => parseInt(s, 10)).filter((x) => x > 0);
-  if (wait.length) {
-    const m = Math.min(WAIT_MAX_MIN, wait[wait.length - 1]);
-    labor.waitUntil = Date.now() + m * MIN;
-    labor.idle = 0;
-    log(`  ${m}분 기다렸다가 다음 묶음`);
-  } else {
-    labor.idle = execs ? 0 : labor.idle + 1;
-  }
-  if (labor.idle >= 2) return endLabor('완료', '완료: 더 할 수 있는 작업이 없어요. ' + sum);
-  if (labor.batch >= LABOR_MAX_BATCHES) return endLabor('완료', `완료: 묶음 ${LABOR_MAX_BATCHES}개를 마쳐서 쉬어요. ` + sum);
+  labor.idle = done.length ? 0 : labor.idle + 1;
+  if (labor.idle >= IDLE_MAX) return endLabor('완료', '완료: 할 수 있는 일이 없어요(연달아 막힘)');
+  if (labor.batch >= LABOR_MAX_BATCHES) return endLabor('완료', `완료: 묶음 ${LABOR_MAX_BATCHES}개를 마쳐서 쉬어요`);
 }
 
 async function doStop(cmd, settings, gameRunning) {
   const parts = [];
   if (labor) {
     const last = labor.history.length ? labor.history[labor.history.length - 1] : '';
-    await endLabor('완료', '퇴근으로 멈췄어요.' + (last ? ' ' + last : ''));
+    await endLabor('완료', '퇴근으로 멈췄어요.' + (last ? ' ' + last : ''), { defer: true });
     parts.push('노동 멈춤');
   }
   if (gameRunning === false) {
@@ -543,7 +757,7 @@ async function execute(cmd, settings, memos, gameRunning) {
       await sendResult(cmd.id, '실패', pre);
       return;
     }
-    labor = { cmd, mode: cmd.kind, batch: 0, history: [], memos: Array.isArray(memos) ? memos.slice() : [], idle: 0, stop: false, first: null, last: null, waitUntil: 0 };
+    labor = { cmd, mode: cmd.kind, batch: 0, history: [], idle: 0, stop: false, first: null, last: null, waitUntil: 0, pending: null, gatherLog: [], fishing: null, readFails: 0 };
     log(cmd.kind === '노동' ? '노동 시작: 묶음으로 계속 돌려요(퇴근할 때까지)' : '교환 준비 시작: 부족분을 다 채우거나 퇴근할 때까지');
     return;
   }
@@ -551,6 +765,7 @@ async function execute(cmd, settings, memos, gameRunning) {
   let out;
   try {
     if (cmd.kind === '점호') out = await doRollCall(cmd, settings, gameRunning);
+    else if (cmd.kind === '자유' && /노동\s*계획/.test(String(cmd.text || ''))) out = await doPlanPreview(cmd, settings, gameRunning);
     else if (cmd.kind === '퇴근') out = await doStop(cmd, settings, gameRunning);
     else out = await doWork(cmd, settings, gameRunning, memos);
   } catch (e) {

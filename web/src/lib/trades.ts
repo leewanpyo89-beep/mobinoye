@@ -11,10 +11,26 @@ export function normalizeDashboard(d: Dashboard): Dashboard {
     place: typeof i.place === 'string' ? i.place : '',
     trades: Array.isArray(i.trades) ? i.trades : [],
   }));
-  const pc = { ...d.pc, manualCook: Array.isArray(d.pc?.manualCook) ? d.pc.manualCook : [] };
+  const pc = {
+    ...d.pc,
+    manualCook: Array.isArray(d.pc?.manualCook) ? d.pc.manualCook : [],
+    planNow: typeof d.pc?.planNow === 'string' ? d.pc.planNow : '',
+    planNext: typeof d.pc?.planNext === 'string' ? d.pc.planNext : '',
+    blocked: Array.isArray(d.pc?.blocked) ? d.pc.blocked : [],
+  };
+  const arr = <T,>(v: T[] | undefined): T[] => (Array.isArray(v) ? v : []);
+  const settings = {
+    ...d.settings,
+    laborBlockHours: Number.isFinite(d.settings?.laborBlockHours) ? d.settings.laborBlockHours : 3,
+    laborFishMin: Number.isFinite(d.settings?.laborFishMin) ? d.settings.laborFishMin : 10,
+    laborRecipes: arr(d.settings?.laborRecipes),
+    laborBase: arr(d.settings?.laborBase),
+    laborLate: arr(d.settings?.laborLate),
+    laborLevel: arr(d.settings?.laborLevel),
+  };
   const materials = d.materials ? { ...d.materials, bagItems: d.materials.bagItems ?? null } : null;
   const prep = d.prep && Array.isArray(d.prep.rows) ? d.prep : EMPTY_PREP;
-  return { ...d, items, pc, materials, prep };
+  return { ...d, items, pc, materials, prep, settings };
 }
 
 const fmtNum = (n: number) => n.toLocaleString('ko-KR');

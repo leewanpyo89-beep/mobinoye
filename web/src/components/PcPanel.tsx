@@ -126,6 +126,23 @@ export function PcPanel({
         </div>
       </div>
 
+      {/* 노동 할 일: 지금 → 다음, 막힌 일 */}
+      {(laborOn || prepOn) && (pc.planNow || pc.planNext) && (
+        <div className="text-[12.5px] text-[#8A8F98] break-words">
+          <span className="text-[#EDEDEF]">{pc.planNow || '준비 중'}</span>
+          {pc.planNext && <span> → 다음: {pc.planNext}</span>}
+        </div>
+      )}
+      {pc.blocked.length > 0 && (
+        <div className="text-[12.5px] text-[#F59E0B] space-y-0.5">
+          {pc.blocked.map((b) => (
+            <div key={b} className="break-words">
+              막힌 일: {b}
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* 최근 명령 상태 줄 */}
       {line && last && (
         <div

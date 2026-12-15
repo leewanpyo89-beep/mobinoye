@@ -82,6 +82,12 @@ export interface PcState {
   lastError: string;
   /** 커넥터로 못 만드는 요리 (노동 중 확인) */
   manualCook: string[];
+  /** 노동: 지금 하는 일 */
+  planNow: string;
+  /** 노동: 다음 할 일 */
+  planNext: string;
+  /** 노동: 막혀서 쉬는 일 ('호박 수프 (요리 레벨 부족)') */
+  blocked: string[];
 }
 
 export interface Command {
@@ -134,6 +140,47 @@ export interface Settings {
   modelCollect: string;
   modelLabor: string;
   modelChat: string;
+  /** 노동: 막힌 일을 쉬는 시간(시간) */
+  laborBlockHours: number;
+  /** 노동: 자동 낚시를 켜고 기다리는 시간(분) */
+  laborFishMin: number;
+  /** 교환 물품 제작표 */
+  laborRecipes: LaborRecipe[];
+  /** 기본 재료 최소·최대 보유량 */
+  laborBase: LaborBase[];
+  /** 후반 재료 목표 수량 */
+  laborLate: LaborLate[];
+  /** 생활 스킬별 레벨업 작업 */
+  laborLevel: LaborLevel[];
+}
+
+/** 만드는 방법 */
+export type LaborHow = '요리' | '제작' | '가공' | '채집' | '낚시' | '직접';
+export const LABOR_HOWS: LaborHow[] = ['요리', '제작', '가공', '채집', '낚시', '직접'];
+
+/** 교환 물품 제작표 한 줄: 물품 → 방법 → 재료 (variant: 같은 이름 레시피가 여럿일 때 번호) */
+export interface LaborRecipe {
+  name: string;
+  how: LaborHow;
+  makes: number;
+  variant: number | null;
+  inputs: { name: string; qty: number }[];
+}
+export interface LaborBase {
+  name: string;
+  min: number;
+  max: number;
+}
+export interface LaborLate {
+  name: string;
+  target: number;
+}
+export interface LaborLevel {
+  skill: string;
+  how: Exclude<LaborHow, '직접'>;
+  name: string;
+  variant: number | null;
+  count: number;
 }
 
 export interface Dashboard {

@@ -63,6 +63,8 @@ PcState = {
   popupMinutes: number|null;                        // 감독관 확인까지 추정(분)
   runnerStart: number|null; lastError: string;
   manualCook: string[]                              // 커넥터로 못 만드는 요리(곳간에 '직접 요리 필요')
+  planNow: string; planNext: string                 // 노동: 지금 하는 일 / 다음 할 일 (각 60자)
+  blocked: string[]                                 // 노동: 막혀서 쉬는 일 '호박 수프 (요리 레벨 부족)' (5개)
 }
 Command = { id: string; text: string; kind: CmdKind; source: CmdSource; status: CmdStatus;
             result: string; progress: string; createdAt: number; startedAt: number|null; endedAt: number|null }
@@ -79,8 +81,16 @@ Settings = {
   connorQty: number; connorGold: number;            // 코너 상급 생가죽+ 30개, 18,000골드
   goldTolerance: number;                            // 골드 검산 허용 오차(기본 5,000)
   nameLogs: string; nameHide: string; nameFineHide: string; nameFineHidePlus: string;  // 게임 표시 이름
-  modelRollCall: string; modelCollect: string; modelLabor: string; modelChat: string   // 실행기가 쓸 모델
+  modelRollCall: string; modelCollect: string; modelLabor: string; modelChat: string   // 실행기가 쓸 모델(노동 기본 haiku)
+  laborBlockHours: number                           // 막힌 일을 쉬는 시간(1~48, 기본 3)
+  laborFishMin: number                              // 자동 낚시를 켜고 기다리는 시간(1~60분, 기본 10)
+  laborRecipes: { name; how: '요리'|'제작'|'가공'|'채집'|'낚시'|'직접'; makes; variant: number|null; inputs: {name, qty}[] }[]  // 교환 물품 제작표(80줄)
+  laborBase: { name; min; max }[]                   // 기본 재료 최소·최대 보유량(40줄, max 기본 = min×2)
+  laborLate: { name; target }[]                     // 후반 재료 목표 수량(60줄)
+  laborLevel: { skill; how; name; variant: number|null; count: 1~20 }[]   // 레벨업 표(40줄, 스킬마다 하나)
 }
+// 노동 목록 설정은 설정 탭에 JSON 글자로 저장한다. settingsSave는 배열(또는 JSON 글자)을 받아 줄마다 검사하고,
+// 잘못되면 '교환 물품 제작표 2번째 줄: …'처럼 알려 준다. 시트 글자가 망가졌으면 빈 목록으로 읽는다.
 Dashboard = {
   serverNow: number; dayKey: string; weekKey: string; nextDailyReset: number; nextWeeklyReset: number;
   items: Item[];                         // 삭제 안 된 것, cycle별 order 오름차순
@@ -150,7 +160,7 @@ Prep = {
 
 | action | 인자 | 결과 | 동작 |
 |---|---|---|---|
-| `runnerSync` | `runnerId`, `startedAt`, `claim`, `holding?: string[]`, `status: { gameRunning, connector, currentCmdId, progress, popupMinutes, lastError, manualCook? }` | `{ command: Command\|null, settings, serverNow, stopWaiting, memos: string[]\|null, prep: { names, need: {name, need}[] }\|null }` | PC상태 탭에 상태 기록(마지막보고=서버 시각). `claim=true`(실행기가 다음 지시를 받을 수 있음)면 남아 있던 `진행` 지시는 `실패`로 닫고(단 `holding`에 있는 id = 실행기가 이어서 하는 노동은 그대로), `대기` 중 다음 지시를 `진행`으로 바꿔 돌려준다. `stopWaiting`: `퇴근`이 `대기` 중인지(실행 중인 작업을 멈추라는 신호). `memos`: 돌려준 지시가 `노동`·`준비`·`자유`면 메모 탭에서 사용 칸이 빈 최근 메모 40개. `prep`: 돌려준 지시가 `점호`·`노동`·`준비`이거나 `holding`이 있으면 교환 준비물 이름·필요 수. `manualCook`(보냈을 때만)은 PC상태 `직접요리`에 씀 |
+| `runnerSync` | `runnerId`, `startedAt`, `claim`, `holding?: string[]`, `status: { gameRunning, connector, currentCmdId, progress, popupMinutes, lastError, manualCook?, planNow?, planNext?, blocked? }` | `{ command: Command\|null, settings, serverNow, stopWaiting, memos: string[]\|null, prep: { names, need: {name, need}[] }\|null }` | PC상태 탭에 상태 기록(마지막보고=서버 시각). `claim=true`(실행기가 다음 지시를 받을 수 있음)면 남아 있던 `진행` 지시는 `실패`로 닫고(단 `holding`에 있는 id = 실행기가 이어서 하는 노동은 그대로), `대기` 중 다음 지시를 `진행`으로 바꿔 돌려준다. `stopWaiting`: `퇴근`이 `대기` 중인지(실행 중인 작업을 멈추라는 신호). `memos`: 돌려준 지시가 `노동`·`준비`·`자유`면 메모 탭에서 사용 칸이 빈 최근 메모 40개. `prep`: 돌려준 지시가 `점호`·`노동`·`준비`이거나 `holding`이 있으면 교환 준비물 이름·필요 수. `manualCook`(보냈을 때만)은 PC상태 `직접요리`에, `planNow`·`planNext`·`blocked`(보냈을 때만)는 `지금할일`·`다음할일`·`막힌일`(줄바꿈으로 나눔)에 씀 |
 | `runnerProgress` | `id`, `progress`(60자) | `{ command }` | 진행 중인 지시와 PC상태의 진행도 |
 | `runnerResult` | `id`, `status`(`완료`\|`실패`), `result`(500자), `rollCall?` | `{ command, applied }` | `진행`인 지시만 끝냄. 점호 자료가 있으면 지시가 없어도 반영(아래). 마지막점호(시도)·마지막점호성공(읽은 시각) 기록 |
 | `runnerEnqueueAuto` | `id` | `{ command, added }` | 출처 `자동` 점호 넣기. 점호가 `대기`·`진행` 중이면 안 넣음(실행기가 1시간마다·05:40) |
@@ -159,9 +169,13 @@ Prep = {
 
 - 지시 순서: 퇴근 > 점호 > 수거·채집·자유 > 노동·준비, 같은 순위면 먼저 들어온 것. 퇴근은 `대기` 중인 노동·채집·준비를 취소한다.
 - 노동·교환 준비는 짧은 묶음으로 계속 돌고(실행기가 `holding`으로 붙잡음), 묶음 사이에 다른 지시를 먼저 한다. 퇴근이 오면 채집 중이면 바로 `stop_action`, 제작·가공은 지금 실행 중인 명령 1건이 끝나면 멈춘다.
-- 노동 순서: ① 미션에 필요한 작업 ② 생활 스킬 레벨업(같은 스킬이면 교환용을 먼저) ③ 교환 준비물 부족분. 교환 준비(`준비`)는 ③만 하고, 부족분이 없으면 끝난다.
-- 교환용 몫(필요 수)은 레벨업·다른 제작에 쓰지 않는다. 요리·가공 재료는 커넥터의 레시피 조회로 확인하고, 커넥터로 못 만드는 요리는 `직접요리`로 알린다. 농어는 자동 낚시('대기: N분'으로 쉼).
-- 감독관 팝업까지 10분 안 남으면 새 묶음을 열지 않고 쉰다. 가방 무게는 미리 따지지 않고, 게임이 overweight로 막을 때만 멈춘다.
+- 할 일은 실행기 코드(runner/lib/plan.mjs)가 정하고 Claude는 실행만 한다: 묶음마다 정해진 읽기 명령으로 가방·가공 현황·가공 목록·스킬·미션·골드를 읽고, 설정과 `prep.need`로 할 일 목록을 만들어, 가벼운 모델(modelLabor)이 그 명령만 글자 그대로 실행한다(감시 훅은 그 목록만 허용).
+- 노동 순서: ① 가공 시설(끝난 것 받기, 빈자리 채우기: 교환 → 후반 재료 → 레벨업) ② 미션 ③ 교환 물품 부족분(`prep.need` − 가방, 골드 항목은 빼고) ④ 기본 재료 최소 보유량 ⑤ 후반 재료 목표 ⑥ 가장 낮은 생활 스킬 레벨업. 교환 준비(`준비`)는 ①의 받기와 ③만 하고, 부족분이 없으면 끝난다.
+- 가방 개수만 센다(창고는 없는 셈). 교환용 몫(필요 수)은 레벨업·다른 제작·가공에 쓰지 않는다. 기본 재료는 최대 보유량에 닿으면 안 캐고, 같은 재료를 두 묶음 넘게 연달아 캐지 않는다.
+- 막히면 다음 줄로: 재료가 모자라면 그 재료 구하기를 앞에 끼워 넣는다. 레벨·시설 레벨·도구·레시피로 막힌 일은 이유를 기록하고 `laborBlockHours`시간 쉰다. 노동 전체를 멈추는 건 1시간 팝업, 로그아웃·게임 꺼짐, Claude 사용량 한도, 가방 가득 참(overweight)뿐.
+- 교환 물품 제작표에 없는 교환 물품은 커넥터의 제작·가공·채집 조회로 찾아 `laborRecipes`에 더한다(재료도 3단계까지). 어디에도 없으면 `직접`(곳간 '직접 요리 필요'). 농어 같은 물고기는 자동 낚시(`laborFishMin`분 기다렸다가 멈춤).
+- 명령창 글에 '노동 계획'이 들어 있으면 실행하지 않고 지금 상태로 만든 할 일 목록만 결과로 돌려준다.
+- 감독관 팝업까지 10분 안 남으면 새 묶음을 열지 않고 쉰다. 가방 무게는 미리 따지지 않는다(결과에 표시만).
 - 노동·교환 준비가 끝나면 결과에 `준비한 것: 야채볶음 2, 통나무 40 · 가방 92%` 한 줄(가방에서 늘어난 교환 준비물).
 
 ### 점호 자료 rollCall (실행기가 커넥터 결과를 그대로 옮긴 것)
@@ -198,7 +212,7 @@ RollCall = {
 |---|---|
 | 항목 | id, 제목, 설명, 주기, 구분, 자동키, 순서, 삭제됨, 마을, 교환(Trade[] JSON), 장소 |
 | 체크 | 항목id, 기간키, 자동상태, 자동진행도, 자동메모, 자동시각, 직접상태, 직접시각 |
-| PC상태 | 키, 값 (키: 마지막보고, 게임실행, 커넥터상태, 현재작업id, 진행도, 마지막점호, 마지막점호성공, 감독관확인까지분, 실행기시작, 실행기id, 마지막오류, 직접요리) |
+| PC상태 | 키, 값 (키: 마지막보고, 게임실행, 커넥터상태, 현재작업id, 진행도, 마지막점호, 마지막점호성공, 감독관확인까지분, 실행기시작, 실행기id, 마지막오류, 직접요리, 지금할일, 다음할일, 막힌일) |
 | 명령 | id, 내용, 종류, 출처, 상태, 결과, 진행도, 만든시각, 시작시각, 끝난시각 |
 | 재료 | 시각, 게임일, 통나무, 생가죽, 상급 생가죽, 상급 생가죽+, 골드, 가방무게, 가방최대, 가공완료, 명령id, 읽은시각, 가방목록 |
 | 기준값 | 기준종류, 기간키, 종류, 시각, 통나무, 생가죽, 상급 생가죽, 상급 생가죽+, 골드, 명령id, 시작시각, 끝시각 |

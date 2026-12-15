@@ -413,8 +413,8 @@ test('setup: 탭 8개·머리글·처음 항목 9개, 두 번 실행해도 그�
   const first = s.setup();
   eq(first.renamedFirstSheet, true);
   eq(first.itemsSeeded, 9);
-  eq(first.settingsAdded, 21);
-  eq(first.pcKeysAdded, 12);
+  eq(first.settingsAdded, 27);
+  eq(first.pcKeysAdded, 15);
   eq(first.tokenSet, true);
   const names = s.state.ss.getSheets().map((x) => x.getName());
   eq(names, ['항목', '체크', 'PC상태', '명령', '재료', '기준값', '설정', '메모']);
@@ -439,19 +439,20 @@ test('setup: 탭 8개·머리글·처음 항목 9개, 두 번 실행해도 그�
     'shop:connor_fineplus', '', 'mission:weekly', 'growth:abyss', 'growth:raid']);
   eq(items[5]['구분'], '직접');
   eq(new Set(items.map((r) => r.id)).size, 9);
-  eq(s.rows('설정').length, 21);
+  eq(s.rows('설정').length, 27);
   ok(s.rows('설정').every((r) => r['설명']), '설정 설명');
   eq(s.rows('설정').find((r) => r['키'] === 'popupLimitMin')['값'], '55');
   eq(s.rows('PC상태').map((r) => r['키']), ['마지막보고', '게임실행', '커넥터상태', '현재작업id', '진행도', '마지막점호',
-    '마지막점호성공', '감독관확인까지분', '실행기시작', '실행기id', '마지막오류', '직접요리']);
+    '마지막점호성공', '감독관확인까지분', '실행기시작', '실행기id', '마지막오류', '직접요리', '지금할일', '다음할일', '막힌일']);
+  eq(s.rows('설정').find((r) => r['키'] === 'laborRecipes')['값'], '[]', '목록 설정은 JSON 글자');
 
   // 두 번째 실행
   const second = s.setup();
   eq(second, { tabsCreated: [], renamedFirstSheet: false, itemsSeeded: 0, settingsAdded: 0, pcKeysAdded: 0, tokenSet: true });
   eq(s.state.ss.getSheets().length, 8);
   eq(s.rows('항목').length, 9);
-  eq(s.rows('설정').length, 21);
-  eq(s.rows('PC상태').length, 12);
+  eq(s.rows('설정').length, 27);
+  eq(s.rows('PC상태').length, 15);
   eq(s.headers('항목').length, 11);
 
   // 로그: 토큰은 '설정됨'만, 값은 절대 안 나옴
@@ -500,13 +501,14 @@ test('dashboard: 모양과 기본값', () => {
   eq(d.commands, []);
   eq(d.materials, null);
   eq(d.pc, { lastReport: null, gameRunning: null, connector: '알 수 없음', currentCmdId: '', progress: '', lastRollCall: null,
-    lastRollCallOk: null, popupMinutes: null, runnerStart: null, lastError: '', manualCook: [] });
+    lastRollCallOk: null, popupMinutes: null, runnerStart: null, lastError: '', manualCook: [], planNow: '', planNext: '', blocked: [] });
   eq(d.settings, {
     remoteName: 'Chrome 원격 데스크톱', remoteUrl: 'https://remotedesktop.google.com/access', rollCallAlertHour: 22,
     popupLimitMin: 55, tracyHideLimit: 10, tracyHideLogs: 1, tracyFineLimit: 10, tracyFineLogs: 10, malcolmQty: 30,
     malcolmGold: 7500, connorQty: 30, connorGold: 18000, goldTolerance: 5000, nameLogs: '통나무', nameHide: '생가죽',
     nameFineHide: '상급 생가죽', nameFineHidePlus: '상급 생가죽+', modelRollCall: 'haiku', modelCollect: 'haiku',
-    modelLabor: 'sonnet', modelChat: 'sonnet',
+    modelLabor: 'haiku', modelChat: 'sonnet', laborBlockHours: 3, laborFishMin: 10,
+    laborRecipes: [], laborBase: [], laborLate: [], laborLevel: [],
   });
 });
 
@@ -550,7 +552,7 @@ test('dashboard: 현재 기간 체크만, PC상태·재료 읽기', () => {
   const d2 = good(s.api('dashboard'));
   eq(d2.pc, { lastReport: kst('2026-12-15T11:59:30'), gameRunning: true, connector: '로그아웃', currentCmdId: '',
     progress: '경갑 제작 12/30', lastRollCall: null, lastRollCallOk: kst('2026-12-15T11:00:00'), popupMinutes: 12,
-    runnerStart: null, lastError: '팝업 확인 필요', manualCook: [] });
+    runnerStart: null, lastError: '팝업 확인 필요', manualCook: [], planNow: '', planNext: '', blocked: [] });
   eq(d2.materials, { at: kst('2026-12-15T11:30:00'), dayKey: 'D2026-12-15', logs: 120, hide: 7, fineHide: 3, fineHidePlus: 1,
     gold: 123456, bagWeight: 850, bagMax: 1000, alteringDone: 2, bagItems: null });
   s.writeDirect('PC상태', pcRow('게임실행'), { '값': 'FALSE' });
@@ -896,7 +898,7 @@ test('settingsSave: 아는 키만, 숫자 변환, https만', () => {
   ok(!('hacker' in r));
   ok(!s.rows('설정').some((x) => x['키'] === 'hacker'), '모르는 키는 시트에도 안 씀');
   eq(s.rows('설정').find((x) => x['키'] === 'popupLimitMin')['값'], '40', '시트에는 글자로');
-  eq(s.rows('설정').length, 21);
+  eq(s.rows('설정').length, 27);
   eq(good(s.api('dashboard')).settings.popupLimitMin, 40);
 
   const okUrl = good(s.api('settingsSave', { settings: { remoteUrl: 'https://example.com/remote?a=1' } })).settings;
@@ -934,6 +936,46 @@ test('settingsSave: 아는 키만, 숫자 변환, https만', () => {
   eq(d.remoteUrl, 'https://remotedesktop.google.com/access');
 });
 
+test('settingsSave: 노동 기준 목록(제작표·기본 재료·후반 재료·레벨업 표)', () => {
+  const s = ready();
+  const r = good(s.api('settingsSave', { settings: {
+    laborRecipes: [
+      { name: ' 야채볶음 ', how: '요리', makes: 1, inputs: [{ name: '감자', qty: 8 }, { name: '양파', qty: '3' }] },
+      { name: '농어', how: '낚시' },
+      { name: '라이트 크로스보우S', how: '제작', variant: 2, makes: 1, inputs: [] },
+    ],
+    laborBase: [{ name: '통나무', min: 20 }, { name: '양털', min: 10, max: 15 }],
+    laborLate: [{ name: '특급 목재', target: 30 }],
+    laborLevel: [{ skill: '요리', how: '요리', name: '야채볶음', count: 2 }],
+  } })).settings;
+  eq(r.laborRecipes, [
+    { name: '야채볶음', how: '요리', makes: 1, variant: null, inputs: [{ name: '감자', qty: 8 }, { name: '양파', qty: 3 }] },
+    { name: '농어', how: '낚시', makes: 1, variant: null, inputs: [] },
+    { name: '라이트 크로스보우S', how: '제작', makes: 1, variant: 2, inputs: [] },
+  ]);
+  eq(r.laborBase, [{ name: '통나무', min: 20, max: 40 }, { name: '양털', min: 10, max: 15 }], '최대 기본값은 최소의 2배');
+  eq(r.laborLate, [{ name: '특급 목재', target: 30 }]);
+  eq(r.laborLevel, [{ skill: '요리', how: '요리', name: '야채볶음', variant: null, count: 2 }]);
+  eq(good(s.api('dashboard')).settings.laborBase, r.laborBase, '시트에서 다시 읽어도 같음');
+  ok(s.rows('설정').find((x) => x['키'] === 'laborBase')['값'].startsWith('[{'), '시트에는 JSON 글자');
+  // JSON 글자로 보내도 됨
+  eq(good(s.api('settingsSave', { settings: { laborLate: '[{"name":"상급 목재","target":5}]' } })).settings.laborLate, [{ name: '상급 목재', target: 5 }]);
+  // 줄 번호를 알려 주는 한국어 안내
+  eq(s.api('settingsSave', { settings: { laborRecipes: [{ name: 'a', how: '요리' }, { name: 'b', how: '굽기' }] } }).message,
+    '교환 물품 제작표 2번째 줄: 방법은 요리/제작/가공/채집/낚시/직접 중 하나예요.');
+  eq(s.api('settingsSave', { settings: { laborBase: [{ name: '통나무', min: 20, max: 10 }] } }).message, '기본 재료 보유량 1번째 줄: 최대는 최소보다 작을 수 없어요.');
+  eq(s.api('settingsSave', { settings: { laborLate: [{ name: 'a', target: 1 }, { name: 'a', target: 2 }] } }).message, '후반 재료 목표 2번째 줄: a이(가) 두 번 있어요.');
+  eq(s.api('settingsSave', { settings: { laborLevel: [{ skill: '요리', how: '직접', name: 'x' }] } }).message, '레벨업 표 1번째 줄: 방법은 요리/제작/가공/채집/낚시 중 하나예요.');
+  err(s.api('settingsSave', { settings: { laborRecipes: [{ name: 'a', how: '요리', inputs: Array.from({ length: 11 }, () => ({ name: 'x', qty: 1 })) }] } }), 'bad_request');
+  err(s.api('settingsSave', { settings: { laborBase: [{ name: 'x'.repeat(41), min: 1 }] } }), 'bad_request');
+  err(s.api('settingsSave', { settings: { laborLevel: [{ skill: '요리', how: '요리', name: 'x', count: 21 }] } }), 'bad_request');
+  // 잘못된 저장은 아무것도 안 바꿈
+  eq(good(s.api('dashboard')).settings.laborLate, [{ name: '상급 목재', target: 5 }]);
+  // 시트에 망가진 글자가 있으면 기본값
+  s.writeDirect('설정', s.rows('설정').find((x) => x['키'] === 'laborLate')._row, { '값': '[{망가짐' });
+  eq(good(s.api('dashboard')).settings.laborLate, []);
+});
+
 test('settingsSave: 오류 안내는 한국어 이름으로(영어 키 없음), 상한도 검사', () => {
   const s = ready();
   const defs = JSON.parse(JSON.stringify(s.ctx.settingDefs_()));
@@ -961,6 +1003,14 @@ test('settingsSave: 오류 안내는 한국어 이름으로(영어 키 없음), 
       ok(over.message.includes(d.min + '~' + d.max), d.key + ': 범위를 알려 줌 → ' + over.message);
       good(s.api('settingsSave', { settings: { [d.key]: d.max } }), d.key + ' 상한 값은 됨');
       good(s.api('settingsSave', { settings: { [d.key]: d.def } }));
+    } else if (d.type === 'json') {
+      bad('', '빈 값');
+      bad('{', 'JSON 아님');
+      bad({ a: 1 }, '목록 아님');
+      bad(['배열'], '줄이 객체 아님');
+      bad([{ name: '' }], '이름 빈 값');
+      bad(Array.from({ length: d.max + 1 }, () => ({})), '너무 많음');
+      good(s.api('settingsSave', { settings: { [d.key]: [] } }));
     } else {
       bad('', '빈 값');
       bad('   ', '공백뿐');
@@ -1544,6 +1594,18 @@ test('prep: 필요 / 가방 / 부족, 항목별 준비됨·부족, 골드, 남�
   eq(good(s.api('dashboard')).pc.manualCook, ['야채볶음', '강철괴'], '안 보내면 그대로');
   sync(s, false, { manualCook: [] });
   eq(good(s.api('dashboard')).pc.manualCook, []);
+
+  // 노동 할 일: 지금 → 다음, 막힌 일
+  sync(s, false, { planNow: '야채볶음 2개 요리', planNext: '통나무 채집\n(줄바꿈)', blocked: ['호박 스프 (요리 레벨 부족)', '', 3, 'x'.repeat(80)] });
+  d = good(s.api('dashboard'));
+  eq(d.pc.planNow, '야채볶음 2개 요리');
+  eq(d.pc.planNext, '통나무 채집 (줄바꿈)', '줄바꿈은 띄어쓰기로');
+  eq(d.pc.blocked, ['호박 스프 (요리 레벨 부족)', 'x'.repeat(60)]);
+  sync(s, false, {});
+  eq(good(s.api('dashboard')).pc.planNow, '야채볶음 2개 요리', '안 보내면 그대로');
+  sync(s, false, { planNow: '', planNext: '', blocked: [] });
+  d = good(s.api('dashboard'));
+  eq([d.pc.planNow, d.pc.planNext, d.pc.blocked], ['', '', []]);
 });
 
 test('runnerSync: 점호·노동·교환 준비에 준비물을 주고, 퇴근은 대기 중 교환 준비를 취소', () => {

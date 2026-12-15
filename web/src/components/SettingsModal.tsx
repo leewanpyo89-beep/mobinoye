@@ -7,6 +7,7 @@ import { useNow } from '../hooks/useNow';
 import { errorText, pairStart } from '../lib/api';
 import { maskApiUrl, maskToken } from '../lib/connect';
 import { splitRemaining } from '../lib/period';
+import { baseToText, lateToText, levelToText, parseBase, parseLate, parseLevel, parseRecipes, recipesToText } from '../lib/laborText';
 import type { Conn } from '../lib/storage';
 import type { Settings } from '../lib/types';
 import { ModalFrame } from './ModalFrame';
@@ -26,7 +27,9 @@ type NumKey =
   | 'connorQty'
   | 'connorGold'
   | 'goldTolerance'
-  | 'rollCallAlertHour';
+  | 'rollCallAlertHour'
+  | 'laborBlockHours'
+  | 'laborFishMin';
 
 const NUM_KEYS: NumKey[] = [
   'tracyHideLimit',
@@ -39,10 +42,12 @@ const NUM_KEYS: NumKey[] = [
   'connorGold',
   'goldTolerance',
   'rollCallAlertHour',
+  'laborBlockHours',
+  'laborFishMin',
 ];
 
 /** 숫자 칸 한국어 이름과 최댓값 (서버 apps-script/Settings.js settingDefs_와 같게) */
-const NUM_RULE: Record<NumKey, { label: string; max: number }> = {
+const NUM_RULE: Record<NumKey, { label: string; max: number; min?: number }> = {
   tracyHideLimit: { label: '트레이시 생가죽 하루 횟수', max: 1000 },
   tracyHideLogs: { label: '트레이시 생가죽 통나무 개수', max: 10000 },
   tracyFineLimit: { label: '트레이시 상급 하루 횟수', max: 1000 },
@@ -53,7 +58,49 @@ const NUM_RULE: Record<NumKey, { label: string; max: number }> = {
   connorGold: { label: '코너 상급+ 골드', max: 1_000_000_000 },
   goldTolerance: { label: '골드 허용 오차', max: 1_000_000_000 },
   rollCallAlertHour: { label: '점호 알림 시작 시각', max: 23 },
+  laborBlockHours: { label: '막힌 일 쉬는 시간', max: 48, min: 1 },
+  laborFishMin: { label: '자동 낚시 시간', max: 60, min: 1 },
 };
+
+const TEXTAREA =
+  'w-full bg-[#0B0C0E] border border-[#242730] rounded px-3 py-2.5 text-[13px] leading-[1.6] text-[#EDEDEF] outline-none focus:border-[#4B5160] resize-y';
+
+/** 여러 줄 입력칸 + 설명 */
+function ListField({
+  id,
+  label,
+  hint,
+  value,
+  onChange,
+  rows,
+  placeholder,
+}: {
+  id: string;
+  label: string;
+  hint: string;
+  value: string;
+  onChange: (v: string) => void;
+  rows: number;
+  placeholder: string;
+}) {
+  return (
+    <div>
+      <label htmlFor={id} className="block text-[12.5px] text-[#8A8F98] mb-1.5">
+        {label}
+      </label>
+      <textarea
+        id={id}
+        rows={rows}
+        value={value}
+        spellCheck={false}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        className={TEXTAREA}
+      />
+      <p className="text-[12px] text-[#5C616B] mt-1">{hint}</p>
+    </div>
+  );
+}
 
 /** 서버 isHttpsUrl_과 같은 검사: 소문자 https://로 시작하고 공백·따옴표·꺾쇠·역슬래시가 없어야 한다 */
 const HTTPS_URL = /^https:\/\/[^\s<>"'`\\]+$/;
@@ -208,6 +255,10 @@ export function SettingsModal({
     for (const k of NUM_KEYS) o[k] = Number.isFinite(settings[k]) ? String(settings[k]) : '';
     return o;
   });
+  const [recipes, setRecipes] = useState(() => recipesToText(settings.laborRecipes));
+  const [baseText, setBaseText] = useState(() => baseToText(settings.laborBase));
+  const [lateText, setLateText] = useState(() => lateToText(settings.laborLate));
+  const [levelText, setLevelText] = useState(() => levelToText(settings.laborLevel));
   const [err, setErr] = useState('');
   const [saving, setSaving] = useState(false);
   const [confirmOff, setConfirmOff] = useState(false);
@@ -249,15 +300,32 @@ export function SettingsModal({
       const raw = nums[k].trim();
       const n = Number(raw);
       const rule = NUM_RULE[k];
-      if (raw === '' || !Number.isInteger(n) || n < 0 || n > rule.max) {
+      const min = rule.min ?? 0;
+      if (raw === '' || !Number.isInteger(n) || n < min || n > rule.max) {
         setErr(
           k === 'rollCallAlertHour'
             ? '점호 알림 시작 시각은 0~23시 사이로 넣어 주세요.'
-            : `${rule.label}은(는) 0~${rule.max.toLocaleString('ko-KR')} 사이의 정수로 넣어 주세요.`,
+            : `${rule.label}은(는) ${min}~${rule.max.toLocaleString('ko-KR')} 사이의 정수로 넣어 주세요.`,
         );
         return;
       }
       if (n !== base[k]) patch[k] = n;
+    }
+    // 노동 기준 목록: 글자를 고친 칸만 다시 읽어서 보낸다
+    const lists = [
+      { text: recipes, from: recipesToText(base.laborRecipes), parse: parseRecipes, key: 'laborRecipes' },
+      { text: baseText, from: baseToText(base.laborBase), parse: parseBase, key: 'laborBase' },
+      { text: lateText, from: lateToText(base.laborLate), parse: parseLate, key: 'laborLate' },
+      { text: levelText, from: levelToText(base.laborLevel), parse: parseLevel, key: 'laborLevel' },
+    ] as const;
+    for (const x of lists) {
+      if (x.text.trim() === x.from.trim()) continue;
+      const r = x.parse(x.text);
+      if (r.error) {
+        setErr(r.error);
+        return;
+      }
+      (patch as Record<string, unknown>)[x.key] = r.list;
     }
     if (Object.keys(patch).length === 0) {
       onClose();
@@ -338,6 +406,52 @@ export function SettingsModal({
               />
             </div>
             <p className="text-[12.5px] text-[#5C616B]">이 시각부터 06시까지 점호가 1시간 넘게 없으면 알려요.</p>
+          </Section>
+
+          <Section title="노동 기준">
+            <p className="text-[12.5px] text-[#5C616B]">
+              할 일은 실행기가 이 기준으로 정해요. 순서: 가공 시설 → 미션 → 교환 부족분 → 기본 재료 → 후반 재료 → 레벨업.
+            </p>
+            <ListField
+              id="st-lrec"
+              label="교환 물품 제작표"
+              hint="물품 | 방법(요리/제작/가공/채집/낚시/직접) | 재료. 비어 있는 물품은 실행기가 커넥터로 찾아 채워요. '직접'이면 곳간에 '직접 요리 필요'."
+              value={recipes}
+              onChange={setRecipes}
+              rows={6}
+              placeholder={'야채볶음 | 요리 | 감자 8, 양파 3\n농어 | 낚시\n강철괴 | 가공 | 철괴 3 | 3개씩'}
+            />
+            <ListField
+              id="st-lbase"
+              label="기본 재료 보유량 (가방 기준)"
+              hint="이름 최소~최대. 최소 아래면 캐고, 최대에 닿으면 안 캐요(최대를 안 쓰면 최소의 2배). 돌아가며 캐요."
+              value={baseText}
+              onChange={setBaseText}
+              rows={4}
+              placeholder={'통나무 20~40\n양털 20'}
+            />
+            <ListField
+              id="st-llate"
+              label="후반 재료 목표"
+              hint="이름 목표. 오래 걸리거나 여러 단계인 가공품을 미리 만들어 둬요. 교환용 몫은 쓰지 않아요."
+              value={lateText}
+              onChange={setLateText}
+              rows={4}
+              placeholder={'특급 목재 20\n상급 가죽 20'}
+            />
+            <ListField
+              id="st-llvl"
+              label="레벨업 표"
+              hint="스킬 | 방법 | 대상 | 횟수. 가장 낮은 스킬부터 이 작업을 해요."
+              value={levelText}
+              onChange={setLevelText}
+              rows={5}
+              placeholder={'요리 | 요리 | 야채볶음 | 2\n목공 | 제작 | 라이트 크로스보우S | 3'}
+            />
+            <div className="grid grid-cols-2 gap-3">
+              <NumField id="st-lbh" label="막힌 일 쉬는 시간" suffix="시간" value={nums.laborBlockHours} onChange={setNum('laborBlockHours')} />
+              <NumField id="st-lfm" label="자동 낚시 시간" suffix="분" value={nums.laborFishMin} onChange={setNum('laborFishMin')} />
+            </div>
           </Section>
 
           <Section title="Windows 알림">

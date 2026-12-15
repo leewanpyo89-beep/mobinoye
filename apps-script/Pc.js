@@ -2,7 +2,7 @@
 // 값은 실행기(2단계)가 쓴다. 여기서는 읽어서 화면용 모양으로만 바꾼다.
 
 var PC_KEYS_ = ['마지막보고', '게임실행', '커넥터상태', '현재작업id', '진행도', '마지막점호',
-  '마지막점호성공', '감독관확인까지분', '실행기시작', '실행기id', '마지막오류', '직접요리'];
+  '마지막점호성공', '감독관확인까지분', '실행기시작', '실행기id', '마지막오류', '직접요리', '지금할일', '다음할일', '막힌일'];
 var CONNECTORS_ = ['정상', '팝업', '끊김', '로그아웃', '알 수 없음'];
 
 /** PC상태 탭 → { 키: 값 글자 } */
@@ -37,7 +37,10 @@ function readPc_() {
     popupMinutes: popup,
     runnerStart: parseKst_(pcText_(m, '실행기시작').trim()),
     lastError: pcText_(m, '마지막오류'),
-    manualCook: pcText_(m, '직접요리').split(',').map(function (x) { return x.trim(); }).filter(Boolean)
+    manualCook: pcText_(m, '직접요리').split(',').map(function (x) { return x.trim(); }).filter(Boolean),
+    planNow: pcText_(m, '지금할일'),
+    planNext: pcText_(m, '다음할일'),
+    blocked: pcText_(m, '막힌일').split('\n').map(function (x) { return x.trim(); }).filter(Boolean)
   };
 }
 

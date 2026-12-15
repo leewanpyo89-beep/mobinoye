@@ -1,0 +1,696 @@
+// 노동 할 일 목록 (모비노예 노동 규칙 — 최종)
+// - 할 일은 코드가 정한다: 묶음마다 게임 상태(가방·가공 현황·미션·스킬)를 읽고, 설정(제작표·기본 재료·후반 재료·레벨업 표)과
+//   곳간의 교환 준비물 필요 수로 '할 일 목록'을 순서대로 만든다. Claude는 목록의 커넥터 명령을 글자 그대로 실행만 한다.
+// - 순서: ① 가공 시설(끝난 것 받기, 빈자리 채우기: 교환 → 후반 재료 → 레벨업) ② 미션 ③ 교환 물품 부족분
+//         ④ 기본 재료 최소 보유량 ⑤ 후반 재료 목표 ⑥ 가장 낮은 생활 스킬 레벨업
+// - 가방 개수만 센다(창고는 없는 셈). 교환용으로 잡아둔 몫은 다른 제작·가공·레벨업에 쓰지 않는다.
+// - 막힌 일(레벨·시설·도구·레시피)은 몇 시간 쉬고, 재료가 모자라면 그 재료 구하기를 앞에 끼워 넣는다.
+import { CLI } from './config.mjs';
+import { isPopup, sumItems } from './rollcall.mjs';
+
+const b64 = (s) => 'base64:' + Buffer.from(s, 'utf8').toString('base64');
+
+/** 커넥터 명령 한 줄 (본문은 base64로: 감시 훅의 '그대로 같은 명령만' 목록과 글자까지 같아야 한다) */
+export function connectorCmd(name, body) {
+  if (body === undefined || body === null) return `${CLI} ${name}`;
+  return `${CLI} ${name} ${b64(typeof body === 'string' ? body : JSON.stringify(body))}`;
+}
+
+export const HOWS = ['요리', '제작', '가공', '채집', '낚시', '직접'];
+/** 낚시로만 얻는 것(자동 낚시를 켜고 기다렸다가 멈춘다) */
+export const FISH_RE = /(잉어|붕어|사랑어|자루퍼|잡어|은어|송어|금린어|연어|고등어|초롱아귀|메기|유령고기|농어)$/;
+const SKIP_SKILLS = new Set(['연금술', '아르바이트']);
+/** 마비노기 규칙: 나머지 스킬이 이 셋보다 높아질 때까지 미룬다 */
+const LATER_SKILLS = new Set(['일상 채집', '추수', '호미질']);
+const LATE_METALS = ['특수강괴', '은합금괴', '운철괴', '백금강괴'];
+/** 쓰는 양을 모르는 가공이 교환용 재료를 쓸 수도 있을 때, 가방에 교환 필요 수보다 이만큼 더 있어야 넣는다 */
+export const RESERVE_MARGIN = 30;
+const MAX_CRAFT_COUNT = 20;
+
+/** 레벨업 표 기본값 (설정에서 고칠 수 있음) */
+export const DEFAULT_LEVEL = [
+  { skill: '나무 베기', how: '채집', name: '특급 통나무', variant: null, count: 1 },
+  { skill: '광석 캐기', how: '채집', name: '운철 광석', variant: null, count: 1 },
+  { skill: '약초 채집', how: '채집', name: '진정초', variant: null, count: 1 },
+  { skill: '곤충 채집', how: '채집', name: '초파리', variant: null, count: 1 },
+  { skill: '양털 깎기', how: '채집', name: '최상급 양털+', variant: null, count: 1 },
+  { skill: '낚시', how: '낚시', name: '농어', variant: null, count: 1 },
+  { skill: '요리', how: '요리', name: '야채볶음', variant: null, count: 2 },
+  { skill: '물약 조제', how: '제작', name: '회복 물약', variant: null, count: 5 },
+  { skill: '대장 기술', how: '제작', name: '숏소드', variant: null, count: 3 },
+  { skill: '목공', how: '제작', name: '라이트 크로스보우S', variant: null, count: 3 },
+  { skill: '매직 크래프트', how: '제작', name: '크리스탈 스태프S', variant: null, count: 3 },
+  { skill: '경갑 제작', how: '제작', name: '가죽 갑옷 장갑S', variant: null, count: 3 },
+  { skill: '중갑 제작', how: '제작', name: '사슬 갑옷 장갑S', variant: null, count: 3 },
+  { skill: '천옷 제작', how: '제작', name: '전투복 장갑S', variant: null, count: 3 },
+];
+export const DEFAULT_BASE_MIN = 20;
+export const DEFAULT_LATE_TARGET = 20;
+
+function parseJson(s) {
+  try {
+    return JSON.parse(String(s).trim());
+  } catch {
+    return undefined;
+  }
+}
+/** { status, body } 모양이면 body, 아니면 그대로 */
+function unwrap(v) {
+  return v && typeof v === 'object' && !Array.isArray(v) && 'body' in v && ('status' in v || Object.keys(v).length <= 2) ? v.body : v;
+}
+const num = (v) => (typeof v === 'number' && isFinite(v) ? v : null);
+const str = (v) => (typeof v === 'string' ? v : '');
+
+// ---------- 읽기 ----------
+
+/**
+ * 묶음 시작 때 읽을 명령(정해진 것만): 가방 전체, 가공 현황, 가공 목록, 내 정보(스킬·가방 무게), 미션, 골드
+ * withGather: 채집 목록(가끔), craftNames: 제작·요리 레시피를 볼 이름, useNames: 교환용 재료를 쓰는 가공을 찾을 이름
+ */
+export function planReadCommands({ withGather = false, craftNames = [], useNames = [] } = {}) {
+  const list = [
+    { key: 'items', cmd: connectorCmd('get_items') },
+    { key: 'works', cmd: connectorCmd('get_altering_works') },
+    { key: 'alter', cmd: connectorCmd('get_alterable_items') },
+    { key: 'info', cmd: connectorCmd('get_my_info') },
+    { key: 'daily', cmd: connectorCmd('get_daily_missions') },
+    { key: 'weekly', cmd: connectorCmd('get_weekly_missions') },
+    { key: 'currencies', cmd: connectorCmd('get_currencies') },
+  ];
+  if (withGather) list.push({ key: 'gather', cmd: connectorCmd('get_gatherable_items') });
+  for (const n of [...new Set(craftNames)].slice(0, 12)) list.push({ key: 'craft:' + n, cmd: connectorCmd('get_craftable_items', n) });
+  for (const n of [...new Set(useNames)].slice(0, 8)) list.push({ key: 'uses:' + n, cmd: connectorCmd('get_alterable_items', n) });
+  return list;
+}
+
+export function readPrompt(list) {
+  return ['아래 커넥터 명령을 위에서부터 하나씩 Bash로 그대로 실행하세요. 글자를 바꾸지 말고, 결과는 해석하지 말고, 다 끝나면 "끝"만 답하세요.', '', ...list.map((x) => x.cmd)].join('\n');
+}
+
+function craftRecipes(v) {
+  const b = unwrap(v);
+  const items = b && Array.isArray(b.items) ? b.items : [];
+  return items
+    .filter((i) => i && typeof i.DisplayName === 'string')
+    .map((i) => ({
+      name: i.DisplayName,
+      variant: num(i.Variant),
+      ok: i.Craftable === true,
+      makes: num(i.ProducedPerCraft) || 1,
+      reason: str(i.Reason),
+      inputs: (Array.isArray(i.Ingredients) ? i.Ingredients : [])
+        .filter((x) => x && typeof x.DisplayName === 'string' && num(x.Required) !== null)
+        .map((x) => ({ name: x.DisplayName, qty: x.Required })),
+    }));
+}
+
+function alterRecipes(v) {
+  const b = unwrap(v);
+  const items = b && Array.isArray(b.items) ? b.items : [];
+  return items
+    .filter((i) => i && typeof i.DisplayName === 'string')
+    .map((i) => ({
+      name: i.DisplayName,
+      ok: i.Alterable === true,
+      makes: num(i.ProducedPerWork) || 1,
+      reason: str(i.Reason),
+      missing: (Array.isArray(i.MissingIngredients) ? i.MissingIngredients : [])
+        .filter((x) => x && typeof x.DisplayName === 'string')
+        .map((x) => ({ name: x.DisplayName, req: num(x.Required) || 0, own: num(x.Owned) || 0 })),
+    }));
+}
+
+/**
+ * 읽은 결과 → 게임 상태. 가방·가공 목록·내 정보·가공 현황 중 하나라도 못 읽으면 ok=false.
+ * items/bag/gold/bagPct는 작업 전후 기록(runnerWork)에도 그대로 쓴다.
+ */
+export function parseRead(list, calls) {
+  const by = new Map(calls.map((c) => [c.command, c]));
+  const out = {
+    ok: true, problems: [], items: {}, bag: {}, cats: {}, gold: null, bagPct: null, satiety: null,
+    skills: [], works: [], completed: [], alter: [], missions: [], gather: null, craft: {}, uses: {},
+  };
+  for (const x of list) {
+    const c = by.get(x.cmd);
+    const v = c && c.exitCode === 0 ? parseJson(c.stdout) : undefined;
+    if (v === undefined || isPopup(c && c.stdout)) {
+      out.problems.push(x.key);
+      continue;
+    }
+    const b = unwrap(v);
+    if (x.key === 'items') {
+      if (!Array.isArray(b)) { out.problems.push(x.key); continue; }
+      const s = sumItems(b);
+      out.items = s.items;
+      out.bag = s.bag;
+      for (const it of b) if (it && typeof it.DisplayName === 'string' && typeof it.Category === 'string') out.cats[it.DisplayName] = it.Category;
+    } else if (x.key === 'currencies') {
+      const g = Array.isArray(b) ? b.find((e) => e && e.DisplayName === '골드') : null;
+      out.gold = g ? num(g.Amount) : null;
+    } else if (x.key === 'works') {
+      const w = b && Array.isArray(b.works) ? b.works : null;
+      if (!w) { out.problems.push(x.key); continue; }
+      out.works = w.filter((i) => i && typeof i.DisplayName === 'string').map((i) => ({
+        name: i.DisplayName, facility: str(i.FacilityName), done: i.IsCompleted === true, state: str(i.State), left: num(i.RemainingSeconds) || 0,
+      }));
+      out.completed = [...new Set(out.works.filter((i) => i.done && i.facility).map((i) => i.facility))];
+    } else if (x.key === 'alter') {
+      if (!b || !Array.isArray(b.items)) { out.problems.push(x.key); continue; }
+      out.alter = alterRecipes(b);
+    } else if (x.key === 'info') {
+      const vit = b && b.Vitals;
+      const ls = b && Array.isArray(b.LivingSkills) ? b.LivingSkills : null;
+      if (!ls) { out.problems.push(x.key); continue; }
+      const cur = vit && num(vit.InventoryWeightCurrent);
+      const max = vit && num(vit.InventoryWeightMax);
+      if (cur !== null && max) out.bagPct = Math.round((cur / max) * 100);
+      out.satiety = vit ? num(vit.SatietyRatio) : null;
+      out.skills = ls.filter((s) => s && typeof s.DisplayName === 'string' && num(s.Level) !== null).map((s) => ({
+        name: s.DisplayName, level: s.Level, ratio: num(s.MaxExp) ? (num(s.Exp) || 0) / s.MaxExp : null,
+      }));
+    } else if (x.key === 'daily' || x.key === 'weekly') {
+      const arr = Array.isArray(b) ? b : [];
+      for (const m of arr) {
+        if (!m || typeof m.Title !== 'string') continue;
+        out.missions.push({ cycle: x.key, title: m.Title, desc: str(m.Description), cur: num(m.CurrentCount) || 0, goal: num(m.GoalCount) || 0, done: m.IsCompleted === true });
+      }
+    } else if (x.key === 'gather') {
+      const it = b && Array.isArray(b.items) ? b.items : null;
+      if (!it) { out.problems.push(x.key); continue; }
+      out.gather = it.filter((i) => i && typeof i.DisplayName === 'string').map((i) => ({ name: i.DisplayName, toolOk: i.ToolOk !== false }));
+    } else if (x.key.startsWith('craft:')) {
+      out.craft[x.key.slice(6)] = craftRecipes(b);
+    } else if (x.key.startsWith('uses:')) {
+      const n = x.key.slice(5);
+      out.uses[n] = alterRecipes(b).map((r) => r.name).filter((r) => r !== n);
+    }
+  }
+  out.ok = !out.problems.some((k) => ['items', 'works', 'alter', 'info'].includes(k));
+  return out;
+}
+
+/** 작업 전후 기록(runnerWork)용 재료 모양: 서버가 300개까지만 받으므로 names(재료·교환 준비물)만 남긴다 */
+export function snapshotOf(read, names, at = Date.now()) {
+  if (!read || !read.ok || read.gold === null) return null;
+  const pick = (m) => {
+    const o = {};
+    for (const n of names) o[n] = m[n] || 0;
+    return o;
+  };
+  return { items: pick(read.items), bag: pick(read.bag), gold: read.gold, bagPct: read.bagPct, at };
+}
+
+/** 이번 묶음에 레시피를 볼 이름: 교환 물품 중 요리·제작 + 레벨업 표에서 낮은 스킬 몇 개(스킬을 모르면 전부) */
+export function readTargets(settings, need, skills) {
+  const recipes = recipeMap(settings);
+  const craftNames = [];
+  for (const r of need || []) {
+    const row = recipes.get(r.name);
+    if (row && (row.how === '요리' || row.how === '제작')) craftNames.push(r.name);
+  }
+  const level = levelTable(settings);
+  const order = skills && skills.length ? skillOrder(skills).slice(0, 3).map((s) => s.name) : null;
+  for (const e of level) {
+    if (e.how !== '요리' && e.how !== '제작') continue;
+    if (order && !order.includes(e.skill)) continue;
+    craftNames.push(e.name);
+  }
+  const useNames = (need || []).filter((r) => r.need > 0).map((r) => r.name);
+  return { craftNames, useNames };
+}
+
+// ---------- 설정 ----------
+
+function recipeMap(settings) {
+  const m = new Map();
+  for (const r of Array.isArray(settings && settings.laborRecipes) ? settings.laborRecipes : []) {
+    if (r && typeof r.name === 'string' && !m.has(r.name)) m.set(r.name, r);
+  }
+  return m;
+}
+function levelTable(settings) {
+  const t = Array.isArray(settings && settings.laborLevel) ? settings.laborLevel : [];
+  return t.length ? t : DEFAULT_LEVEL;
+}
+
+/** 레벨업 순서: 레벨 낮은 순(같으면 경험치 비율 낮은 순). 연금술·아르바이트·만렙은 빼고, 일상 채집·추수·호미질은 나머지 스킬이 모두 더 높아진 뒤에만. */
+export function skillOrder(skills) {
+  const live = skills.filter((s) => !SKIP_SKILLS.has(s.name) && s.ratio !== null);
+  const main = live.filter((s) => !LATER_SKILLS.has(s.name));
+  const minMain = main.length ? Math.min(...main.map((s) => s.level)) : Infinity;
+  const later = live.filter((s) => LATER_SKILLS.has(s.name) && s.level < minMain);
+  const by = (a, b) => a.level - b.level || a.ratio - b.ratio;
+  return [...main, ...later].sort(by);
+}
+
+// ---------- 할 일 목록 ----------
+
+const BLOCK_TEXT = {
+  insufficient_living_skill_level: '레벨 부족',
+  insufficient_facility_level: '시설 레벨 부족',
+  insufficient_decor_score: '데코 점수 부족',
+  tool_missing: '도구 없음',
+  tool_broken: '도구 고장',
+  not_found: '레시피 없음',
+  not_available: '지금은 못 함',
+  requires_user_interaction: '게임에서 직접 해야 함',
+  ingredient_locked: '재료 잠김',
+  insufficient_transfer_cost: '재료 옮기는 비용 부족',
+  crafting_locked: '제작 잠김',
+  no_route: '갈 수 없는 곳',
+  not_in_field: '필드가 아님',
+  facility_not_found: '시설 없음',
+  required_consumable_missing: '소모품 없음',
+  ambiguous_recipe: '레시피가 여러 개',
+  invalid_count: '제작 횟수 초과',
+  not_enough_ingredient: '재료 부족',
+};
+/** 막힌 이유 글: 요리면 '요리 레벨 부족'처럼 */
+export function blockText(code, line) {
+  const t = BLOCK_TEXT[code] || code || '알 수 없는 이유';
+  if (code === 'insufficient_living_skill_level') {
+    if (line && line.skill) return `${line.skill} 레벨 부족`;
+    if (line && line.how === '요리') return '요리 레벨 부족';
+    if (line && line.how === '채집') return '채집 레벨 부족';
+  }
+  return t;
+}
+
+/**
+ * 할 일 목록 만들기.
+ * input: { read, settings, need: [{name, need}], mode: '노동'|'준비', blocked: { key: { until, reason } }, now,
+ *          gatherLog: [[이번 묶음에 채집한 이름들], ...], fishing: 낚시 중인 이름|null, gatherable: [{name, toolOk}]|null }
+ * 돌려줌: { lines, notes, blocks: [{ key, reason }], unknown: [제작표에 없는 이름], manual: [직접 요리 필요] }
+ *   line: { key, step(1~6), kind: collect|alter|craft|gather|fish|stop, name, how, count, text, cmd, why, skill? }
+ */
+export function buildPlan({ read, settings = {}, need = [], mode = '노동', blocked = {}, now = Date.now(), gatherLog = [], fishing = null, gatherable = null }) {
+  const prepOnly = mode === '준비';
+  const recipes = recipeMap(settings);
+  const lines = [];
+  const notes = [];
+  const blocks = [];
+  const unknown = new Set();
+  const manual = new Set();
+  const used = new Map(); // 이번 목록에서 쓰기로 한 양
+  const seen = new Set();
+  let seq = 0;
+
+  const bag = (n) => read.bag[n] || 0;
+  const reserved = new Map((need || []).filter((r) => r && r.need > 0).map((r) => [r.name, r.need]));
+  /** 다른 일에 써도 되는 양 = 가방 − 교환용 몫 − 이번 목록에서 이미 쓰기로 한 양 */
+  const avail = (n) => Math.max(0, bag(n) - (reserved.get(n) || 0) - (used.get(n) || 0));
+  const use = (n, q) => used.set(n, (used.get(n) || 0) + q);
+  const isBlocked = (key) => blocked[key] && blocked[key].until > now;
+  const gatherSet = gatherable ? new Map(gatherable.map((g) => [g.name, g])) : null;
+  const alterBy = new Map();
+  for (const a of read.alter) {
+    const cur = alterBy.get(a.name);
+    if (!cur || (!cur.ok && a.ok)) alterBy.set(a.name, a);
+  }
+  const craftBy = (name, variant) => {
+    for (const list of Object.values(read.craft)) {
+      for (const r of list) if (r.name === name && (variant == null || r.variant === variant)) return r;
+    }
+    return null;
+  };
+  const baseList = Array.isArray(settings.laborBase) ? settings.laborBase : [];
+  const baseOf = (n) => baseList.find((b) => b && b.name === n) || null;
+  const atMax = (n) => {
+    const b = baseOf(n);
+    return b ? bag(n) >= (b.max || b.min * 2) : false;
+  };
+  // 같은 재료는 두 묶음 넘게 연달아 캐지 않는다
+  const tooOften = (n) => gatherLog.length >= 2 && gatherLog.slice(-2).every((g) => Array.isArray(g) && g.includes(n));
+
+  const push = (line) => {
+    if (line.kind !== 'alter' && seen.has(line.key)) return false;
+    seen.add(line.key);
+    lines.push({ ...line, seq: seq++ });
+    return true;
+  };
+  const why = (step) => ['', '가공', '미션', '교환', '기본 재료', '후반 재료', '레벨업'][step];
+
+  const L = {
+    collect: (facility) => ({ key: 'collect:' + facility, kind: 'collect', name: facility, how: '가공', text: `${facility} 가공품 받기`, cmd: connectorCmd('complete_altering_work', { displayName: facility }) }),
+    alter: (name) => ({ key: 'alter:' + name, kind: 'alter', name, how: '가공', text: `${name} 가공 넣기`, cmd: connectorCmd('execute_altering', { displayName: name }) }),
+    craft: (name, variant, count, makes, how) => ({
+      key: 'craft:' + name, kind: 'craft', name, how, count,
+      text: `${name} ${count * makes}개 ${how === '요리' ? '요리' : '제작'}`,
+      cmd: connectorCmd('execute_crafting', variant ? { displayName: name, variant, craftCount: count } : { displayName: name, craftCount: count }),
+    }),
+    gather: (name, tail) => ({ key: 'gather:' + name, kind: 'gather', name, how: '채집', text: `${name} 채집${tail ? ' (' + tail + ')' : ''}`, cmd: connectorCmd('execute_gathering', { displayName: name }) }),
+    fish: (name) => ({ key: 'gather:' + name, kind: 'fish', name, how: '낚시', text: `${name} 자동 낚시`, cmd: connectorCmd('execute_gathering', { displayName: name }) }),
+    stop: () => ({ key: 'stop', kind: 'stop', name: '', how: '', text: '자동 낚시 멈춤', cmd: connectorCmd('stop_action') }),
+  };
+
+  /** 어떻게 얻는지: 제작표 → 가공 목록 → 채집 목록 → 제작 목록 순 */
+  const howOf = (name) => {
+    const row = recipes.get(name);
+    if (row && HOWS.includes(row.how)) return row.how;
+    if (alterBy.has(name)) return '가공';
+    if (gatherSet && gatherSet.has(name)) return FISH_RE.test(name) ? '낚시' : '채집';
+    if (craftBy(name, null)) return '제작';
+    return null;
+  };
+
+  /** 가공 넣기: 교환용 재료를 쓸 수 있는 가공은 여유가 있을 때만 (쓰는 양을 몰라서) */
+  const reserveSafeAlter = (name, purposeStep) => {
+    if (purposeStep === 3) return true;
+    for (const [r, q] of reserved) {
+      const users = read.uses[r];
+      if (Array.isArray(users) && users.includes(name) && bag(r) < q + RESERVE_MARGIN) {
+        notes.push(`${name}: ${r}는 교환용이라 이번엔 가공 안 함`);
+        return false;
+      }
+    }
+    return true;
+  };
+
+  /**
+   * name을 qty만큼 구하는 일을 목록에 넣는다(재료가 모자라면 재료 구하기를 먼저).
+   * 돌려줌: 줄을 하나라도 넣었으면 true
+   */
+  const obtain = (name, qty, step, depth = 0, extra = {}) => {
+    if (qty <= 0 || depth > 3) return false;
+    const how = (extra.how && HOWS.includes(extra.how) ? extra.how : null) || howOf(name);
+    const tag = { step, why: why(step), ...(extra.skill ? { skill: extra.skill } : {}) };
+    // 재료 구하기로 내려갈 때는 스킬만 넘긴다(횟수·방법은 그 물건 것이 아님)
+    const sub = extra.skill ? { skill: extra.skill } : {};
+    if (how === null) {
+      if (step === 3) unknown.add(name);
+      notes.push(`${name}: 만드는 방법을 몰라요(제작표)`);
+      return false;
+    }
+    if (how === '직접') {
+      manual.add(name);
+      notes.push(`${name}: 직접 요리 필요`);
+      return false;
+    }
+    if (how === '채집' || how === '낚시') {
+      if (gatherSet && gatherSet.has(name) && gatherSet.get(name).toolOk === false) {
+        blocks.push({ key: 'gather:' + name, reason: '도구 없음·고장' });
+        return false;
+      }
+      if (isBlocked('gather:' + name)) return false;
+      if (step !== 3 && atMax(name)) return false;
+      return push(how === '낚시' ? { ...L.fish(name), ...tag } : { ...L.gather(name, step === 3 || step === 2 ? `부족 ${qty}개` : ''), ...tag });
+    }
+    if (how === '가공') {
+      if (isBlocked('alter:' + name)) return false;
+      const a = alterBy.get(name);
+      if (!a) {
+        notes.push(`${name}: 가공 목록에 없어요`);
+        return false;
+      }
+      if (a.ok) {
+        if (!reserveSafeAlter(name, step)) return false;
+        const works = Math.min(3, Math.ceil(qty / (a.makes || 1)));
+        let any = false;
+        for (let i = 0; i < works; i++) any = push({ ...L.alter(name), ...tag }) || any;
+        return any;
+      }
+      if (a.reason === 'queue_full') {
+        notes.push(`${name}: 가공 자리 없음`);
+        return false;
+      }
+      if (a.reason === 'not_enough_ingredient') {
+        let any = false;
+        for (const m of a.missing) any = obtain(m.name, Math.max(1, m.req - bag(m.name)), step, depth + 1, sub) || any;
+        return any;
+      }
+      blocks.push({ key: 'alter:' + name, reason: blockText(a.reason, { how: '가공' }) });
+      return false;
+    }
+    // 요리·제작
+    if (isBlocked('craft:' + name)) return false;
+    const row = recipes.get(name);
+    const live = craftBy(name, row && row.variant != null ? row.variant : null);
+    const makes = (live && live.makes) || (row && row.makes) || 1;
+    const inputs = live ? live.inputs : row && Array.isArray(row.inputs) ? row.inputs : null;
+    if (live && !live.ok && live.reason && live.reason !== 'not_enough_ingredient') {
+      blocks.push({ key: 'craft:' + name, reason: blockText(live.reason, { how, skill: extra.skill }) });
+      return false;
+    }
+    if (!inputs) {
+      if (step === 3) unknown.add(name);
+      notes.push(`${name}: 재료를 몰라요(제작표)`);
+      return false;
+    }
+    const count = Math.max(1, Math.min(MAX_CRAFT_COUNT, extra.count || Math.ceil(qty / makes)));
+    let lacking = false;
+    let any = false;
+    for (const i of inputs) {
+      const lack = i.qty * count - avail(i.name);
+      if (lack > 0) {
+        lacking = true;
+        any = obtain(i.name, lack, step, depth + 1, sub) || any;
+      }
+    }
+    if (lacking) return any;
+    for (const i of inputs) use(i.name, i.qty * count);
+    const variant = live ? live.variant : row ? row.variant : null;
+    return push({ ...L.craft(name, variant, count, makes, how), ...tag });
+  };
+
+  // 0. 자동 낚시 중이면 먼저 멈춘다(다른 행동을 하면 어차피 끊김)
+  if (fishing) push({ ...L.stop(), step: 1, why: '낚시' });
+
+  // ① 가공: 끝난 것 받기 (빈자리 채우기는 아래 ③⑤⑥에서 넣고, 정렬로 맨 앞에 온다)
+  for (const f of read.completed) push({ ...L.collect(f), step: 1, why: why(1) });
+
+  // ② 미션 (노동만)
+  if (!prepOnly) {
+    for (const m of read.missions) {
+      if (m.done || m.goal <= m.cur) continue;
+      const left = m.goal - m.cur;
+      const label = `미션: ${m.title} ${m.cur}/${m.goal}`;
+      if (/채집/.test(m.desc)) {
+        const pick = pickBase(true);
+        if (pick) push({ ...L.gather(pick, label), step: 2, why: why(2) });
+      } else if (/요리/.test(m.desc)) {
+        const e = levelTable(settings).find((x) => x.how === '요리');
+        if (e) obtain(e.name, left, 2, 0, { count: Math.min(left, MAX_CRAFT_COUNT), how: '요리' });
+      } else if (/가공/.test(m.desc)) {
+        const late = (Array.isArray(settings.laborLate) ? settings.laborLate : []).map((x) => x.name);
+        const a = read.alter.find((x) => x.ok && late.includes(x.name)) || read.alter.find((x) => x.ok);
+        if (a && !isBlocked('alter:' + a.name) && reserveSafeAlter(a.name, 2)) push({ ...L.alter(a.name), step: 2, why: why(2) });
+      }
+      // 던전·몬스터·음식 먹기 같은 미션은 커넥터로 못 해서 넘어간다
+    }
+  }
+
+  // ③ 교환 물품 부족분 (곳간의 '부족' = 필요 − 가방)
+  for (const r of need || []) {
+    if (!r || !(r.need > 0)) continue;
+    const short = r.need - bag(r.name);
+    if (short > 0) obtain(r.name, short, 3);
+  }
+
+  // ④ 기본 재료 최소 보유량 (노동만): 최소 아래인 것 중 비율이 가장 낮은 것 하나, 돌아가며
+  function pickBase(forMission) {
+    const cands = baseList
+      .filter((b) => b && b.name && !isBlocked('gather:' + b.name) && !tooOften(b.name) && !atMax(b.name))
+      .filter((b) => (gatherSet ? gatherSet.has(b.name) && gatherSet.get(b.name).toolOk !== false : true))
+      .filter((b) => !FISH_RE.test(b.name))
+      .map((b) => ({ name: b.name, r: (bag(b.name) + 1) / Math.max(1, b.min) }))
+      .filter((b) => forMission || b.r <= 1)
+      .sort((a, b) => a.r - b.r);
+    return cands.length ? cands[0].name : null;
+  }
+  if (!prepOnly) {
+    const b = pickBase(false);
+    if (b) {
+      const e = baseOf(b);
+      push({ ...L.gather(b, `최소 ${e.min} 아래: ${bag(b)}개`), step: 4, why: why(4) });
+    }
+  }
+
+  // ⑤ 후반 재료 목표 (노동만)
+  if (!prepOnly) {
+    for (const t of Array.isArray(settings.laborLate) ? settings.laborLate : []) {
+      if (!t || !t.name) continue;
+      const short = t.target - bag(t.name);
+      if (short > 0) obtain(t.name, short, 5);
+    }
+  }
+
+  // ⑥ 가장 낮은 생활 스킬 레벨업 (노동만): 할 수 있는 첫 스킬 하나
+  if (!prepOnly && read.skills.length) {
+    const table = levelTable(settings);
+    for (const s of skillOrder(read.skills)) {
+      const e = table.find((x) => x && x.skill === s.name);
+      if (!e) continue;
+      const before = lines.length;
+      const extra = { skill: s.name, count: e.count, how: e.how };
+      if (e.how === '채집' || e.how === '낚시') {
+        const g = gatherSet ? gatherSet.get(e.name) : null;
+        if (!isBlocked('gather:' + e.name) && !(gatherSet && (!g || g.toolOk === false)) && !atMax(e.name)) {
+          push({ ...(e.how === '낚시' ? L.fish(e.name) : L.gather(e.name, `레벨업: ${s.name} Lv${s.level}`)), step: 6, why: why(6), skill: s.name });
+        }
+      } else if (e.how === '가공') {
+        obtain(e.name, 1, 6, 0, extra);
+      } else {
+        obtain(e.name, e.count || 1, 6, 0, extra);
+      }
+      if (lines.length > before) break;
+    }
+  }
+
+  // 정렬: 자동 낚시 멈춤 → 가공(받기, 넣기: 교환 → 미션 → 후반 → 레벨업) → 나머지는 단계 순
+  const rank = (l) => (l.kind === 'stop' ? 0 : l.kind === 'collect' ? 1 : l.kind === 'alter' ? 2 : 3);
+  lines.sort((a, b) => rank(a) - rank(b) || a.step - b.step || a.seq - b.seq);
+  return { lines: lines.map(({ seq: _s, ...l }) => l), notes: [...new Set(notes)], blocks, unknown: [...unknown], manual: [...manual] };
+}
+
+/**
+ * 이번 묶음에 실제로 실행할 줄: 낚시 멈춤·받기·가공 넣기(최대 maxAlter) + 오래 걸리는 일 최대 maxLong.
+ * 자동 낚시는 시작하면 끝나지 않으므로 그 뒤 줄은 다음 묶음으로 미룬다.
+ */
+export function execLines(lines, { maxLong = 2, maxAlter = 6 } = {}) {
+  const out = [];
+  let longs = 0;
+  let alters = 0;
+  for (const l of lines) {
+    if (l.kind === 'alter') {
+      if (alters >= maxAlter) continue;
+      alters++;
+    } else if (l.kind === 'gather' || l.kind === 'craft' || l.kind === 'fish') {
+      if (longs >= maxLong) continue;
+      longs++;
+    }
+    out.push(l);
+    if (l.kind === 'fish') break;
+  }
+  return out;
+}
+
+export function execPrompt(lines) {
+  return [
+    '[모비노예 노동 실행] 아래 커넥터 명령을 위에서부터 하나씩 Bash로 글자 그대로 실행하세요.',
+    '- 무엇을 할지 판단하지 말고, 명령을 바꾸거나 더하지 마세요. 결과가 실패여도 다음 줄로 넘어가세요.',
+    '- 결과는 해석하지 말고, 다 끝나면 "끝"만 답하세요.',
+    '',
+    ...lines.map((l) => l.cmd),
+  ].join('\n');
+}
+
+// ---------- 실행 결과 ----------
+
+const SKIP_CODES = new Set(['queue_full', 'timeout', 'canceled', 'interrupted_by_attack', 'stopped_by_user', 'no_completed_work', 'no_completed_work_at_facility', 'not_completed_yet', 'no_altering', 'invalid_state', 'not_enough_ingredient']);
+
+/**
+ * 명령 결과 하나 → { outcome: ok|skip|block|stop, code, reason }
+ * stop(노동 전체 멈춤)은 팝업, 로그아웃·게임 꺼짐, 가방 가득 참(과 정령의 날개 없음)뿐.
+ */
+export function classifyCall(call) {
+  if (!call || call.denied) return { outcome: 'skip', code: 'denied', reason: '실행 안 됨' };
+  if (call.exitCode === 5) return { outcome: 'stop', code: 'disconnected', reason: '로그아웃·게임 꺼짐' };
+  if (isPopup(call.stdout)) return { outcome: 'stop', code: 'popup', reason: '1시간 팝업' };
+  const v = parseJson(call.stdout);
+  const body = v && typeof v === 'object' && v.body && typeof v.body === 'object' ? v.body : v;
+  const code = (v && typeof v.error === 'string' && v.error) || (body && typeof body.error === 'string' && body.error) || '';
+  if (code === 'overweight') return { outcome: 'stop', code, reason: '가방 가득 참' };
+  if (code === 'not_enough_currency' || code === 'cost_payment_failed') return { outcome: 'stop', code, reason: '정령의 날개 부족' };
+  if (!code) {
+    if (call.exitCode !== 0 && call.exitCode !== null) return { outcome: 'skip', code: 'exit' + call.exitCode, reason: '커넥터 오류' };
+    const res = body && typeof body.result === 'string' ? body.result : '';
+    if (res === 'stopped' || res === 'stopped_by_user') return { outcome: 'skip', code: res, reason: '중간에 멈춤' };
+    if (v && v.status === 'rejected') return { outcome: 'skip', code: 'rejected', reason: '거절됨' };
+    return { outcome: 'ok', code: '', reason: '' };
+  }
+  if (SKIP_CODES.has(code)) return { outcome: code === 'not_enough_ingredient' ? 'block' : 'skip', code, reason: blockText(code) };
+  return { outcome: 'block', code, reason: blockText(code) };
+}
+
+/** 실행한 줄과 결과 짝짓기: 같은 명령이 여러 번이면 순서대로 */
+export function matchCalls(lines, calls) {
+  const queue = calls.filter((c) => !c.denied).slice();
+  return lines.map((l) => {
+    const i = queue.findIndex((c) => c.command === l.cmd);
+    if (i < 0) return { line: l, call: null };
+    const [c] = queue.splice(i, 1);
+    return { line: l, call: c };
+  });
+}
+
+/** 미리보기 글: '① 상급 옷감 가공 넣기 / ③ 야채볶음 2개 요리 ...' (최대 n줄) */
+export function planText(plan, n = 10) {
+  const mark = ['', '①', '②', '③', '④', '⑤', '⑥'];
+  const ls = plan.lines.slice(0, n).map((l) => `${mark[l.step] || ''} ${l.text}`.trim());
+  const more = plan.lines.length > n ? ` 외 ${plan.lines.length - n}줄` : '';
+  return ls.length ? ls.join(' / ') + more : '할 일이 없어요';
+}
+
+// ---------- 교환 물품 제작표 만들기 ----------
+
+/** 이름마다 제작·가공·채집 목록을 찾아보는 명령 */
+export function recipeLookupCommands(names) {
+  const list = [];
+  for (const n of names.slice(0, 8)) {
+    list.push({ key: 'c:' + n, cmd: connectorCmd('get_craftable_items', n) });
+    list.push({ key: 'a:' + n, cmd: connectorCmd('get_alterable_items', n) });
+    list.push({ key: 'g:' + n, cmd: connectorCmd('get_gatherable_items', n) });
+  }
+  return list;
+}
+
+/**
+ * 찾아본 결과 → 제작표 줄 [{ name, how, makes, variant, inputs }] 와 다음에 찾아볼 재료 이름들.
+ * cats: 가방 아이템 분류(Food면 '요리'). 어디에도 없으면 '직접'(직접 요리 필요).
+ */
+export function recipesFromLookup(names, list, calls, cats = {}) {
+  const by = new Map(calls.map((c) => [c.command, c]));
+  const get = (key) => {
+    const x = list.find((y) => y.key === key);
+    const c = x && by.get(x.cmd);
+    return c && c.exitCode === 0 ? parseJson(c.stdout) : undefined;
+  };
+  const rows = [];
+  const next = new Set();
+  const failed = [];
+  for (const n of names.slice(0, 8)) {
+    const c = get('c:' + n);
+    const a = get('a:' + n);
+    const g = get('g:' + n);
+    if (c === undefined && a === undefined && g === undefined) {
+      failed.push(n);
+      continue;
+    }
+    const gl = g && unwrap(g) && Array.isArray(unwrap(g).items) ? unwrap(g).items : [];
+    const cr = c !== undefined ? craftRecipes(c).filter((r) => r.name === n) : [];
+    const ar = a !== undefined ? alterRecipes(a).filter((r) => r.name === n) : [];
+    if (gl.some((i) => i && i.DisplayName === n)) {
+      rows.push({ name: n, how: FISH_RE.test(n) ? '낚시' : '채집', makes: 1, variant: null, inputs: [] });
+    } else if (cr.length) {
+      const r = cr.find((x) => x.ok) || cr[0];
+      rows.push({ name: n, how: cats[n] === 'Food' ? '요리' : '제작', makes: r.makes, variant: cr.length > 1 ? r.variant : null, inputs: r.inputs });
+      for (const i of r.inputs) next.add(i.name);
+    } else if (ar.length) {
+      const r = ar.find((x) => x.ok) || ar[0];
+      const inputs = r.missing.map((m) => ({ name: m.name, qty: m.req }));
+      rows.push({ name: n, how: '가공', makes: r.makes, variant: null, inputs });
+      for (const i of inputs) next.add(i.name);
+    } else {
+      rows.push({ name: n, how: '직접', makes: 1, variant: null, inputs: [] });
+    }
+  }
+  return { rows, next: [...next], failed };
+}
+
+/** 후반 재료 기본 목록: 가공 목록에서 상급·최상급·특급 가공품과 상위 금속 */
+export function defaultLate(read) {
+  const names = [];
+  for (const a of read.alter) {
+    if ((/^(상급|최상급|특급) /.test(a.name) || LATE_METALS.includes(a.name)) && !names.includes(a.name)) names.push(a.name);
+  }
+  return names.slice(0, 40).map((name) => ({ name, target: DEFAULT_LATE_TARGET }));
+}
+
+/** 기본 재료 기본 목록: 제작표에서 채집으로 얻는 재료(낚시 빼고) */
+export function defaultBase(recipes) {
+  const out = [];
+  for (const r of recipes) {
+    if (r && r.how === '채집' && !out.some((b) => b.name === r.name)) out.push({ name: r.name, min: DEFAULT_BASE_MIN, max: DEFAULT_BASE_MIN * 2 });
+  }
+  return out.slice(0, 30);
+}

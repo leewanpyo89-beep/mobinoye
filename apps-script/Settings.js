@@ -1,6 +1,7 @@
 // 설정 (설정 탭: 키, 값, 설명)
 // - 아는 키만 받고(화이트리스트), 숫자 키는 숫자로 바꿔 범위를 검사한다.
 // - remoteUrl은 https://로 시작할 때만 받는다.
+// - 노동 기준(제작표·기본 재료·후반 재료·레벨업 표)은 목록(json)이다. 시트에는 JSON 글자로 두고, 줄마다 검사·정리한다.
 
 /**
  * 설정 정의: 기본값·종류·범위·설명 (docs/API.md Settings와 같아야 한다)
@@ -28,14 +29,95 @@ function settingDefs_() {
     { key: 'nameFineHidePlus', type: 'text', def: '상급 생가죽+', max: 30, label: '게임 표시 이름(상급 생가죽+)', desc: '게임 표시 이름: 상급 생가죽+' },
     { key: 'modelRollCall', type: 'model', def: 'haiku', max: 64, label: '점호 모델', desc: '실행기 모델: 점호' },
     { key: 'modelCollect', type: 'model', def: 'haiku', max: 64, label: '수거 모델', desc: '실행기 모델: 수거' },
-    { key: 'modelLabor', type: 'model', def: 'sonnet', max: 64, label: '노동 모델', desc: '실행기 모델: 노동' },
-    { key: 'modelChat', type: 'model', def: 'sonnet', max: 64, label: '명령창 모델', desc: '실행기 모델: 명령창' }
+    { key: 'modelLabor', type: 'model', def: 'haiku', max: 64, label: '노동 모델', desc: '실행기 모델: 노동(할 일 목록 실행만)' },
+    { key: 'modelChat', type: 'model', def: 'sonnet', max: 64, label: '명령창 모델', desc: '실행기 모델: 명령창' },
+    { key: 'laborBlockHours', type: 'int', def: 3, min: 1, max: 48, label: '막힌 일 쉬는 시간(시간)', desc: '노동: 레벨·시설·도구·레시피로 막힌 일을 쉬는 시간' },
+    { key: 'laborFishMin', type: 'int', def: 10, min: 1, max: 60, label: '자동 낚시 시간(분)', desc: '노동: 자동 낚시를 켜고 기다리는 시간' },
+    { key: 'laborRecipes', type: 'json', def: [], max: 80, label: '교환 물품 제작표', desc: '노동: 물품 → 방법(요리/제작/가공/채집/낚시/직접) → 재료 (JSON)' },
+    { key: 'laborBase', type: 'json', def: [], max: 40, label: '기본 재료 보유량', desc: '노동: 기본 재료 최소·최대 보유량 (JSON)' },
+    { key: 'laborLate', type: 'json', def: [], max: 60, label: '후반 재료 목표', desc: '노동: 후반 재료(가공품) 목표 수량 (JSON)' },
+    { key: 'laborLevel', type: 'json', def: [], max: 40, label: '레벨업 표', desc: '노동: 생활 스킬별 레벨업 작업 (JSON)' }
   ];
+}
+
+var LABOR_HOWS_ = ['요리', '제작', '가공', '채집', '낚시', '직접'];
+var LABOR_JSON_MAX_ = 40000; // 시트 칸 하나에 들어가게
+
+/** 노동 기준 목록 검사·정리. 잘못된 줄이 있으면 '라벨 N번째 줄: …' 안내로 bad_request */
+function cleanLaborList_(d, v) {
+  var label = d.label;
+  if (typeof v === 'string') {
+    try {
+      v = JSON.parse(v);
+    } catch (e) {
+      throw badRequest_(label + ' 형식이 잘못됐어요.');
+    }
+  }
+  if (!Array.isArray(v)) throw badRequest_(label + ' 형식이 잘못됐어요.');
+  if (v.length > d.max) throw badRequest_(label + '는 ' + d.max + '줄까지만 돼요.');
+  var seen = {};
+  var out = [];
+  for (var i = 0; i < v.length; i++) {
+    var at = label + ' ' + (i + 1) + '번째 줄';
+    var r = v[i];
+    if (!isPlainObject_(r)) throw badRequest_(at + ' 형식이 잘못됐어요.');
+    var name = laborName_(r.name, at + ' 이름');
+    var row;
+    if (d.key === 'laborRecipes') {
+      if (LABOR_HOWS_.indexOf(r.how) < 0) throw badRequest_(at + ': 방법은 ' + LABOR_HOWS_.join('/') + ' 중 하나예요.');
+      var inputs = r.inputs === undefined || r.inputs === null ? [] : r.inputs;
+      if (!Array.isArray(inputs) || inputs.length > 10) throw badRequest_(at + ': 재료는 10개까지예요.');
+      row = {
+        name: name, how: r.how, makes: laborInt_(r.makes === undefined || r.makes === null ? 1 : r.makes, 1, 1000, at + ' 한 번에 만드는 수'),
+        variant: laborVariant_(r.variant, at),
+        inputs: inputs.map(function (x, j) {
+          if (!isPlainObject_(x)) throw badRequest_(at + ' 재료 형식이 잘못됐어요.');
+          return { name: laborName_(x.name, at + ' ' + (j + 1) + '번째 재료'), qty: laborInt_(x.qty, 1, 10000, at + ' 재료 수') };
+        })
+      };
+    } else if (d.key === 'laborBase') {
+      var min = laborInt_(r.min, 0, 100000, at + ' 최소');
+      var max = r.max === undefined || r.max === null || r.max === '' ? min * 2 : laborInt_(r.max, 0, 200000, at + ' 최대');
+      if (max < min) throw badRequest_(at + ': 최대는 최소보다 작을 수 없어요.');
+      row = { name: name, min: min, max: max };
+    } else if (d.key === 'laborLate') {
+      row = { name: name, target: laborInt_(r.target, 1, 100000, at + ' 목표') };
+    } else {
+      var skill = laborName_(r.skill, at + ' 스킬');
+      if (['요리', '제작', '가공', '채집', '낚시'].indexOf(r.how) < 0) throw badRequest_(at + ': 방법은 요리/제작/가공/채집/낚시 중 하나예요.');
+      if (seen['s:' + skill]) throw badRequest_(at + ': ' + skill + '이(가) 두 번 있어요.');
+      seen['s:' + skill] = true;
+      row = { skill: skill, how: r.how, name: name, variant: laborVariant_(r.variant, at), count: laborInt_(r.count === undefined || r.count === null ? 1 : r.count, 1, 20, at + ' 횟수') };
+      out.push(row);
+      continue;
+    }
+    if (seen[name]) throw badRequest_(at + ': ' + name + '이(가) 두 번 있어요.');
+    seen[name] = true;
+    out.push(row);
+  }
+  if (JSON.stringify(out).length > LABOR_JSON_MAX_) throw badRequest_(label + '가 너무 길어요.');
+  return out;
+}
+function laborName_(v, what) {
+  if (typeof v !== 'string' || !v.trim()) throw badRequest_(what + '이(가) 비어 있어요.');
+  var s = v.replace(/[\u0000-\u001F\u007F]/g, ' ').trim();
+  if (s.length > 40) throw badRequest_(what + '은(는) 40자까지예요.');
+  return s;
+}
+function laborInt_(v, min, max, what) {
+  var n = typeof v === 'number' ? v : (typeof v === 'string' && v.trim() !== '' ? Number(v.trim()) : NaN);
+  if (!isFinite(n) || Math.round(n) !== n || n < min || n > max) throw badRequest_(what + '은(는) ' + min + '~' + max + ' 사이 정수예요.');
+  return n;
+}
+function laborVariant_(v, at) {
+  if (v === undefined || v === null || v === '') return null;
+  return laborInt_(v, 0, 99, at + ' 변형 번호');
 }
 
 /** 값 하나 검사·변환. 잘못되면 bad_request (안내 글에는 영어 키 대신 한국어 label을 쓴다) */
 function coerceSetting_(d, v) {
   var label = d.label || d.desc;
+  if (d.type === 'json') return cleanLaborList_(d, v);
   if (d.type === 'int') {
     var n = typeof v === 'number' ? v : (typeof v === 'string' && v.trim() !== '' ? Number(v.replace(/,/g, '').trim()) : NaN);
     if (!isFinite(n)) throw badRequest_(label + ' 값은 숫자여야 해요.');
@@ -91,11 +173,12 @@ function settingsSave_(b) {
     var rows = keyRows_(t);
     var add = [];
     changes.forEach(function (c) {
+      var text = c.d.type === 'json' ? JSON.stringify(c.value) : c.value;
       if (hasOwn_(rows, c.d.key)) {
-        set_(t, rows[c.d.key], { '값': c.value });
+        set_(t, rows[c.d.key], { '값': text });
         writeRow_(t, rows[c.d.key]);
       } else {
-        add.push({ '키': c.d.key, '값': c.value, '설명': c.d.desc });
+        add.push({ '키': c.d.key, '값': text, '설명': c.d.desc });
       }
     });
     appendRows_(t, add);
@@ -109,7 +192,7 @@ function ensureSettingsKeys_() {
   var rows = keyRows_(t);
   var add = [];
   settingDefs_().forEach(function (d) {
-    if (!hasOwn_(rows, d.key)) add.push({ '키': d.key, '값': d.def, '설명': d.desc });
+    if (!hasOwn_(rows, d.key)) add.push({ '키': d.key, '값': d.type === 'json' ? JSON.stringify(d.def) : d.def, '설명': d.desc });
   });
   appendRows_(t, add);
   return add.length;

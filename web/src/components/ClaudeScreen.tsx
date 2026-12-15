@@ -14,9 +14,11 @@ import { uiState } from '../lib/uiState';
 
 const MAX_TEXT = 500;
 
-const QUICK: { label: string; kind: CmdKind }[] = [
+/** 빠른 지시. text가 있으면 그 글로 보낸다(노동 계획: 명령창 글로, 실행 없이 할 일 목록만) */
+const QUICK: { label: string; kind: CmdKind; text?: string }[] = [
   { label: '점호', kind: '점호' },
   { label: '노동 시작', kind: '노동' },
+  { label: '노동 계획', kind: '자유', text: '노동 계획 보여줘' },
   { label: '교환 준비', kind: '준비' },
   { label: '통나무 100개 캐와', kind: '채집' },
   { label: '가공품 수거', kind: '수거' },
@@ -109,7 +111,7 @@ export function ClaudeScreen({
           <button
             key={q.label}
             type="button"
-            onClick={() => onCommand(q.kind, q.label, false)}
+            onClick={() => onCommand(q.kind, q.text ?? q.label, false)}
             className="flex-shrink-0 min-h-[44px] px-3.5 rounded bg-[#111215] border border-[#242730] hover:bg-[#17191E] text-[13px] font-medium text-[#EDEDEF] transition-colors"
           >
             {q.label}

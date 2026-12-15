@@ -106,6 +106,9 @@ const pc: PcState = {
   runnerStart: t0 - 180 * MIN,
   lastError: '',
   manualCook: ['호박 수프'],
+  planNow: '야채볶음 2개 요리',
+  planNext: '통나무 채집',
+  blocked: ['호박 수프 (요리 레벨 부족)', '특급 목재 (시설 레벨 부족)'],
 };
 
 const commands: Command[] = [
@@ -183,6 +186,20 @@ let settings: Settings = {
   modelCollect: '',
   modelLabor: '',
   modelChat: '',
+  laborBlockHours: 3,
+  laborFishMin: 10,
+  laborRecipes: [
+    { name: '야채볶음', how: '요리', makes: 1, variant: null, inputs: [{ name: '감자', qty: 8 }, { name: '양파', qty: 3 }, { name: '양배추', qty: 6 }, { name: '허브', qty: 2 }] },
+    { name: '강철괴', how: '가공', makes: 3, variant: null, inputs: [{ name: '철괴', qty: 3 }] },
+    { name: '농어', how: '낚시', makes: 1, variant: null, inputs: [] },
+    { name: '호박 수프', how: '직접', makes: 1, variant: null, inputs: [] },
+  ],
+  laborBase: [{ name: '통나무', min: 20, max: 40 }, { name: '감자', min: 20, max: 40 }],
+  laborLate: [{ name: '상급 목재', target: 20 }, { name: '특급 목재', target: 20 }],
+  laborLevel: [
+    { skill: '요리', how: '요리', name: '야채볶음', variant: null, count: 2 },
+    { skill: '목공', how: '제작', name: '라이트 크로스보우S', variant: null, count: 3 },
+  ],
 };
 
 let pair: { code: string; expiresAt: number } | null = null;
@@ -415,7 +432,10 @@ function settingsSave(req: Req): Res {
   const next: Record<string, unknown> = { ...settings };
   for (const [k, v] of Object.entries(patch)) {
     if (!(k in settings)) continue;
-    if (typeof settings[k as keyof Settings] === 'number') {
+    if (Array.isArray(settings[k as keyof Settings])) {
+      if (!Array.isArray(v)) return fail('bad_request', `${k} 형식이 잘못됐어요`);
+      next[k] = v;
+    } else if (typeof settings[k as keyof Settings] === 'number') {
       const n = Number(v);
       if (!Number.isFinite(n)) return fail('bad_request', `${k} 값이 숫자가 아니에요`);
       next[k] = n;
