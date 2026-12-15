@@ -35,6 +35,8 @@ export const GAME_EXE = 'MabinogiMobile.exe';
 export const LAST_RESPONSE = path.join(LOCAL, 'MabinogiMobileCLI', 'last-response.json');
 
 export const SYNC_MS = 30_000;
+/** 가벼운 확인(runnerPoll) 간격: 놀 때 새 지시, 일할 때 퇴근 신호 */
+export const POLL_MS = 5_000;
 export const HEARTBEAT_MS = 30_000;
 
 /** reg query HKCU\Environment /v NAME → 값 (없으면 '') */

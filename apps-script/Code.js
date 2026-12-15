@@ -81,6 +81,7 @@ function actions_() {
     runnerProgress: { write: true, run: function (b) { return runnerProgress_(b); } },
     runnerResult: { write: true, run: function (b) { return runnerResult_(b); } },
     runnerEnqueueAuto: { write: true, run: function (b) { return runnerEnqueueAuto_(b); } },
+    runnerPoll: { write: false, run: function () { return runnerPoll_(); } },
     runnerWork: { write: true, run: function (b) { return runnerWork_(b); } },
     runnerMemo: { write: true, run: function (b) { return runnerMemo_(b); } }
   };

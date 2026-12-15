@@ -10,7 +10,7 @@
 'use strict';
 const fs = require('fs');
 
-const DENY = '이 작업에서 허용되지 않은 명령이에요. 커넥터 명령을 "<커넥터 경로> <명령> [본문]" 한 줄로만 실행할 수 있어요(본문은 base64: 권장).';
+const DENY = '이 작업에서 허용되지 않은 명령이에요. 커넥터 명령을 "<커넥터 경로> <명령> \'본문\'" 한 줄로만 실행할 수 있어요. 본문은 작은따옴표로 감싸 그대로 쓰면 자동으로 base64로 바뀌어요(직접 계산하지 마세요).';
 
 function decide(ev, policy) {
   if (ev.tool_name !== 'Bash' || !ev.tool_input || typeof ev.tool_input.command !== 'string') return { ok: false };
@@ -41,7 +41,7 @@ function decide(ev, policy) {
     } else if (/^[^\s;&|<>`$()'"\\*?{}[\]~!#]+$/.test(body)) {
       b64 = Buffer.from(body, 'utf8').toString('base64');
     } else {
-      return { ok: false, why: '본문 모양을 알 수 없어요. 본문은 base64:<UTF-8 base64> 로 넘겨 주세요.' };
+      return { ok: false, why: "본문 모양을 알 수 없어요. 본문을 작은따옴표로 감싸 주세요. 예: execute_gathering '{\"displayName\":\"통나무\"}'" };
     }
     if (!b64 || b64.length > 20000) return { ok: false, why: '본문이 비었거나 너무 길어요.' };
     rewritten += ' base64:' + b64;

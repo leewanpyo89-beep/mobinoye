@@ -94,6 +94,7 @@ function commandAction_(b) {
     'id': id, '내용': text, '종류': kind, '출처': source, '상태': '대기',
     '결과': '', '진행도': '', '만든시각': kstText_(now), '시작시각': '', '끝난시각': ''
   }])[0];
+  runnerFlagRaise_(kind === '퇴근');
   return { command: commandFromRow_(t, added) };
 }
 

@@ -1249,6 +1249,24 @@ test('runnerSync: 노동은 holding으로 붙잡은 채 다른 지시를 먼저,
   eq(sync(s, true).memos, ['x'.repeat(200)]);
 });
 
+test('runnerPoll: 대기 지시가 생겼는지만 가볍게 (퇴근 > 대기 > 없음)', () => {
+  const s = ready();
+  const poll = () => { const r = good(s.api('runnerPoll', {})); return { waiting: r.waiting, stopWaiting: r.stopWaiting }; };
+  eq(poll(), { waiting: false, stopWaiting: false }, '캐시 없음 → 시트로 셈');
+  addCmd(s, 'cmd-roll-01', '점호');
+  eq(poll(), { waiting: true, stopWaiting: false });
+  addCmd(s, 'cmd-stop-01', '퇴근');
+  addCmd(s, 'cmd-coll-01', '수거');
+  eq(poll(), { waiting: true, stopWaiting: true }, '퇴근 표시는 다른 지시로 안 내려감');
+  eq(sync(s, true).command.id, 'cmd-stop-01');
+  eq(poll(), { waiting: true, stopWaiting: false }, 'runnerSync가 시트로 다시 맞춤');
+  result(s, 'cmd-stop-01', null);
+  eq(sync(s, true).command.id, 'cmd-roll-01');
+  result(s, 'cmd-roll-01', null);
+  eq(sync(s, true).command.id, 'cmd-coll-01');
+  eq(poll(), { waiting: false, stopWaiting: false });
+});
+
 test('runnerWork: 실행기 작업분 재료 차이를 기준값 탭에, 판정에서 뺌', () => {
   const s = ready();
   const snap = (logs, hide, gold) => ({ items: { '통나무': logs, '생가죽': hide, '상급 생가죽': 11, '상급 생가죽+': 20 }, gold });

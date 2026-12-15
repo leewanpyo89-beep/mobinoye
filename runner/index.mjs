@@ -10,7 +10,7 @@
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { BASE_DIR, CLAUDE_EXE, CLI_WIN, GAME_EXE, HEARTBEAT_MS, LAST_RESPONSE, LOCK_FILE, STATE_FILE, SYNC_MS, readSecret } from './lib/config.mjs';
+import { BASE_DIR, CLAUDE_EXE, CLI_WIN, GAME_EXE, HEARTBEAT_MS, LAST_RESPONSE, LOCK_FILE, POLL_MS, STATE_FILE, SYNC_MS, readSecret } from './lib/config.mjs';
 import { log, pruneLogs, setSecrets } from './lib/log.mjs';
 import { makeApi } from './lib/api.mjs';
 import { startClaude } from './lib/claude.mjs';
@@ -241,6 +241,7 @@ function requestStop() {
   if (!current || current.stopping) return;
   if (!['노동', '채집', '자유'].includes(current.kind)) return;
   current.stopping = true;
+  stopRequested = true;
   if (labor) labor.stop = true;
   const inf = current.handle.inflight();
   log(`퇴근 신호: ${current.kind} 멈추는 중` + (inf ? ` (실행 중: ${inf.command.split(' ')[1] || '?'})` : ''));
@@ -256,8 +257,23 @@ async function runStopAction(why) {
   const r = await h.done;
   countUsage(r.calls);
   const c = r.calls.find((x) => x.command === STOP_COMMANDS[0]);
-  return c ? (/accepted/.test(c.stdout) ? 'accepted' : /invalid_state/.test(c.stdout) ? 'none' : 'error') : 'error';
+  const out = c ? (/accepted/.test(c.stdout) ? 'accepted' : /invalid_state/.test(c.stdout) ? 'none' : 'error') : 'error';
+  if (out !== 'error') lastStop = { at: Date.now(), out };
+  return out;
 }
+let lastStop = { at: 0, out: '' };
+
+/** 퇴근으로 멈춘 작업의 '뒤 재료 읽기'는 퇴근 결과를 먼저 보낸 다음에 한다(퇴근이 빨리 끝나 보이게) */
+let deferredWork = null;
+async function finishWork(cmdId, kind, before, settings) {
+  if (!before) return;
+  if (current === null && stopRequested) {
+    deferredWork = { cmdId, kind, before, settings };
+    return;
+  }
+  await recordWork(cmdId, kind, before, await snapshot(settings));
+}
+let stopRequested = false;
 
 /** Claude 작업 실행: 실행 중에는 30초마다 상태 보고(퇴근 신호 확인), 진행·메모 줄 처리 */
 async function runJob({ kind, cmdId, model, prompt, policy, decode = false, system = '', timeoutMs }) {
@@ -271,11 +287,20 @@ async function runJob({ kind, cmdId, model, prompt, policy, decode = false, syst
     },
   });
   current = { kind, cmdId, handle, stopping: false };
+  let hbBusy = false;
+  let lastFull = Date.now();
   const hb = setInterval(() => {
-    isGameRunning().then((g) => sync(false, g)).then((res) => {
+    if (hbBusy) return;
+    hbBusy = true;
+    const full = Date.now() - lastFull >= HEARTBEAT_MS;
+    if (full) lastFull = Date.now();
+    const p = full ? isGameRunning().then((g) => sync(false, g)) : api('runnerPoll', {});
+    p.then((res) => {
       if (res && res.stopWaiting) requestStop();
-    }).catch((e) => log('상태 보고 실패: ' + e.message));
-  }, HEARTBEAT_MS);
+    }).catch((e) => log('상태 확인 실패: ' + e.message)).finally(() => {
+      hbBusy = false;
+    });
+  }, POLL_MS);
   let r;
   try {
     r = await handle.done;
@@ -361,7 +386,7 @@ async function doWork(cmd, settings, gameRunning, memos) {
   const before = k === '수거' ? null : await snapshot(settings);
   const r = await runJob({ kind: k, cmdId: cmd.id, ...job, decode: true, system: rulesSystem(memos) });
   const execs = r.calls.filter((c) => !c.denied && EXECUTE_RE.test(' ' + c.command)).length;
-  if (before && execs) await recordWork(cmd.id, k, before, await snapshot(settings));
+  if (before && execs) await finishWork(cmd.id, k, before, settings);
   const conn = connectorFromCalls(r.calls, gameRunning !== false);
   setConnector(conn.connector);
   if (conn.fail) return { status: '실패', result: conn.fail };
@@ -402,7 +427,7 @@ async function laborBatch(settings, gameRunning) {
     policy: POLICY.노동, decode: true, system: rulesSystem(labor.memos), timeoutMs: 40 * MIN,
   });
   const execs = r.calls.filter((c) => !c.denied && EXECUTE_RE.test(' ' + c.command)).length;
-  if (execs) await recordWork(labor.cmd.id, '노동', before, await snapshot(settings));
+  if (execs) await finishWork(labor.cmd.id, '노동', before, settings);
   live.currentCmdId = '';
   if (!labor) return; // 그사이 끝남
   const conn = connectorFromCalls(r.calls, gameRunning !== false);
@@ -429,6 +454,8 @@ async function doStop(cmd, settings, gameRunning) {
   }
   if (gameRunning === false) {
     parts.push('게임 꺼짐');
+  } else if (Date.now() - lastStop.at < 90_000) {
+    parts.push(lastStop.out === 'accepted' ? '하던 행동 멈춤' : '멈출 행동 없음');
   } else if (fs.existsSync(CLAUDE_EXE)) {
     const s = await runStopAction('퇴근');
     parts.push(s === 'accepted' ? '하던 행동 멈춤' : s === 'none' ? '멈출 행동 없음' : 'stop_action 확인 못 함');
@@ -505,8 +532,23 @@ async function tick() {
   const res = await sync(true, game);
   if (res.command) {
     await execute(res.command, res.settings || {}, res.memos, game);
+    if (res.command.kind === '퇴근') {
+      stopRequested = false;
+      if (deferredWork) {
+        const w = deferredWork;
+        deferredWork = null;
+        await recordWork(w.cmdId, w.kind, w.before, await snapshot(w.settings));
+      }
+    }
     await sync(false, await isGameRunning()).catch((e) => log('상태 보고 실패: ' + e.message));
     return true;
+  }
+  // 퇴근 지시가 취소돼서 안 왔으면 미뤄 둔 재료 읽기를 지금
+  if (deferredWork) {
+    const w = deferredWork;
+    deferredWork = null;
+    stopRequested = false;
+    await recordWork(w.cmdId, w.kind, w.before, await snapshot(w.settings));
   }
   if (labor) {
     await laborBatch(res.settings || {}, game);
@@ -533,10 +575,16 @@ async function main() {
   log(`실행기 시작 (id ${RUNNER_ID}, node ${process.version}${ONCE ? ', 한 번만' : ''})`);
 
   let errors = 0;
+  let lastFull = 0;
   for (;;) {
     let worked = false;
     try {
-      worked = await tick();
+      let go = !!labor || Date.now() - lastFull >= SYNC_MS;
+      if (!go) go = (await api('runnerPoll', {})).waiting === true;
+      if (go) {
+        lastFull = Date.now();
+        worked = await tick();
+      }
       errors = 0;
     } catch (e) {
       errors++;
@@ -551,7 +599,7 @@ async function main() {
       }
     }
     if (ONCE && worked && !labor) break;
-    if (!worked) await sleep(SYNC_MS);
+    if (!worked) await sleep(errors ? SYNC_MS : POLL_MS);
   }
   log('한 번 실행 끝');
   process.exit(0);

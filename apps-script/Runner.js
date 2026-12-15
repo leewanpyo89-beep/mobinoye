@@ -106,10 +106,9 @@ function runnerSync_(b) {
     fields['현재작업id'] = /^[A-Za-z0-9_-]{0,64}$/.test(cur) ? cur : '';
   }
   writePcFields_(fields);
-  var stopWaiting = false;
-  for (var s = 0; s < t.rows.length; s++) {
-    if (get_(t, t.rows[s], '종류').trim() === '퇴근' && get_(t, t.rows[s], '상태').trim() === '대기') stopWaiting = true;
-  }
+  var flag = waitingFlag_(t);
+  var stopWaiting = flag === 'stop';
+  runnerFlagPut_(flag);
   return { command: command, settings: readSettings_(), serverNow: now, stopWaiting: stopWaiting, memos: memos };
 }
 
@@ -250,4 +249,50 @@ function recentMemos_(n) {
     if (text && !get_(t, r, '사용').trim()) out.push(text);
   }
   return out.reverse();
+}
+
+// ---------- 가벼운 확인(runnerPoll) ----------
+// 실행기는 5초마다 runnerPoll로 '대기 지시가 생겼는지'만 본다(시트를 안 읽고 CacheService만).
+// 표시: 'stop'(퇴근 대기) > 'wait'(다른 대기) > 'none'. 지시를 넣을 때 올리고, runnerSync가 시트로 다시 맞춘다.
+var RUNNER_FLAG_KEY_ = 'mbny.runner.flag';
+var RUNNER_FLAG_TTL_SEC_ = 21600;
+
+function waitingFlag_(t) {
+  var flag = 'none';
+  for (var i = 0; i < t.rows.length; i++) {
+    var r = t.rows[i];
+    if (get_(t, r, '상태').trim() !== '대기' || !get_(t, r, 'id').trim()) continue;
+    if (get_(t, r, '종류').trim() === '퇴근') return 'stop';
+    flag = 'wait';
+  }
+  return flag;
+}
+
+function runnerFlagPut_(flag) {
+  try {
+    CacheService.getScriptCache().put(RUNNER_FLAG_KEY_, flag, RUNNER_FLAG_TTL_SEC_);
+  } catch (e) {
+    // 캐시가 안 되면 실행기는 30초마다 하는 전체 확인으로 받는다
+  }
+}
+
+function runnerFlagRaise_(isStop) {
+  try {
+    var c = CacheService.getScriptCache();
+    if (isStop || c.get(RUNNER_FLAG_KEY_) !== 'stop') c.put(RUNNER_FLAG_KEY_, isStop ? 'stop' : 'wait', RUNNER_FLAG_TTL_SEC_);
+  } catch (e) {
+    // 위와 같음
+  }
+}
+
+/** runnerPoll: { waiting, stopWaiting } (캐시에 없으면 시트를 읽어 셈, 이때는 캐시에 안 씀) */
+function runnerPoll_() {
+  var flag = null;
+  try {
+    flag = CacheService.getScriptCache().get(RUNNER_FLAG_KEY_);
+  } catch (e) {
+    flag = null;
+  }
+  if (flag !== 'none' && flag !== 'wait' && flag !== 'stop') flag = waitingFlag_(openTable_(TAB_COMMANDS_, false));
+  return { waiting: flag !== 'none', stopWaiting: flag === 'stop' };
 }

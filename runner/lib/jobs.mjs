@@ -15,8 +15,8 @@ export const ACT = ['execute_gathering', 'execute_altering', 'complete_altering_
 export const EXECUTE_RE = /\s(execute_gathering|execute_altering|execute_crafting|complete_altering_work)(\s|$)/;
 
 export const POLICY = {
-  수거: { mode: 'pattern', cli: CLI, allow: ['get_altering_works', 'complete_altering_work', 'get_inventory'] },
-  채집: { mode: 'pattern', cli: CLI, allow: ['get_gatherable_items', 'execute_gathering', 'get_items', 'get_inventory', 'get_current_environment', 'get_activity', 'stop_action'] },
+  수거: { mode: 'pattern', cli: CLI, allow: ['get_altering_works', 'complete_altering_work', 'get_inventory', 'capabilities'] },
+  채집: { mode: 'pattern', cli: CLI, allow: ['get_gatherable_items', 'execute_gathering', 'get_items', 'get_inventory', 'get_current_environment', 'get_activity', 'stop_action', 'capabilities'] },
   자유: { mode: 'pattern', cli: CLI, allow: [...READ, ...ACT] },
   노동: { mode: 'pattern', cli: CLI, allow: [...READ, ...ACT] },
 };
@@ -24,7 +24,10 @@ export const POLICY = {
 /** 실행기에서 돌 때의 약속(기존 마비노기 규칙에 덧붙임) */
 const RUNNER_NOTES = [
   '[모비노예 실행기에서 실행 중]',
-  `- 커넥터는 Bash로 "${CLI} <명령> [본문]" 한 줄씩만 부른다. 본문은 UTF-8 → base64 → "base64:" 접두사. 파이프·리다이렉트·여러 명령 잇기는 막혀 있다.`,
+  `- 커넥터는 Bash로 "${CLI} <명령> [본문]" 한 줄씩만 부른다. 파이프·리다이렉트·여러 명령 잇기는 막혀 있다.`,
+  "- 본문은 base64를 직접 만들지 말고(규칙의 base64 안내 대신) 작은따옴표로 감싸 그대로 쓴다. 감시 훅이 자동으로 base64로 바꿔 준다. 본문 안에 작은따옴표는 쓰지 않는다.",
+  `  예: ${CLI} execute_gathering '{"displayName":"통나무"}' / ${CLI} get_craftable_items '경갑' / ${CLI} get_items '{"name":"가죽"}'`,
+  "- 본문 모양: execute_gathering·execute_altering = {\"displayName\":\"이름\"} / execute_crafting = {\"displayName\":\"이름\",\"variant\":N,\"craftCount\":N} / complete_altering_work = {\"displayName\":\"get_altering_works의 FacilityName\"} / get_items = {\"name\":\"이름 일부\"} / get_gatherable_items·get_alterable_items·get_craftable_items = 이름 일부(글자 그대로).",
   '- Read·Write 같은 파일 도구가 없다. 한글 결과는 훅이 풀어서 덧붙여 주므로 last-response.json·CAPABILITIES.json은 읽지 않는다. 명령 목록·본문 모양이 필요하면 capabilities 명령을 부른다.',
   '- 답할 사람이 없으니 질문하지 않는다. PushNotification도 없다. 막히면 더 하지 말고 "막힘: 이유" 한 줄을 쓰고 끝낸다.',
   '- 진행 상황은 실행 명령 전후로 "진행: 경갑 제작 12/30" 같은 한 줄을 글로 쓴다(앱에 보임).',
@@ -94,7 +97,8 @@ export const STOP_PROMPT = `Bash로 ${CLI} stop_action 을 그대로 한 번 실
 
 export function collectPrompt() {
   return [
-    '가공품 수거: get_altering_works로 완료된(IsCompleted) 가공 작업이 있는 시설을 확인하고, 그 시설마다 complete_altering_work를 한 번씩 부른다(본문은 get_altering_works 결과에 맞춰).',
+    '가공품 수거: 먼저 get_altering_works를 부른다. 완료된(IsCompleted) 작업의 FacilityName마다 complete_altering_work를 한 번씩 부른다.',
+    `예: ${CLI} complete_altering_work '{"displayName":"금속 가공 시설"}'  (base64를 직접 만들지 말 것, 작은따옴표 그대로)`,
     '완료된 게 없으면 다른 명령은 하지 말고 "요약: 수거할 가공품이 없어요"로 끝낸다.',
     '끝나면 "요약: 시설별로 받은 것" 한 줄.',
   ].join('\n');
@@ -103,6 +107,7 @@ export function collectPrompt() {
 export function gatherPrompt(text) {
   return [
     '아래 <지시>를 커넥터로 한다. get_gatherable_items로 정확한 이름을 확인하고 execute_gathering으로 채집한다(1회 최대 100개).',
+    `예: ${CLI} get_gatherable_items '통나무' → ${CLI} execute_gathering '{"displayName":"통나무"}'  (base64를 직접 만들지 말 것, 작은따옴표 그대로)`,
     '채집 말고 다른 일(제작·가공·이동 등)은 하지 않는다. 끝나면 "요약: 얻은 것과 개수" 한 줄.',
     '<지시>',
     String(text).slice(0, 500),

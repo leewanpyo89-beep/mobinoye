@@ -8,6 +8,9 @@ import { loadCache, saveCache, type Conn } from '../lib/storage';
 import type { Dashboard } from '../lib/types';
 
 const VISIBLE_MS = 30_000;
+/** 대기 중인 지시가 있으면 자주(실행기가 집어 가는 걸 바로 보이게), 진행 중이면 조금 덜 자주 */
+const WAITING_MS = 4_000;
+const RUNNING_MS = 10_000;
 const HIDDEN_MS = 5 * 60_000;
 
 export type AuthErrorCode = 'forbidden' | 'no_token_config';
@@ -67,7 +70,15 @@ export function useDashboard({ conn, initial, onAuthError, onError }: Options) {
   const schedule = useCallback(() => {
     if (timer.current) clearTimeout(timer.current);
     if (!alive.current) return;
-    const ms = document.visibilityState === 'visible' ? VISIBLE_MS : HIDDEN_MS;
+    const cmds = dataRef.current?.commands ?? [];
+    const ms =
+      document.visibilityState !== 'visible'
+        ? HIDDEN_MS
+        : cmds.some((c) => c.status === '대기')
+          ? WAITING_MS
+          : cmds.some((c) => c.status === '진행')
+            ? RUNNING_MS
+            : VISIBLE_MS;
     timer.current = setTimeout(() => void refreshRef.current(), ms);
   }, []);
 
