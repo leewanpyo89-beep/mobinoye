@@ -2,6 +2,7 @@ import { Loader2, QrCode } from 'lucide-react';
 import { toDataURL } from 'qrcode';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { Actions } from '../hooks/useActions';
+import { notifyPermission, requestNotify, showNotify } from '../hooks/useDesktopNotify';
 import { useNow } from '../hooks/useNow';
 import { errorText, pairStart } from '../lib/api';
 import { maskApiUrl, maskToken } from '../lib/connect';
@@ -63,6 +64,34 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
       <h4 className="text-[13px] font-semibold text-[#EDEDEF]">{title}</h4>
       {children}
     </section>
+  );
+}
+
+/** Windows 알림 켜기: 결근·로그아웃·감독관 팝업·지시 실패를 이 기기 알림으로 */
+function NotifySetting() {
+  const [perm, setPerm] = useState(() => notifyPermission());
+  const desc =
+    perm === 'granted'
+      ? '켜져 있어요. 앱이 열려 있고 다른 창을 보고 있을 때 결근·로그아웃·감독관 팝업·지시 실패를 알려요.'
+      : perm === 'denied'
+        ? '브라우저에서 막혀 있어요. 주소창 왼쪽 자물쇠 → 알림 → 허용으로 바꿔 주세요.'
+        : perm === 'unsupported'
+          ? '이 브라우저는 알림을 지원하지 않아요.'
+          : '앱이 열려 있을 때 결근·로그아웃·감독관 팝업·지시 실패를 Windows 알림으로 알려요.';
+  return (
+    <div className="space-y-2">
+      <p className="text-[12.5px] text-[#8A8F98]">{desc}</p>
+      {perm === 'default' && (
+        <button type="button" onClick={() => void requestNotify().then(setPerm)} className={BTN_SUB + ' w-full'}>
+          알림 켜기
+        </button>
+      )}
+      {perm === 'granted' && (
+        <button type="button" onClick={() => void showNotify('알림 시험: 이렇게 보여요.', 'test')} className={BTN_SUB + ' w-full'}>
+          시험 알림 보내기
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -309,6 +338,10 @@ export function SettingsModal({
               />
             </div>
             <p className="text-[12.5px] text-[#5C616B]">이 시각부터 06시까지 점호가 1시간 넘게 없으면 알려요.</p>
+          </Section>
+
+          <Section title="Windows 알림">
+            <NotifySetting />
           </Section>
 
           <Section title="폰 연결">

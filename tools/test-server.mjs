@@ -1179,6 +1179,11 @@ test('runnerSync: 상태 기록, 놀 때만 다음 지시를 순서대로 가져
   eq(sync(s, false, { currentCmdId: 'cmd-xxxx-1', progress: '경갑 3/30' }).command, null);
   eq(pcVal(s, '현재작업id'), 'cmd-xxxx-1');
   eq(pcVal(s, '진행도'), '경갑 3/30');
+  // 퇴근이 들어오면서 대기 중이던 노동은 취소됨
+  eq(cmdRow(s, 'cmd-labor-1')['상태'], '취소');
+  eq(cmdRow(s, 'cmd-labor-1')['결과'], '퇴근으로 취소됐어요.');
+  eq(sync(s, false).stopWaiting, true, '퇴근 대기 중');
+  addCmd(s, 'cmd-labor-2', '노동');
   const order = [];
   for (let i = 0; i < 4; i++) {
     const c = sync(s, true).command;
@@ -1190,6 +1195,7 @@ test('runnerSync: 상태 기록, 놀 때만 다음 지시를 순서대로 가져
   }
   eq(order, ['퇴근', '점호', '자유', '노동']);
   eq(sync(s, true).command, null);
+  eq(sync(s, false).stopWaiting, false);
   eq(cmdRow(s, 'cmd-roll-01')['상태'], '실패');
   eq(cmdRow(s, 'cmd-roll-01')['결과'], '아직 준비 중이에요');
   ok(cmdRow(s, 'cmd-roll-01')['끝난시각']);
@@ -1215,6 +1221,51 @@ test('runnerSync: 결과 없이 다시 놀면 진행 중이던 지시는 실패 
   eq(pcVal(s, '게임실행'), '');
   eq(pcVal(s, '마지막오류').length, 200);
   eq(pcVal(s, '진행도').length, 60);
+});
+
+test('runnerSync: 노동은 holding으로 붙잡은 채 다른 지시를 먼저, 노동·명령창엔 메모를 줌', () => {
+  const s = ready();
+  good(s.api('runnerMemo', { id: 'cmd-labor-1', memos: ['경갑 장갑Z +298', '  ', '경갑 장갑Z +298', 'x'.repeat(300)] }));
+  eq(s.rows('메모').map((r) => r['내용'].length), [11, 200]);
+  addCmd(s, 'cmd-labor-1', '노동');
+  const labor = sync(s, true);
+  eq(labor.command.id, 'cmd-labor-1');
+  eq(labor.memos, ['경갑 장갑Z +298', 'x'.repeat(200)]);
+  addCmd(s, 'cmd-roll-01', '점호');
+  // 노동을 붙잡은 채 다음 지시를 가져가면 노동은 그대로 진행
+  const roll = sync(s, true, {}, { holding: ['cmd-labor-1'] });
+  eq(roll.command.id, 'cmd-roll-01');
+  eq(roll.memos, null);
+  eq(cmdRow(s, 'cmd-labor-1')['상태'], '진행');
+  result(s, 'cmd-roll-01', null);
+  eq(sync(s, true, {}, { holding: ['cmd-labor-1'] }).command, null);
+  eq(pcVal(s, '현재작업id'), 'cmd-labor-1');
+  // 붙잡지 않으면 실패로 닫힘
+  eq(sync(s, true).command, null);
+  eq(cmdRow(s, 'cmd-labor-1')['상태'], '실패');
+  // 사용 칸을 채운(합친) 메모는 다시 안 줌
+  s.writeDirect('메모', 2, { '사용': '2026-12-16' });
+  addCmd(s, 'cmd-free-01', '자유', '가방 무게 알려줘');
+  eq(sync(s, true).memos, ['x'.repeat(200)]);
+});
+
+test('runnerWork: 실행기 작업분 재료 차이를 기준값 탭에, 판정에서 뺌', () => {
+  const s = ready();
+  const snap = (logs, hide, gold) => ({ items: { '통나무': logs, '생가죽': hide, '상급 생가죽': 11, '상급 생가죽+': 20 }, gold });
+  let w = good(s.api('runnerWork', { id: 'cmd-gath-01', kind: '채집', startedAt: kst('2026-12-15T11:00:00'), endedAt: kst('2026-12-15T11:20:00'), before: snap(500, 0, 1000), after: snap(600, 0, 1000) }));
+  eq(w.recorded, true);
+  eq(w.delta, { logs: 100, hide: 0, fine: 0, plus: 0, gold: 0 });
+  const row = s.rows('기준값')[0];
+  eq([row['기준종류'], row['기간키'], row['종류'], row['통나무'], row['골드'], row['명령id'], row['시작시각'], row['끝시각']],
+    ['작업', 'D2026-12-15', '채집', '100', '0', 'cmd-gath-01', '2026-12-15 11:00:00', '2026-12-15 11:20:00']);
+  // 차이가 없으면 안 남김, 한쪽이라도 못 읽었으면 안 남김
+  eq(good(s.api('runnerWork', { id: 'cmd-gath-02', kind: '노동', before: snap(1, 1, 1), after: snap(1, 1, 1) })).recorded, false);
+  eq(good(s.api('runnerWork', { id: 'cmd-gath-03', kind: '노동', before: snap(1, 1, 1), after: { items: null, gold: 5 } })).recorded, false);
+  eq(s.rows('기준값').length, 1);
+  // 어제 기록 500 → 지금 590: 채집 +100은 빼고 트레이시 생가죽 10회로 판정
+  yesterday(s, '2026-12-14 23:00:00', BASE);
+  good(s.api('runnerResult', { id: 'cmd-none-1', status: '완료', result: '', rollCall: rc(kst('2026-12-15T12:00:00'), { ...BASE, logs: 590, hide: 10 }) }));
+  eq(autoOf(s, '트레이시 · 생가죽 교환', 'D2026-12-15').status, '완료');
 });
 
 test('runnerProgress / runnerEnqueueAuto', () => {

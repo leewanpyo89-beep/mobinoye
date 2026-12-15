@@ -1,31 +1,87 @@
 // 모비노예 실행기 (집 PC). 로그인할 때 작업 스케줄러가 숨김으로 켠다(runner/install-task.ps1).
 // - 30초마다 서버에 상태를 보고하고(runnerSync), 놀고 있으면 지시를 하나 가져와 실행한다.
 // - 커넥터는 반드시 헤드리스 Claude Code가 부른다. 실행기는 커넥터 CLI를 직접 부르지 않는다.
-// - 2단계: 점호만 실행한다. 노동·퇴근·수거·채집·명령창은 3단계에서.
+// - 지시: 점호(haiku) · 수거·채집·퇴근(haiku) · 노동·명령창(sonnet). 모델은 앱 설정.
+// - 노동은 짧은 묶음으로 계속 돌리고, 묶음 사이에 다른 지시를 먼저 한다(퇴근 > 점호 > 수거·채집·명령창 > 노동).
+// - 퇴근: 채집 중이면 바로 stop_action, 제작·가공은 지금 1건이 끝나면 멈춤. 대기 중 노동·채집은 서버가 취소.
+// - 게임이 켜져 있고 일이 없으면 1시간마다, 그리고 매일 05:40에 점호를 자동으로 넣는다.
 // 사용법: node runner/index.mjs          (계속 실행)
 //         node runner/index.mjs --once   (지시 하나까지만 처리하고 끝, 시험용)
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { BASE_DIR, CLAUDE_EXE, CLI_WIN, GAME_EXE, HEARTBEAT_MS, LAST_RESPONSE, LOCK_FILE, SYNC_MS, readSecret } from './lib/config.mjs';
+import { BASE_DIR, CLAUDE_EXE, CLI_WIN, GAME_EXE, HEARTBEAT_MS, LAST_RESPONSE, LOCK_FILE, STATE_FILE, SYNC_MS, readSecret } from './lib/config.mjs';
 import { log, pruneLogs, setSecrets } from './lib/log.mjs';
 import { makeApi } from './lib/api.mjs';
-import { runClaude } from './lib/claude.mjs';
+import { startClaude } from './lib/claude.mjs';
 import { buildRollCall, rollCallCommands, rollCallPrompt } from './lib/rollcall.mjs';
+import {
+  EXECUTE_RE, POLICY, STOP_COMMANDS, STOP_PROMPT, collectPrompt, connectorFromCalls, freePrompt, gatherPrompt, laborPrompt,
+  parseSnapshot, rulesSystem, snapshotCommands, snapshotPrompt, summaryOf, tagLines,
+} from './lib/jobs.mjs';
 
 const ONCE = process.argv.includes('--once');
 const RUNNER_ID = 'r' + randomUUID().replace(/-/g, '').slice(0, 15);
 const STARTED_AT = Date.now();
+const MIN = 60_000;
+const IDLE_RESET_MS = 20 * MIN; // 커넥터를 20분 넘게 안 쓰면 감독관 시간 다시 셈(추정)
+const LABOR_MAX_BATCHES = 40;
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ---------- 상태(파일에 남김) ----------
 
 const state = {
   connector: '알 수 없음',
-  connectorAt: 0, // 커넥터 상태를 마지막으로 정한 시각(로그아웃 해제 판단용)
-  lastError: '',
-  currentCmdId: '',
-  progress: '',
+  connectorAt: 0,
+  usageMs: 0, // 감독관 팝업까지 쓴 커넥터 시간(추정)
+  lastCallEnd: 0,
+  lastRollCallAt: 0,
+  lastAutoAt: 0,
+  last0540Day: '',
 };
+const live = { lastError: '', currentCmdId: '', progress: '' };
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function loadState() {
+  try {
+    Object.assign(state, JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')));
+  } catch {
+    /* 처음 */
+  }
+}
+function saveState() {
+  try {
+    fs.writeFileSync(STATE_FILE, JSON.stringify(state));
+  } catch {
+    /* 무시 */
+  }
+}
+
+function setConnector(c) {
+  if (!c) return;
+  if (state.connector === '팝업' && c === '정상') state.usageMs = 0; // 팝업을 확인하고 다시 쓰기 시작
+  state.connector = c;
+  state.connectorAt = Date.now();
+  saveState();
+}
+
+/** 커넥터 사용 시간 세기(감독관 팝업 추정) */
+function countUsage(calls) {
+  for (const c of calls) {
+    if (!c.startedAt || !c.endedAt || c.denied) continue;
+    if (c.startedAt - state.lastCallEnd > IDLE_RESET_MS) state.usageMs = 0;
+    state.usageMs += Math.max(0, c.endedAt - c.startedAt);
+    state.lastCallEnd = Math.max(state.lastCallEnd, c.endedAt);
+  }
+  saveState();
+}
+
+function popupMinutes(settings) {
+  if (state.connector === '팝업') return 0;
+  if (!state.lastCallEnd || Date.now() - state.lastCallEnd > IDLE_RESET_MS || state.usageMs <= 0) return null;
+  const limit = (settings && settings.popupLimitMin) || 55;
+  return Math.max(0, Math.round(limit - state.usageMs / MIN));
+}
 
 // ---------- 한 번만 실행 ----------
 
@@ -61,7 +117,6 @@ function acquireLock() {
 
 // ---------- PC 상태 ----------
 
-/** 게임 프로세스가 떠 있는지 (모르면 null) */
 function isGameRunning() {
   return new Promise((resolve) => {
     execFile('tasklist', ['/FI', `IMAGENAME eq ${GAME_EXE}`, '/NH', '/FO', 'CSV'], { windowsHide: true, timeout: 15_000 }, (err, stdout) => {
@@ -72,57 +127,64 @@ function isGameRunning() {
 }
 
 /**
- * 로그아웃 상태 풀기: 사용자가 원격 화면에서 다시 로그인한 뒤 다른 Claude 창 등에서 커넥터가 정상 응답을 남기면
- * last-response.json(읽기만)이 새로 바뀐다. 그 파일이 로그아웃 판정 뒤에 바뀌었고 오류가 아니면 '알 수 없음'으로 돌린다.
+ * 로그아웃·팝업 풀기: 사용자가 원격 화면에서 다시 로그인하거나 팝업을 확인한 뒤
+ * 다른 Claude 창 등에서 커넥터가 정상 응답을 남기면 last-response.json(읽기만)이 새로 바뀐다.
  */
-function checkLogoutCleared() {
-  if (state.connector !== '로그아웃') return;
+function checkConnectorCleared() {
+  if (state.connector !== '로그아웃' && state.connector !== '팝업') return;
   try {
     const st = fs.statSync(LAST_RESPONSE);
     if (st.mtimeMs <= state.connectorAt) return;
-    const v = JSON.parse(fs.readFileSync(LAST_RESPONSE, 'utf8').replace(/^﻿/, ''));
-    const bad = v && typeof v === 'object' && !Array.isArray(v) && (typeof v.error === 'string' || v.status === 'rejected' || v.pipe === 'disconnected');
+    const text = fs.readFileSync(LAST_RESPONSE, 'utf8').replace(/^﻿/, '');
+    const v = JSON.parse(text);
+    const bad = /continuous_run_limit|"blocked"/.test(text) ||
+      (v && typeof v === 'object' && !Array.isArray(v) && (typeof v.error === 'string' || v.status === 'rejected' || v.pipe === 'disconnected'));
     if (!bad) {
-      state.connector = '알 수 없음';
-      state.connectorAt = Date.now();
-      log('로그아웃 해제: 커넥터가 새 정상 응답을 남겼어요');
+      log(`${state.connector} 풀림: 커넥터가 새 정상 응답을 남겼어요`);
+      if (state.connector === '팝업') state.usageMs = 0;
+      setConnector('알 수 없음');
     }
   } catch {
     /* 파일 없음·읽기 실패는 무시 */
   }
 }
 
-function setConnector(c) {
-  state.connector = c;
-  state.connectorAt = Date.now();
+function kstNow() {
+  const d = new Date(Date.now() + 9 * 3600000);
+  const p = (n) => String(n).padStart(2, '0');
+  return { date: `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())}`, hhmm: `${p(d.getUTCHours())}:${p(d.getUTCMinutes())}` };
 }
 
 // ---------- 서버 ----------
 
 let api;
+let lastSettings = {};
+let labor = null; // { cmd, batch, history, memos, idle, stop }
+let current = null; // { kind, cmdId, handle, stopping }
 
 async function sync(claim, gameRunning) {
-  return api('runnerSync', {
+  const res = await api('runnerSync', {
     runnerId: RUNNER_ID,
     startedAt: STARTED_AT,
     claim,
+    holding: labor ? [labor.cmd.id] : [],
     status: {
       gameRunning,
       connector: state.connector,
-      currentCmdId: state.currentCmdId,
-      progress: state.progress,
-      popupMinutes: null,
-      lastError: state.lastError,
+      currentCmdId: live.currentCmdId || (labor ? labor.cmd.id : ''),
+      progress: live.progress,
+      popupMinutes: popupMinutes(lastSettings),
+      lastError: live.lastError,
     },
   });
+  if (res.settings) lastSettings = res.settings;
+  return res;
 }
 
-/** 결과는 꼭 보낸다: 실패하면 30초 간격으로 몇 번 더 */
 async function sendResult(id, status, result, rollCall) {
   for (let i = 0; i < 6; i++) {
     try {
-      const r = await api('runnerResult', { id, status, result, rollCall: rollCall ?? null }, 90_000);
-      return r;
+      return await api('runnerResult', { id, status, result: String(result).slice(0, 500), rollCall: rollCall ?? null }, 90_000);
     } catch (e) {
       log(`결과 보내기 실패(${i + 1}/6): ${e.code || ''} ${e.message}`);
       if (e.code === 'forbidden' || e.code === 'bad_request') return null;
@@ -132,71 +194,302 @@ async function sendResult(id, status, result, rollCall) {
   return null;
 }
 
-// ---------- 지시 실행 ----------
-
-async function runRollCall(cmd, settings, gameRunning) {
-  if (gameRunning === false) {
-    setConnector('끊김');
-    return { status: '실패', result: '실패: 게임이 꺼져 있어요.', rollCall: null };
+async function safeApi(action, args) {
+  try {
+    return await api(action, args);
+  } catch (e) {
+    log(`${action} 실패: ${e.code || ''} ${e.message}`);
+    return null;
   }
-  if (!fs.existsSync(CLI_WIN)) return { status: '실패', result: '실패: 커넥터 프로그램을 찾을 수 없어요.', rollCall: null };
-  if (!fs.existsSync(CLAUDE_EXE)) return { status: '실패', result: '실패: Claude Code를 찾을 수 없어요.', rollCall: null };
+}
 
-  const list = rollCallCommands(settings);
-  const at = Date.now();
-  const model = settings.modelRollCall || 'haiku';
-  log(`점호 시작 (${model}, 명령 ${list.length}개)`);
-  const r = await runClaude({ model, prompt: rollCallPrompt(list), commands: list.map((x) => x.cmd), timeoutMs: 240_000 });
-  log(`Claude 끝: ${(r.ms / 1000).toFixed(1)}초, 호출 ${r.calls.length}개, 거절 ${r.denials.length}개, 종료코드 ${r.exitCode}${r.timedOut ? ', 시간 초과' : ''}`);
+let progressTimer = null;
+let progressDue = null;
+function sendProgress(cmdId, text) {
+  live.progress = String(text).slice(0, 60);
+  progressDue = { cmdId, text: live.progress };
+  if (progressTimer) return;
+  progressTimer = setTimeout(() => {
+    progressTimer = null;
+    const p = progressDue;
+    progressDue = null;
+    if (p) safeApi('runnerProgress', { id: p.cmdId, progress: p.text });
+  }, 5000);
+}
+
+// ---------- Claude 작업 하나 ----------
+
+/** 퇴근 신호: 채집 중이면 바로 stop_action, 그 밖에는 지금 명령이 끝나면 멈춤 */
+function requestStop() {
+  if (!current || current.stopping) return;
+  if (!['노동', '채집', '자유'].includes(current.kind)) return;
+  current.stopping = true;
+  if (labor) labor.stop = true;
+  const inf = current.handle.inflight();
+  log(`퇴근 신호: ${current.kind} 멈추는 중` + (inf ? ` (실행 중: ${inf.command.split(' ')[1] || '?'})` : ''));
+  if (inf && /\sexecute_gathering(\s|$)/.test(inf.command)) {
+    runStopAction('퇴근: 채집 멈춤');
+  }
+  current.handle.stopAfterCurrentCall();
+}
+
+async function runStopAction(why) {
+  log(why + ' → stop_action');
+  const h = startClaude({ model: lastSettings.modelCollect || 'haiku', prompt: STOP_PROMPT, policy: { mode: 'exact', commands: STOP_COMMANDS }, timeoutMs: 120_000 });
+  const r = await h.done;
+  countUsage(r.calls);
+  const c = r.calls.find((x) => x.command === STOP_COMMANDS[0]);
+  return c ? (/accepted/.test(c.stdout) ? 'accepted' : /invalid_state/.test(c.stdout) ? 'none' : 'error') : 'error';
+}
+
+/** Claude 작업 실행: 실행 중에는 30초마다 상태 보고(퇴근 신호 확인), 진행·메모 줄 처리 */
+async function runJob({ kind, cmdId, model, prompt, policy, decode = false, system = '', timeoutMs }) {
+  const memos = [];
+  const handle = startClaude({
+    model, prompt, policy, decode, system, timeoutMs,
+    onText: (t) => {
+      const pr = tagLines(t, '진행');
+      if (pr.length) sendProgress(cmdId, pr[pr.length - 1]);
+      memos.push(...tagLines(t, '메모'));
+    },
+  });
+  current = { kind, cmdId, handle, stopping: false };
+  const hb = setInterval(() => {
+    isGameRunning().then((g) => sync(false, g)).then((res) => {
+      if (res && res.stopWaiting) requestStop();
+    }).catch((e) => log('상태 보고 실패: ' + e.message));
+  }, HEARTBEAT_MS);
+  let r;
+  try {
+    r = await handle.done;
+  } finally {
+    clearInterval(hb);
+    current = null;
+  }
+  countUsage(r.calls);
+  log(`Claude 끝(${kind}, ${model}): ${(r.ms / 1000).toFixed(1)}초, 호출 ${r.calls.length}개, 거절 ${r.denials.length}개` +
+    (r.timedOut ? ', 시간 초과' : '') + (r.killed && !r.timedOut ? ', 멈춤' : ''));
   for (const d of r.denials) log('  거절된 명령: ' + String(d).slice(0, 160));
   if (r.stderr.trim()) log('  stderr: ' + r.stderr.trim().slice(0, 300));
-
-  if (!r.calls.length) {
-    const why = r.timedOut ? 'Claude가 4분 안에 끝내지 못했어요.' : /log ?in|auth|credential/i.test(r.stderr + r.text) ? 'Claude 로그인이 필요해요(tools/claude-login.cmd).' : 'Claude가 커넥터를 부르지 못했어요.';
-    return { status: '실패', result: '실패: ' + why, rollCall: null };
+  if (memos.length) {
+    const res = await safeApi('runnerMemo', { id: cmdId, memos: [...new Set(memos)].slice(0, 10) });
+    if (res) log(`  메모 ${res.added}개 저장`);
+    if (labor && labor.cmd.id === cmdId) labor.memos.push(...memos);
   }
+  return r;
+}
+
+/** 재료 읽기(작업 전후 차이용) */
+async function snapshot(settings) {
+  const list = snapshotCommands(settings);
+  const h = startClaude({ model: settings.modelRollCall || 'haiku', prompt: snapshotPrompt(list), policy: { mode: 'exact', commands: list.map((x) => x.cmd) }, timeoutMs: 120_000 });
+  const r = await h.done;
+  countUsage(r.calls);
+  const s = parseSnapshot(list, r.calls);
+  if (!s) log('  재료 읽기 실패');
+  return s ? { ...s, at: Date.now() } : null;
+}
+
+async function recordWork(cmdId, kind, before, after) {
+  if (!before || !after) {
+    if (before || after) log('  작업 전후 재료를 다 못 읽어서 차이를 못 남겼어요');
+    return;
+  }
+  const res = await safeApi('runnerWork', { id: cmdId, kind, startedAt: before.at, endedAt: after.at, before, after });
+  if (res && res.recorded) log('  작업분 기록: ' + JSON.stringify(res.delta));
+}
+
+function preflight(gameRunning) {
+  if (gameRunning === false) return '실패: 게임이 꺼져 있어요.';
+  if (!fs.existsSync(CLI_WIN)) return '실패: 커넥터 프로그램을 찾을 수 없어요.';
+  if (!fs.existsSync(CLAUDE_EXE)) return '실패: Claude Code를 찾을 수 없어요.';
+  return null;
+}
+
+function noCallsReason(r) {
+  if (r.timedOut) return 'Claude가 제한 시간 안에 끝내지 못했어요.';
+  if (/log ?in|auth|credential/i.test(r.stderr + r.text)) return 'Claude 로그인이 필요해요(tools/claude-login.cmd).';
+  return 'Claude가 커넥터를 부르지 못했어요.';
+}
+
+// ---------- 지시별 ----------
+
+async function doRollCall(cmd, settings, gameRunning) {
+  const pre = preflight(gameRunning);
+  if (pre) return { status: '실패', result: pre };
+  const list = rollCallCommands(settings);
+  const at = Date.now();
+  const r = await runJob({ kind: '점호', cmdId: cmd.id, model: settings.modelRollCall || 'haiku', prompt: rollCallPrompt(list), policy: { mode: 'exact', commands: list.map((x) => x.cmd) }, timeoutMs: 240_000 });
+  if (!r.calls.length) return { status: '실패', result: '실패: ' + noCallsReason(r) };
   const b = buildRollCall(list, r.calls, at, gameRunning !== false);
   setConnector(b.connector);
   if (b.problems.length) log('  일부 못 읽음: ' + b.problems.join(', '));
+  if (b.rollCall) {
+    state.lastRollCallAt = Date.now();
+    saveState();
+  }
   return { status: b.ok ? '완료' : '실패', result: b.result, rollCall: b.rollCall };
 }
 
-async function execute(cmd, settings, gameRunning) {
-  state.currentCmdId = cmd.id;
-  state.progress = '';
+/** 수거·채집·명령창: 작업 전후 재료를 읽어 차이를 남긴다 */
+async function doWork(cmd, settings, gameRunning, memos) {
+  const pre = preflight(gameRunning);
+  if (pre) return { status: '실패', result: pre };
+  const k = cmd.kind;
+  const job = k === '수거'
+    ? { model: settings.modelCollect || 'haiku', prompt: collectPrompt(), policy: POLICY.수거, timeoutMs: 15 * MIN }
+    : k === '채집'
+      ? { model: settings.modelCollect || 'haiku', prompt: gatherPrompt(cmd.text), policy: POLICY.채집, timeoutMs: 25 * MIN }
+      : { model: settings.modelChat || 'sonnet', prompt: freePrompt(cmd.text), policy: POLICY.자유, timeoutMs: 40 * MIN };
+  const before = k === '수거' ? null : await snapshot(settings);
+  const r = await runJob({ kind: k, cmdId: cmd.id, ...job, decode: true, system: rulesSystem(memos) });
+  const execs = r.calls.filter((c) => !c.denied && EXECUTE_RE.test(' ' + c.command)).length;
+  if (before && execs) await recordWork(cmd.id, k, before, await snapshot(settings));
+  const conn = connectorFromCalls(r.calls, gameRunning !== false);
+  setConnector(conn.connector);
+  if (conn.fail) return { status: '실패', result: conn.fail };
+  const refused = tagLines(r.text, '거절');
+  if (refused.length) return { status: '실패', result: '거절: ' + refused[0] };
+  const blocked = tagLines(r.text, '막힘');
+  if (!r.calls.length && !refused.length) return { status: '실패', result: '실패: ' + noCallsReason(r) };
+  const sum = summaryOf(r.text);
+  if (r.killed && !r.timedOut) return { status: '완료', result: '퇴근으로 멈췄어요. ' + sum };
+  if (blocked.length) return { status: '실패', result: '실패: ' + blocked[blocked.length - 1] };
+  if (r.timedOut) return { status: '실패', result: '실패: 시간 초과. ' + sum };
+  return { status: '완료', result: '완료: ' + sum };
+}
+
+async function endLabor(status, result) {
+  if (!labor) return;
+  const l = labor;
+  labor = null;
+  live.progress = '';
+  const text = `${result} · 묶음 ${l.batch}개`;
+  log(`노동 끝: ${status} · ${text}`);
+  await sendResult(l.cmd.id, status, text, null);
+}
+
+async function laborBatch(settings, gameRunning) {
+  const pre = preflight(gameRunning);
+  if (pre) return endLabor('실패', pre);
+  if (state.connector === '팝업') return endLabor('실패', '실패: 팝업 확인 필요');
+  if (state.connector === '로그아웃') return endLabor('실패', '실패: 로그아웃: 원격 화면에서 로그인 필요');
+  labor.batch++;
+  const n = labor.batch;
+  log(`노동 묶음 ${n} 시작`);
+  live.currentCmdId = labor.cmd.id;
+  const before = await snapshot(settings);
+  const r = await runJob({
+    kind: '노동', cmdId: labor.cmd.id, model: settings.modelLabor || 'sonnet', prompt: laborPrompt(n, labor.history),
+    policy: POLICY.노동, decode: true, system: rulesSystem(labor.memos), timeoutMs: 40 * MIN,
+  });
+  const execs = r.calls.filter((c) => !c.denied && EXECUTE_RE.test(' ' + c.command)).length;
+  if (execs) await recordWork(labor.cmd.id, '노동', before, await snapshot(settings));
+  live.currentCmdId = '';
+  if (!labor) return; // 그사이 끝남
+  const conn = connectorFromCalls(r.calls, gameRunning !== false);
+  setConnector(conn.connector);
+  const sum = summaryOf(r.text) || '(요약 없음)';
+  labor.history.push(`묶음 ${n}: ${sum}`);
+  log(`  묶음 ${n} 요약: ${sum}`);
+  if (conn.fail) return endLabor('실패', conn.fail);
+  if (labor.stop) return; // 퇴근이 끝낸다
+  const blocked = tagLines(r.text, '막힘');
+  if (blocked.length) return endLabor('실패', '실패: ' + blocked[blocked.length - 1]);
+  if (!r.calls.length) return endLabor('실패', '실패: ' + noCallsReason(r));
+  labor.idle = execs ? 0 : labor.idle + 1;
+  if (labor.idle >= 2) return endLabor('완료', '완료: 더 할 수 있는 작업이 없어요. ' + sum);
+  if (labor.batch >= LABOR_MAX_BATCHES) return endLabor('완료', `완료: 묶음 ${LABOR_MAX_BATCHES}개를 마쳐서 쉬어요. ` + sum);
+}
+
+async function doStop(cmd, settings, gameRunning) {
+  const parts = [];
+  if (labor) {
+    const last = labor.history.length ? labor.history[labor.history.length - 1] : '';
+    await endLabor('완료', '퇴근으로 멈췄어요.' + (last ? ' ' + last : ''));
+    parts.push('노동 멈춤');
+  }
+  if (gameRunning === false) {
+    parts.push('게임 꺼짐');
+  } else if (fs.existsSync(CLAUDE_EXE)) {
+    const s = await runStopAction('퇴근');
+    parts.push(s === 'accepted' ? '하던 행동 멈춤' : s === 'none' ? '멈출 행동 없음' : 'stop_action 확인 못 함');
+  }
+  return { status: '완료', result: '완료: 퇴근했어요' + (parts.length ? ` (${parts.join(', ')})` : '') };
+}
+
+async function execute(cmd, settings, memos, gameRunning) {
+  live.currentCmdId = cmd.id;
+  live.progress = '';
   log(`지시 시작: ${cmd.kind} (${cmd.source}) ${cmd.id}`);
-  let heartbeat = setInterval(() => {
-    isGameRunning().then((g) => sync(false, g)).catch((e) => log('상태 보고 실패: ' + e.message));
-  }, HEARTBEAT_MS);
+
+  if (cmd.kind === '노동') {
+    live.currentCmdId = '';
+    if (labor) {
+      await sendResult(cmd.id, '완료', '이미 노동 중이에요. 이어서 하는 중이에요.');
+      return;
+    }
+    const pre = preflight(gameRunning);
+    if (pre) {
+      await sendResult(cmd.id, '실패', pre);
+      return;
+    }
+    labor = { cmd, batch: 0, history: [], memos: Array.isArray(memos) ? memos.slice() : [], idle: 0, stop: false };
+    log('노동 시작: 묶음으로 계속 돌려요(퇴근할 때까지)');
+    return;
+  }
+
   let out;
   try {
-    if (cmd.kind === '점호') out = await runRollCall(cmd, settings, gameRunning);
-    else out = { status: '실패', result: '실패: 아직 준비 중이에요(3단계에서 돼요).', rollCall: null };
+    if (cmd.kind === '점호') out = await doRollCall(cmd, settings, gameRunning);
+    else if (cmd.kind === '퇴근') out = await doStop(cmd, settings, gameRunning);
+    else out = await doWork(cmd, settings, gameRunning, memos);
   } catch (e) {
-    out = { status: '실패', result: '실패: 실행기 오류 ' + String(e && e.message).slice(0, 120), rollCall: null };
+    out = { status: '실패', result: '실패: 실행기 오류 ' + String(e && e.message).slice(0, 120) };
     log('지시 실행 중 예외: ' + (e && e.stack ? e.stack : e));
-  } finally {
-    clearInterval(heartbeat);
-    heartbeat = null;
   }
-  state.lastError = out.status === '실패' ? out.result.replace(/^실패:\s*/, '').slice(0, 200) : '';
+  live.lastError = out.status === '실패' ? out.result.replace(/^실패:\s*/, '').slice(0, 200) : '';
   const res = await sendResult(cmd.id, out.status, out.result, out.rollCall);
-  state.currentCmdId = '';
-  state.progress = '';
+  live.currentCmdId = '';
+  live.progress = '';
   const ap = res && res.applied;
   log(`지시 끝: ${out.status} · ${out.result}` + (ap ? ` · 체크 ${ap.updated}개 갱신, 기준 ${ap.baseline || '없음'}` : ''));
+}
+
+// ---------- 자동 점호 ----------
+
+async function maybeAutoRollCall(gameRunning) {
+  if (gameRunning !== true || state.connector === '로그아웃' || state.connector === '팝업') return;
+  const k = kstNow();
+  const now = Date.now();
+  let why = null;
+  if (k.hhmm >= '05:40' && k.hhmm < '06:00' && state.last0540Day !== k.date) {
+    state.last0540Day = k.date;
+    why = '05:40';
+  } else if (!labor && !current && now - state.lastRollCallAt >= 60 * MIN && now - state.lastAutoAt >= 60 * MIN) {
+    why = '1시간';
+  }
+  if (!why) return;
+  state.lastAutoAt = now;
+  saveState();
+  const res = await safeApi('runnerEnqueueAuto', { id: 'auto-' + randomUUID().slice(0, 18) });
+  if (res) log(`자동 점호(${why}) ${res.added ? '넣음' : '이미 대기 중'}`);
 }
 
 // ---------- 반복 ----------
 
 async function tick() {
-  checkLogoutCleared();
+  checkConnectorCleared();
   const game = await isGameRunning();
+  await maybeAutoRollCall(game);
   const res = await sync(true, game);
   if (res.command) {
-    await execute(res.command, res.settings || {}, game);
-    // 끝난 뒤 커넥터 상태를 바로 보고(다음 지시는 다음 반복에서 가져감)
+    await execute(res.command, res.settings || {}, res.memos, game);
     await sync(false, await isGameRunning()).catch((e) => log('상태 보고 실패: ' + e.message));
+    return true;
+  }
+  if (labor) {
+    await laborBatch(res.settings || {}, game);
     return true;
   }
   return false;
@@ -214,6 +507,7 @@ async function main() {
     log('실행기가 이미 켜져 있어서 이번 것은 끝냅니다.');
     process.exit(0);
   }
+  loadState();
   api = makeApi(url, token);
   pruneLogs();
   log(`실행기 시작 (id ${RUNNER_ID}, node ${process.version}${ONCE ? ', 한 번만' : ''})`);
@@ -228,16 +522,15 @@ async function main() {
       errors++;
       if (errors <= 3 || errors % 20 === 0) log(`반복 중 오류(${errors}): ${e.code || ''} ${e.message}`);
       if (e.code === 'forbidden' || e.code === 'no_token_config') {
-        // 토큰이 바뀌었으면 환경변수를 다시 읽어 본다
         const t = readSecret('MOBINOYE_TOKEN');
         const u = readSecret('MOBINOYE_URL');
         if (t && u && (t !== token || u !== url)) {
-          log('환경변수가 바뀌어서 실행기를 다시 시작합니다.');
+          log('환경변수가 바뀌어서 실행기를 다시 시작합니다(작업 스케줄러가 5분 안에 다시 켬).');
           process.exit(3);
         }
       }
     }
-    if (ONCE && worked) break;
+    if (ONCE && worked && !labor) break;
     if (!worked) await sleep(SYNC_MS);
   }
   log('한 번 실행 끝');

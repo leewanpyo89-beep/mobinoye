@@ -104,7 +104,7 @@ Dashboard = {
 | `itemDelete` | `id` | `{}` | 삭제됨 칸에 시각 기록(되돌리기 가능) |
 | `itemRestore` | `id` | `{ item }` | 삭제됨 칸 비움 |
 | `itemReorder` | `cycle`, `ids: string[]` | `{}` | ids 순서대로 order 0,1,2… 다시 매김. 목록에 없는 항목은 뒤로 |
-| `command` | `id`(앱이 만든 uuid), `kind`, `text`, `source` | `{ command }` | 명령 탭에 `대기`로 추가. 같은 id가 있으면 그걸 돌려줌(두 번 눌러도 하나). `점호`·`수거`는 같은 종류가 `대기` 중이면 새로 만들지 않고 그걸 돌려줌. text는 500자까지 |
+| `command` | `id`(앱이 만든 uuid), `kind`, `text`, `source` | `{ command }` | 명령 탭에 `대기`로 추가. 같은 id가 있으면 그걸 돌려줌(두 번 눌러도 하나). `점호`·`수거`는 같은 종류가 `대기` 중이면 새로 만들지 않고 그걸 돌려줌. `퇴근`을 넣으면 `대기` 중인 `노동`·`채집`은 `취소`(결과 '퇴근으로 취소됐어요.'). text는 500자까지 |
 | `commandCancel` | `id` | `{ command }` | `대기`일 때만 `취소`로. 아니면 그대로 돌려줌 |
 | `settingsSave` | `settings: Partial<Settings>` | `{ settings }` | 아는 키만, 숫자는 숫자로. remoteUrl은 `https://`만 허용(아니면 bad_request) |
 | `pairStart` | – | `{ code, expiresAt }` | 폰 연결용 일회용 코드(8자, 5분) 발급 |
@@ -126,13 +126,15 @@ Dashboard = {
 
 | action | 인자 | 결과 | 동작 |
 |---|---|---|---|
-| `runnerSync` | `runnerId`, `startedAt`, `claim`, `status: { gameRunning, connector, currentCmdId, progress, popupMinutes, lastError }` | `{ command: Command\|null, settings, serverNow }` | PC상태 탭에 상태 기록(마지막보고=서버 시각). `claim=true`(실행기가 놀고 있음)면 남아 있던 `진행` 지시는 `실패`로 닫고, `대기` 중 다음 지시를 `진행`으로 바꿔 돌려준다 |
+| `runnerSync` | `runnerId`, `startedAt`, `claim`, `holding?: string[]`, `status: { gameRunning, connector, currentCmdId, progress, popupMinutes, lastError }` | `{ command: Command\|null, settings, serverNow, stopWaiting, memos: string[]\|null }` | PC상태 탭에 상태 기록(마지막보고=서버 시각). `claim=true`(실행기가 다음 지시를 받을 수 있음)면 남아 있던 `진행` 지시는 `실패`로 닫고(단 `holding`에 있는 id = 실행기가 이어서 하는 노동은 그대로), `대기` 중 다음 지시를 `진행`으로 바꿔 돌려준다. `stopWaiting`: `퇴근`이 `대기` 중인지(실행 중인 작업을 멈추라는 신호). `memos`: 돌려준 지시가 `노동`·`자유`면 메모 탭에서 사용 칸이 빈 최근 메모 40개 |
 | `runnerProgress` | `id`, `progress`(60자) | `{ command }` | 진행 중인 지시와 PC상태의 진행도 |
 | `runnerResult` | `id`, `status`(`완료`\|`실패`), `result`(500자), `rollCall?` | `{ command, applied }` | `진행`인 지시만 끝냄. 점호 자료가 있으면 지시가 없어도 반영(아래). 마지막점호(시도)·마지막점호성공(읽은 시각) 기록 |
-| `runnerEnqueueAuto` | `id` | `{ command, added }` | 출처 `자동` 점호 넣기. 점호가 `대기`·`진행` 중이면 안 넣음(3단계에서 1시간마다·05:40) |
+| `runnerEnqueueAuto` | `id` | `{ command, added }` | 출처 `자동` 점호 넣기. 점호가 `대기`·`진행` 중이면 안 넣음(실행기가 1시간마다·05:40) |
+| `runnerWork` | `id`, `kind`, `startedAt`, `endedAt`, `before`, `after` (`{ items: {이름: 개수}, gold }`) | `{ recorded, delta }` | 실행기가 한 채집·가공·제작의 재료 차이(after−before)를 기준값 탭 `작업` 줄로 남김. 한쪽이라도 못 읽었거나 차이가 0이면 안 남김. 판정에서 이 차이를 뺀다 |
+| `runnerMemo` | `id`, `memos: string[]`(10개, 각 200자) | `{ added }` | 노동·명령창 중 Claude가 쓴 `메모:` 줄을 메모 탭에 쌓음(같은 내용은 한 번). 사용 칸은 사용자가 CLAUDE.md에 합친 뒤 날짜를 적는 칸 |
 
 - 지시 순서: 퇴근 > 점호 > 수거·채집·자유 > 노동, 같은 순위면 먼저 들어온 것.
-- 2단계 실행기는 점호만 실행한다. 다른 종류는 `실패: 아직 준비 중이에요(3단계에서 돼요).`
+- 노동은 짧은 묶음으로 계속 돌고(실행기가 `holding`으로 붙잡음), 묶음 사이에 다른 지시를 먼저 한다. 퇴근이 오면 채집 중이면 바로 `stop_action`, 제작·가공은 지금 실행 중인 명령 1건이 끝나면 멈춘다.
 
 ### 점호 자료 rollCall (실행기가 커넥터 결과를 그대로 옮긴 것)
 

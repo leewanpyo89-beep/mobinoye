@@ -1,6 +1,7 @@
 // 명령(집 PC에 맡기는 지시) 대기열
 // - 화면은 '대기'로 넣고, 대기일 때만 취소할 수 있다. 실행·결과는 실행기(2단계)가 쓴다.
 // - 끝난시각(없으면 만든시각)이 7일 지난 줄은 하루 한 번 지운다(command 처리 때 확인).
+// - 퇴근을 넣으면 대기 중인 노동·채집은 취소된다.
 
 var CMD_KINDS_ = ['점호', '노동', '퇴근', '수거', '채집', '자유'];
 var CMD_SOURCES_ = ['버튼', '명령창', '자동'];
@@ -73,6 +74,18 @@ function commandAction_(b) {
       var r = t.rows[i];
       if (get_(t, r, '종류').trim() === kind && get_(t, r, '상태').trim() === '대기' && get_(t, r, 'id').trim()) {
         return { command: commandFromRow_(t, r) };
+      }
+    }
+  }
+
+  // 퇴근: 아직 시작 안 한 노동·채집 지시는 취소한다(점호·수거·명령창은 그대로).
+  if (kind === '퇴근') {
+    for (var j = 0; j < t.rows.length; j++) {
+      var w = t.rows[j];
+      var wk = get_(t, w, '종류').trim();
+      if ((wk === '노동' || wk === '채집') && get_(t, w, '상태').trim() === '대기' && get_(t, w, 'id').trim()) {
+        set_(t, w, { '상태': '취소', '결과': '퇴근으로 취소됐어요.', '끝난시각': kstText_(now) });
+        writeRow_(t, w);
       }
     }
   }

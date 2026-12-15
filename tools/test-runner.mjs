@@ -8,6 +8,8 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { itemQueries, rollCallCommands, buildRollCall, isPopup } from '../runner/lib/rollcall.mjs';
 import { CLI } from '../runner/lib/config.mjs';
+import { POLICY, STOP_COMMANDS, connectorFromCalls, parseSnapshot, snapshotCommands, summaryOf, tagLines } from '../runner/lib/jobs.mjs';
+import { decide } from '../runner/guard.cjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 let n = 0;
@@ -101,7 +103,71 @@ eq(guard({ tool_name: 'Read', tool_input: { file_path: 'C:/Users/x/.clasprc.json
 eq(guard({ tool_name: 'Bash', tool_input: {} }).d, 'deny');
 eq(guard({ tool_name: 'Bash', tool_input: { command: list[1].cmd } }, path.join(dir, '없음.json')).code, 2, '허용 목록이 없으면 막음');
 eq(guard('이건 JSON 아님').code, 2, 'JSON이 아니면 막음');
-eq(guard('"글자"').d, 'deny', '모양이 다르면 거절');
+eq(guard('"글자"').code, 2, '모양이 다르면 막음');
+// 노동·명령창용 pattern 정책: 허용된 커넥터 명령만, 본문은 base64로 다시 씀
+const pol = path.join(dir, 'pattern.json');
+fs.writeFileSync(pol, JSON.stringify({ mode: 'pattern', cli: CLI, allow: ['get_items', 'execute_gathering', 'stop_action'] }));
+const pg = (command, extra = {}) => {
+  const p = spawnSync(process.execPath, [path.join(root, 'runner', 'guard.cjs'), pol], { input: JSON.stringify({ tool_name: 'Bash', tool_input: { command, ...extra } }), encoding: 'utf8' });
+  if (p.status !== 0) return { code: p.status };
+  const h = JSON.parse(p.stdout).hookSpecificOutput;
+  return { d: h.permissionDecision, cmd: h.updatedInput && h.updatedInput.command };
+};
+const B = (s) => 'base64:' + Buffer.from(s, 'utf8').toString('base64');
+eq(pg(CLI + ' stop_action'), { d: 'allow', cmd: CLI + ' stop_action' });
+eq(pg(CLI + ' get_items ' + B('{"name":"통나무"}')), { d: 'allow', cmd: CLI + ' get_items ' + B('{"name":"통나무"}') });
+eq(pg(CLI + " get_items '{\"name\":\"통나무\"}'"), { d: 'allow', cmd: CLI + ' get_items ' + B('{"name":"통나무"}') }, '작은따옴표 본문 → base64');
+eq(pg(CLI + ' get_items "통나무"'), { d: 'allow', cmd: CLI + ' get_items ' + B('통나무') });
+eq(pg(CLI + ' get_items 통나무'), { d: 'allow', cmd: CLI + ' get_items ' + B('통나무') });
+for (const bad of [
+  CLI + ' write_chat ' + B('안녕'), CLI + ' play_music_score x', CLI + ' get_items; ls', CLI + ' get_items x; rm -rf ~',
+  CLI + " get_items 'a' ; ls", CLI + ' get_items "$(cat ~/.clasprc.json)"', CLI + ' get_items `ls`', CLI + ' get_items a | sh',
+  CLI + ' get_items a > ~/x', CLI + ' get_items a\nls', 'cd / && ' + CLI + ' stop_action', '"' + CLI + '" stop_action', CLI + 'x stop_action',
+  'ls', '/c/Windows/System32/cmd.exe /c dir',
+]) eq(pg(bad).d, 'deny', bad);
+eq(pg(CLI + ' stop_action', { run_in_background: true }).d, 'deny', '백그라운드');
 fs.rmSync(dir, { recursive: true, force: true });
+
+// ---------- 3단계: 지시별 작업 ----------
+// 정책: 채팅·연주는 어떤 작업에서도 안 됨, 수거·채집은 필요한 명령만
+for (const k of Object.keys(POLICY)) {
+  ok(!POLICY[k].allow.includes('write_chat'), k + ' 채팅 금지');
+  ok(!POLICY[k].allow.some((x) => /music|instrument|play/.test(x)), k + ' 연주 금지');
+}
+const cmdOf = (k, name, body) => decide({ tool_name: 'Bash', tool_input: { command: CLI + ' ' + name + (body ? ' ' + body : '') } }, POLICY[k]).ok;
+eq(cmdOf('수거', 'complete_altering_work', 'base64:e30='), true);
+eq(cmdOf('수거', 'execute_crafting', 'base64:e30='), false, '수거에서 제작 금지');
+eq(cmdOf('채집', 'execute_gathering', 'base64:e30='), true);
+eq(cmdOf('채집', 'execute_altering', 'base64:e30='), false, '채집에서 가공 금지');
+eq(cmdOf('노동', 'execute_crafting', 'base64:e30='), true);
+eq(cmdOf('자유', 'get_my_info'), true);
+eq(decide({ tool_name: 'Read', tool_input: { file_path: 'C:/x' } }, POLICY.노동).ok, false, 'Read 금지');
+eq(decide({ tool_name: 'Bash', tool_input: { command: STOP_COMMANDS[0] } }, { mode: 'exact', commands: STOP_COMMANDS }).ok, true);
+
+// Claude 글에서 태그 줄 뽑기(마크다운 꾸밈 허용)
+eq(tagLines('진행: 경갑 12/30\n- **메모: 장갑Z +298**\n**요약:** 끝\n> 메모：a\n메모 없음', '메모'), ['장갑Z +298', 'a']);
+eq(tagLines('**진행:** 경갑 제작 3/10', '진행'), ['경갑 제작 3/10']);
+eq(summaryOf('작업함\n요약: 경갑 30개'), '경갑 30개');
+eq(summaryOf('그냥 끝났어요'), '그냥 끝났어요');
+
+// 연결 상태
+eq(connectorFromCalls([{ exitCode: 0, stdout: '{"status":"accepted"}' }], true), { connector: '정상', fail: null });
+eq(connectorFromCalls([{ exitCode: 0, stdout: esc({ status: 'blocked', error: 'continuous_run_limit' }) }], true).connector, '팝업');
+eq(connectorFromCalls([{ exitCode: 5, stdout: '{"pipe":"disconnected","reason":"game_off"}' }], true).connector, '로그아웃');
+eq(connectorFromCalls([{ exitCode: 5, stdout: '{"pipe":"disconnected","reason":"game_off"}' }], false).connector, '끊김');
+eq(connectorFromCalls([{ exitCode: 5, stdout: '{"reason":"option_off"}' }], true).connector, '끊김');
+eq(connectorFromCalls([{ exitCode: 0, denied: true, stdout: 'blocked' }], true), { connector: null, fail: null }, '거절된 호출은 안 셈');
+
+// 작업 전후 재료 읽기
+const snapList = snapshotCommands(S);
+eq(snapList.map((x) => x.key), ['items0', 'items1', 'currencies']);
+const snapCalls = [
+  { command: snapList[0].cmd, exitCode: 0, stdout: esc([{ DisplayName: '생가죽', Count: 3, Location: 'Inventory' }, { DisplayName: '상급 생가죽', Count: 11, Location: 'Inventory' }, { DisplayName: '상급 생가죽', Count: 2, Location: 'Storage' }]) },
+  { command: snapList[1].cmd, exitCode: 0, stdout: esc([{ DisplayName: '통나무', Count: 50, Location: 'Inventory' }]) },
+  { command: snapList[2].cmd, exitCode: 0, stdout: esc([{ DisplayName: '골드', Amount: 1234 }]) },
+];
+eq(parseSnapshot(snapList, snapCalls), { items: { 생가죽: 3, '상급 생가죽': 13, 통나무: 50 }, gold: 1234 });
+eq(parseSnapshot(snapList, snapCalls.slice(0, 2)), null, '하나라도 못 읽으면 null');
+eq(parseSnapshot(snapList, [snapCalls[0], { ...snapCalls[1], exitCode: 1 }, snapCalls[2]]), null);
 
 console.log(`실행기 테스트: 확인 ${n}개 모두 통과`);

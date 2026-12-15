@@ -14,6 +14,7 @@ import { TaskSection } from './components/TaskSection';
 import { Toast } from './components/Toast';
 import { useActions } from './hooks/useActions';
 import { useDashboard, type AuthErrorCode } from './hooks/useDashboard';
+import { useDesktopNotify } from './hooks/useDesktopNotify';
 import { useNow } from './hooks/useNow';
 import { useToast } from './hooks/useToast';
 import { ApiError, pairClaim } from './lib/api';
@@ -287,6 +288,9 @@ function MainApp({
     },
     [actions, data],
   );
+
+  // Windows 알림(앱이 열려 있고 다른 창을 볼 때)
+  useDesktopNotify(data, data ? pickBanner(data, now, doneDismissed) : null);
 
   // ---------- 그리기 ----------
 

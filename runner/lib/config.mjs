@@ -19,7 +19,13 @@ export const LOCK_FILE = path.join(BASE_DIR, 'runner.pid');
 export const CLAUDE_EXE = path.join(HOME, '.local', 'bin', 'claude.exe');
 export const NODE_EXE = process.execPath;
 export const GIT_BASH = 'C:\\Program Files\\Git\\bin\\bash.exe';
-export const GUARD_JS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'guard.cjs');
+const RUNNER_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+export const GUARD_JS = path.join(RUNNER_DIR, 'guard.cjs');
+export const POST_JS = path.join(RUNNER_DIR, 'post.cjs');
+/** 실행기 상태(감독관 팝업 추정·자동 점호 시각 등) */
+export const STATE_FILE = path.join(BASE_DIR, 'state.json');
+/** 노동·명령창 때 Claude에게 넘기는 기존 마비노기 작업 규칙(읽기만) */
+export const MABI_RULES = path.join(HOME, 'Desktop', 'WANPYO', '마비노기', 'CLAUDE.md');
 
 /** 커넥터: Claude의 Bash(Git Bash)에서 부르는 경로. 실행기는 직접 부르지 않는다. */
 export const CLI = '/c/Nexon/MabinogiMobile/MabinogiMobile_CLI.exe';
@@ -29,7 +35,7 @@ export const GAME_EXE = 'MabinogiMobile.exe';
 export const LAST_RESPONSE = path.join(LOCAL, 'MabinogiMobileCLI', 'last-response.json');
 
 export const SYNC_MS = 30_000;
-export const HEARTBEAT_MS = 60_000;
+export const HEARTBEAT_MS = 30_000;
 
 /** reg query HKCU\Environment /v NAME → 값 (없으면 '') */
 function fromRegistry(name) {

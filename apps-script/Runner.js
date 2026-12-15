@@ -72,14 +72,19 @@ function nextWaitingRow_(t) {
  */
 function runnerSync_(b) {
   var now = now_();
+  // holding: 실행기가 아직 붙잡고 있는 지시 id(노동은 묶음 사이에 다른 지시를 먼저 하므로 claim=true여도 실패로 닫지 않음)
   var fields = runnerStatusFields_(b, now);
   var claim = b.claim === true;
   var command = null;
 
+  var holding = Array.isArray(b.holding) ? b.holding.filter(function (x) { return typeof x === 'string'; }).slice(0, 5) : [];
+  var memos = null;
+  var t = openTable_(TAB_COMMANDS_, true);
+
   if (claim) {
-    var t = openTable_(TAB_COMMANDS_, true);
     for (var i = 0; i < t.rows.length; i++) {
       var r = t.rows[i];
+      if (holding.indexOf(get_(t, r, 'id').trim()) >= 0) continue; // 실행기가 이어서 하는 중(노동)
       if (get_(t, r, 'id').trim() && get_(t, r, '상태').trim() === '진행') {
         set_(t, r, { '상태': '실패', '결과': '실패: 실행기가 결과를 보내지 못했어요. 다시 지시해 주세요.', '끝난시각': kstText_(now) });
         writeRow_(t, r);
@@ -92,15 +97,20 @@ function runnerSync_(b) {
       command = commandFromRow_(t, next);
       fields['현재작업id'] = command.id;
       fields['진행도'] = '';
+      if (command.kind === '노동' || command.kind === '자유') memos = recentMemos_(40);
     } else {
-      fields['현재작업id'] = '';
+      fields['현재작업id'] = holding.length ? holding[0] : '';
     }
   } else {
     var cur = typeof b.status === 'object' && b.status && typeof b.status.currentCmdId === 'string' ? b.status.currentCmdId : '';
     fields['현재작업id'] = /^[A-Za-z0-9_-]{0,64}$/.test(cur) ? cur : '';
   }
   writePcFields_(fields);
-  return { command: command, settings: readSettings_(), serverNow: now };
+  var stopWaiting = false;
+  for (var s = 0; s < t.rows.length; s++) {
+    if (get_(t, t.rows[s], '종류').trim() === '퇴근' && get_(t, t.rows[s], '상태').trim() === '대기') stopWaiting = true;
+  }
+  return { command: command, settings: readSettings_(), serverNow: now, stopWaiting: stopWaiting, memos: memos };
 }
 
 /** runnerProgress: 진행 중인 지시의 진행도 (예 '경갑 12/30') */
@@ -170,4 +180,74 @@ function runnerEnqueueAuto_(b) {
     '결과': '', '진행도': '', '만든시각': kstText_(now), '시작시각': '', '끝난시각': ''
   }])[0];
   return { command: commandFromRow_(t, added), added: true };
+}
+
+/** 시각 인자: 숫자가 아니거나 서버 시각과 하루 넘게 다르면 서버 시각 */
+function runnerTime_(v, now) {
+  return typeof v === 'number' && isFinite(v) && Math.abs(v - now) < 86400000 ? v : now;
+}
+
+/**
+ * runnerWork: 실행기가 한 채집·가공·제작으로 생긴 재료 차이를 기준값 탭('작업')에 남긴다.
+ * 인자: id(지시), kind, startedAt, endedAt, before/after: { items: {이름: 개수}, gold }
+ * 물물교환 판정에서 이 차이를 빼고 계산한다(Judge.js workDelta_).
+ */
+function runnerWork_(b) {
+  var id = idArg_(b.id, 'id');
+  var kind = textArg_(typeof b.kind === 'string' ? b.kind.slice(0, 20) : '', '종류', 20);
+  var now = now_();
+  var start = runnerTime_(b.startedAt, now);
+  var end = runnerTime_(b.endedAt, now);
+  var s = readSettings_();
+  var snap = function (x) {
+    if (!isPlainObject_(x)) return null;
+    var m = pickMaterials_({ items: rcItems_(x.items), gold: rcNum_(x.gold) }, s);
+    return MAT_FIELDS_.every(function (f) { return m[f.k] !== null; }) ? m : null;
+  };
+  var before = snap(b.before);
+  var after = snap(b.after);
+  if (!before || !after) return { recorded: false, delta: null };
+  var delta = {};
+  var any = false;
+  MAT_FIELDS_.forEach(function (f) {
+    delta[f.k] = after[f.k] - before[f.k];
+    if (delta[f.k] !== 0) any = true;
+  });
+  if (!any) return { recorded: false, delta: delta };
+  var row = { '기준종류': BASELINE_WORK_, '기간키': dayKey_(end), '종류': kind, '시각': kstText_(end), '명령id': id, '시작시각': kstText_(start), '끝시각': kstText_(end) };
+  MAT_FIELDS_.forEach(function (f) { row[f.h] = delta[f.k]; });
+  appendRows_(openTable_(TAB_BASELINES_, true), [row]);
+  return { recorded: true, delta: delta };
+}
+
+/** runnerMemo: 노동 중 Claude가 남긴 메모(실측값 등)를 메모 탭에 쌓는다. 같은 내용은 한 번만. */
+function runnerMemo_(b) {
+  var id = idArg_(b.id, 'id');
+  var list = Array.isArray(b.memos) ? b.memos.slice(0, 10) : [];
+  var t = openTable_(TAB_MEMOS_, true);
+  var have = {};
+  for (var i = Math.max(0, t.rows.length - 300); i < t.rows.length; i++) have[get_(t, t.rows[i], '내용').trim()] = true;
+  var now = kstText_(now_());
+  var add = [];
+  list.forEach(function (m) {
+    if (typeof m !== 'string') return;
+    var text = m.replace(/[\u0000-\u001F\u007F]/g, ' ').trim().slice(0, 200);
+    if (!text || hasOwn_(have, text)) return;
+    have[text] = true;
+    add.push({ '시각': now, '명령id': id, '내용': text, '사용': '' });
+  });
+  appendRows_(t, add);
+  return { added: add.length };
+}
+
+/** 아직 CLAUDE.md에 합치지 않은(사용 칸이 빈) 최근 메모 n개, 오래된 것부터 */
+function recentMemos_(n) {
+  var t = openTable_(TAB_MEMOS_, false);
+  var out = [];
+  for (var i = t.rows.length - 1; i >= 0 && out.length < n; i--) {
+    var r = t.rows[i];
+    var text = get_(t, r, '내용').trim();
+    if (text && !get_(t, r, '사용').trim()) out.push(text);
+  }
+  return out.reverse();
 }
