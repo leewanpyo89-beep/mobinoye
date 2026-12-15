@@ -58,6 +58,7 @@ const items: StoredItem[] = [
   autoKey: autoKey as string,
   order: idx < 6 ? idx : idx - 6,
   town: '',
+  place: '',
   trades: [] as Trade[],
   deletedAt: null,
 }));
@@ -65,13 +66,15 @@ const items: StoredItem[] = [
 // 교환 항목 예시(마을별 묶음·곳간 표 시험용)
 const tr = (name: string, qty: number, times = 1): Trade => ({ options: [[{ name, qty }]], gold: 0, times });
 items.push(
-  { id: 'i10', cycle: '매일', title: '라사 · 고급 연금술 재연소 촉매', desc: '사과 주스 1개 또는 연금술 부스러기 3개 · 게임에서 확인 필요', kind: '직접', autoKey: '', order: 6, town: '', trades: [{ options: [[{ name: '사과 주스', qty: 1 }], [{ name: '연금술 부스러기', qty: 3 }]], gold: 0, times: 1 }], deletedAt: null },
-  { id: 'i11', cycle: '매주', title: '앨빈 · 상급 목재 교환', desc: '야채볶음 2개 → 상급 목재 8개', kind: '직접', autoKey: '', order: 3, town: '두갈드아일', trades: [tr('야채볶음', 2)], deletedAt: null },
-  { id: 'i12', cycle: '매주', title: '아그네스 · 산뜻 버섯 진액 구매', desc: '30개 · 개당 2,050골드', kind: '직접', autoKey: '', order: 4, town: '이멘마하', trades: [{ options: [], gold: 61500, times: 1 }], deletedAt: null },
-  { id: 'i13', cycle: '매주', title: '델렌 · 교환·구매', desc: '가든 샐러드 4개 → 특급 목재 2개 외', kind: '직접', autoKey: '', order: 5, town: '이멘마하', trades: [tr('가든 샐러드', 4), tr('호박 수프', 8), { options: [], gold: 35000, times: 7 }], deletedAt: null },
+  { id: 'i10', cycle: '매일', title: '라사 · 고급 연금술 재연소 촉매', desc: '사과 주스 1개 또는 연금술 부스러기 3개 · 게임에서 확인 필요', kind: '직접', autoKey: '', order: 6, town: '티르코네일', place: '학교', trades: [{ options: [[{ name: '사과 주스', qty: 1 }], [{ name: '연금술 부스러기', qty: 3 }]], gold: 0, times: 1 }], deletedAt: null },
+  { id: 'i11', cycle: '매주', title: '앨빈 · 상급 목재 교환', desc: '야채볶음 2개 → 상급 목재 8개', kind: '직접', autoKey: '', order: 3, town: '두갈드아일', place: '벌목장', trades: [tr('야채볶음', 2)], deletedAt: null },
+  { id: 'i12', cycle: '매주', title: '아그네스 · 산뜻 버섯 진액 구매', desc: '30개 · 개당 2,050골드', kind: '직접', autoKey: '', order: 4, town: '이멘마하', place: '힐러', trades: [{ options: [], gold: 61500, times: 1 }], deletedAt: null },
+  { id: 'i13', cycle: '매주', title: '델렌 · 교환·구매', desc: '가든 샐러드 4개 → 특급 목재 2개 외', kind: '직접', autoKey: '', order: 5, town: '이멘마하', place: '잡화점', trades: [tr('가든 샐러드', 4), tr('호박 수프', 8), { options: [], gold: 35000, times: 7 }], deletedAt: null },
 );
 items[1].town = '두갈드아일';
+items[1].place = '벌목 캠프';
 items[2].town = '두갈드아일';
+items[2].place = '벌목 캠프';
 
 /** 체크: '항목id|기간키' → 상태 */
 const checks = new Map<string, CheckState>();
@@ -296,7 +299,7 @@ function itemSave(req: Req): Res {
   }
   const fields = {
     title, desc: str(src.desc).trim(), cycle, kind, autoKey: kind === '자동' ? str(src.autoKey) : '',
-    town: str(src.town).trim(), trades: Array.isArray(src.trades) ? (src.trades as Trade[]) : [],
+    town: str(src.town).trim(), place: str(src.place).trim(), trades: Array.isArray(src.trades) ? (src.trades as Trade[]) : [],
   };
   const id = str(src.id);
   if (id) {

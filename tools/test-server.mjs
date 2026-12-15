@@ -418,7 +418,7 @@ test('setup: 탭 8개·머리글·처음 항목 9개, 두 번 실행해도 그�
   eq(first.tokenSet, true);
   const names = s.state.ss.getSheets().map((x) => x.getName());
   eq(names, ['항목', '체크', 'PC상태', '명령', '재료', '기준값', '설정', '메모']);
-  eq(s.headers('항목'), ['id', '제목', '설명', '주기', '구분', '자동키', '순서', '삭제됨', '마을', '교환']);
+  eq(s.headers('항목'), ['id', '제목', '설명', '주기', '구분', '자동키', '순서', '삭제됨', '마을', '교환', '장소']);
   eq(s.headers('체크'), ['항목id', '기간키', '자동상태', '자동진행도', '자동메모', '자동시각', '직접상태', '직접시각']);
   eq(s.headers('PC상태'), ['키', '값']);
   eq(s.headers('명령'), ['id', '내용', '종류', '출처', '상태', '결과', '진행도', '만든시각', '시작시각', '끝난시각']);
@@ -452,7 +452,7 @@ test('setup: 탭 8개·머리글·처음 항목 9개, 두 번 실행해도 그�
   eq(s.rows('항목').length, 9);
   eq(s.rows('설정').length, 21);
   eq(s.rows('PC상태').length, 12);
-  eq(s.headers('항목').length, 10);
+  eq(s.headers('항목').length, 11);
 
   // 로그: 토큰은 '설정됨'만, 값은 절대 안 나옴
   ok(s.state.logs.some((l) => l.includes('SECRET_TOKEN: 설정됨')));
@@ -492,7 +492,7 @@ test('dashboard: 모양과 기본값', () => {
   eq(d.nextDailyReset, kst('2026-12-16T06:00:00'));
   eq(d.nextWeeklyReset, kst('2026-12-21T06:00:00'));
   eq(d.items.length, 9);
-  eq(Object.keys(d.items[0]).sort(), ['autoKey', 'cycle', 'desc', 'id', 'kind', 'order', 'title', 'town', 'trades']);
+  eq(Object.keys(d.items[0]).sort(), ['autoKey', 'cycle', 'desc', 'id', 'kind', 'order', 'place', 'title', 'town', 'trades']);
   eq(d.items.map((i) => [i.cycle, i.order]), [['매일', 0], ['매일', 1], ['매일', 2], ['매일', 3], ['매일', 4], ['매일', 5],
     ['매주', 0], ['매주', 1], ['매주', 2]]);
   eq(typeof d.items[0].order, 'number');
@@ -1451,15 +1451,16 @@ test('itemSave: 마을·교환 정보 저장, 형식 검사, 트레이시·말�
     { options: [], gold: 35000, times: 7 },
     { options: [], gold: null, times: 1 },
   ];
-  const it = good(s.api('itemSave', { item: { title: '델렌', desc: '', cycle: '매주', kind: '직접', autoKey: '', town: ' 이멘마하 ', trades } })).item;
+  const it = good(s.api('itemSave', { item: { title: '델렌', desc: '', cycle: '매주', kind: '직접', autoKey: '', town: ' 이멘마하 ', place: ' 잡화점 ', trades } })).item;
   const got = byTitle(s, '델렌');
   eq(got.town, '이멘마하');
+  eq(got.place, '잡화점');
   eq(good(s.api('itemSave', { item: { title: '마을 없음', desc: '', cycle: '매일', kind: '직접', autoKey: '' } })).item.town, '', '새 항목은 빈칸');
   eq(got.trades, trades);
   eq(s.rows('항목').find((r) => r['id'] === it.id)['마을'], '이멘마하');
   // 마을·교환을 안 보내면(예전 화면) 그대로 둠
   good(s.api('itemSave', { item: { id: it.id, title: '델렌 고침', desc: '', cycle: '매주', kind: '직접', autoKey: '' } }));
-  eq([byTitle(s, '델렌 고침').town, byTitle(s, '델렌 고침').trades], ['이멘마하', trades]);
+  eq([byTitle(s, '델렌 고침').town, byTitle(s, '델렌 고침').place, byTitle(s, '델렌 고침').trades], ['이멘마하', '잡화점', trades]);
   // 고치면서 교환을 빼면 칸이 빔
   good(s.api('itemSave', { item: { id: it.id, title: '델렌', desc: '', cycle: '매주', kind: '직접', autoKey: '', town: '이멘마하', trades: [] } }));
   eq(byTitle(s, '델렌').trades, []);
@@ -1474,6 +1475,7 @@ test('itemSave: 마을·교환 정보 저장, 형식 검사, 트레이시·말�
   bad([{ options: [[{ name: 'a', qty: 1 }]], times: 0 }], '횟수 0');
   bad(Array.from({ length: 11 }, () => ({ options: [], gold: 1 })), '10줄 넘음');
   err(s.api('itemSave', { item: { title: 'x', desc: '', cycle: '매일', kind: '직접', autoKey: '', town: 'x'.repeat(21) } }), 'bad_request', '마을 20자');
+  err(s.api('itemSave', { item: { title: 'x', desc: '', cycle: '매일', kind: '직접', autoKey: '', place: 'x'.repeat(21) } }), 'bad_request', '장소 20자');
   // 시트에서 교환 칸을 잘못 고쳤으면 빈 목록
   s.writeDirect('항목', s.rows('항목').findIndex((r) => r['id'] === it.id) + 2, { '교환': '{깨짐' });
   eq(byTitle(s, '델렌').trades, []);

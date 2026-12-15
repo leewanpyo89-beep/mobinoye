@@ -20,6 +20,8 @@ export interface Item {
   order: number;
   /** NPC가 있는 마을 (빈칸이면 마을 없음) */
   town: string;
+  /** 마을 안 장소 (예: 대장간, 잡화점. 빈칸 가능) */
+  place: string;
   /** 교환·구매 정보 (트레이시·말콤·코너는 서버가 설정 값으로 계산하므로 빈 목록) */
   trades: Trade[];
 }

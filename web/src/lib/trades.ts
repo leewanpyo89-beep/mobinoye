@@ -8,6 +8,7 @@ export function normalizeDashboard(d: Dashboard): Dashboard {
   const items = d.items.map((i) => ({
     ...i,
     town: typeof i.town === 'string' ? i.town : '',
+    place: typeof i.place === 'string' ? i.place : '',
     trades: Array.isArray(i.trades) ? i.trades : [],
   }));
   const pc = { ...d.pc, manualCook: Array.isArray(d.pc?.manualCook) ? d.pc.manualCook : [] };

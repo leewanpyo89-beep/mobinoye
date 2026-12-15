@@ -46,6 +46,7 @@
 ```ts
 Item = { id: string; title: string; desc: string; cycle: Cycle; kind: Kind; autoKey: string; order: number;
          town: string;                            // NPC가 있는 마을(빈칸 가능). 화면은 마을별로 묶음
+         place: string;                           // 마을 안 장소(대장간·잡화점 등, 빈칸 가능, 20자)
          trades: Trade[] }                        // 교환·구매 정보(트레이시·말콤·코너는 빈 목록: 설정 값으로 계산)
 Trade = { options: { name: string; qty: number }[][];   // 대신 낼 수 있는 재료 묶음('또는'), 비어 있으면 골드만
           gold: number|null;                     // 1회 골드(0 없음, null 가격 모름)
@@ -123,7 +124,7 @@ Prep = {
 |---|---|---|---|
 | `dashboard` | – | `Dashboard` 필드 전부 | 읽기만 |
 | `check` | `itemId`, `periodKey`, `op` | `{ check: CheckState }` | 아래 표 |
-| `itemSave` | `item: { id?, title, desc, cycle, kind, autoKey, town?, trades? }` | `{ item }` | id 없으면 새로 만듦(그 주기 맨 끝). 있으면 고침: 주기가 같으면 순서 유지, 주기가 바뀌면 새 주기 맨 끝 |
+| `itemSave` | `item: { id?, title, desc, cycle, kind, autoKey, town?, place?, trades? }` | `{ item }` | id 없으면 새로 만듦(그 주기 맨 끝). 있으면 고침: 주기가 같으면 순서 유지, 주기가 바뀌면 새 주기 맨 끝 |
 | `itemDelete` | `id` | `{}` | 삭제됨 칸에 시각 기록(되돌리기 가능) |
 | `itemRestore` | `id` | `{ item }` | 삭제됨 칸 비움 |
 | `itemReorder` | `cycle`, `ids: string[]` | `{}` | ids 순서대로 order 0,1,2… 다시 매김. 목록에 없는 항목은 뒤로 |
@@ -195,7 +196,7 @@ RollCall = {
 
 | 탭 | 머리글 |
 |---|---|
-| 항목 | id, 제목, 설명, 주기, 구분, 자동키, 순서, 삭제됨, 마을, 교환(Trade[] JSON) |
+| 항목 | id, 제목, 설명, 주기, 구분, 자동키, 순서, 삭제됨, 마을, 교환(Trade[] JSON), 장소 |
 | 체크 | 항목id, 기간키, 자동상태, 자동진행도, 자동메모, 자동시각, 직접상태, 직접시각 |
 | PC상태 | 키, 값 (키: 마지막보고, 게임실행, 커넥터상태, 현재작업id, 진행도, 마지막점호, 마지막점호성공, 감독관확인까지분, 실행기시작, 실행기id, 마지막오류, 직접요리) |
 | 명령 | id, 내용, 종류, 출처, 상태, 결과, 진행도, 만든시각, 시작시각, 끝난시각 |

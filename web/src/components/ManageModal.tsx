@@ -35,6 +35,7 @@ export function ManageModal({
   const [kind, setKind] = useState<Kind>('직접');
   const [autoKey, setAutoKey] = useState('');
   const [town, setTown] = useState('');
+  const [place, setPlace] = useState('');
   const [tradesText, setTradesText] = useState('');
 
   const resetForm = (item: Item | null) => {
@@ -45,6 +46,7 @@ export function ManageModal({
     setKind(item?.kind ?? '직접');
     setAutoKey(item?.autoKey ?? '');
     setTown(item?.town ?? '');
+    setPlace(item?.place ?? '');
     setTradesText(tradesToText(item?.trades ?? []));
   };
 
@@ -64,6 +66,7 @@ export function ManageModal({
       kind,
       autoKey: kind === '자동' ? autoKey : '',
       town: town.trim(),
+      place: place.trim(),
       trades: parsed.trades,
     };
     void actions.saveItem(draft).then((r) => {
@@ -121,6 +124,7 @@ export function ManageModal({
                     <div className="text-[12.5px] text-[#8A8F98] truncate">
                       {CYCLE_LABEL[item.cycle]}
                       {item.town ? ` · ${item.town}` : ''}
+                      {item.place ? ` ${item.place}` : ''}
                       {item.desc ? ` · ${item.desc}` : ''}
                     </div>
                   </div>
@@ -223,19 +227,35 @@ export function ManageModal({
               </div>
             </div>
 
-            <div>
-              <label htmlFor="mf-town" className="block text-[12.5px] text-[#8A8F98] mb-1.5">
-                마을 (같은 마을끼리 묶어 보여요)
-              </label>
-              <input
-                id="mf-town"
-                type="text"
-                maxLength={20}
-                value={town}
-                onChange={(e) => setTown(e.target.value)}
-                placeholder="예) 이멘마하"
-                className={INPUT}
-              />
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="mf-town" className="block text-[12.5px] text-[#8A8F98] mb-1.5">
+                  마을 (같은 마을끼리 묶음)
+                </label>
+                <input
+                  id="mf-town"
+                  type="text"
+                  maxLength={20}
+                  value={town}
+                  onChange={(e) => setTown(e.target.value)}
+                  placeholder="예) 이멘마하"
+                  className={INPUT}
+                />
+              </div>
+              <div>
+                <label htmlFor="mf-place" className="block text-[12.5px] text-[#8A8F98] mb-1.5">
+                  장소
+                </label>
+                <input
+                  id="mf-place"
+                  type="text"
+                  maxLength={20}
+                  value={place}
+                  onChange={(e) => setPlace(e.target.value)}
+                  placeholder="예) 대장간"
+                  className={INPUT}
+                />
+              </div>
             </div>
 
             {kind === '자동' && (

@@ -97,6 +97,11 @@ export function TaskRow({
               }`}
             >
               {item.title}
+              {item.place && (
+                <span className="inline-block ml-1.5 align-[1px] px-1.5 rounded-[4px] bg-[#1F2229] text-[11.5px] font-normal text-[#8A8F98]">
+                  {item.place}
+                </span>
+              )}
             </div>
             {sub && <div className="text-[12.5px] text-[#8A8F98] mt-0.5 break-words">{sub}</div>}
             {badge && !done && (

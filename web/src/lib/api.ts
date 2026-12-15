@@ -127,6 +127,7 @@ export interface ItemDraft {
   kind: Kind;
   autoKey: string;
   town: string;
+  place: string;
   trades: Trade[];
 }
 
