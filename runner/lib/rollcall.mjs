@@ -37,17 +37,6 @@ export function rollCallCommands(settings, extra = []) {
   return list;
 }
 
-export function rollCallPrompt(list) {
-  return [
-    '아래 마비노기 모바일 커넥터 명령을 위에서부터 하나씩 Bash 도구로 실행하세요.',
-    '- 명령은 글자 하나 바꾸지 말고 그대로 실행하세요. 따옴표·파이프·리다이렉트·다른 명령을 붙이지 마세요.',
-    '- 첫 명령(status)이 실패하면(종료 코드가 0이 아니면) 나머지는 실행하지 말고 멈추세요.',
-    '- 결과를 해석하거나 요약하지 마세요. 다 끝나면 "끝" 한 단어만 답하세요.',
-    '',
-    ...list.map((x) => x.cmd),
-  ].join('\n');
-}
-
 function parseJson(s) {
   if (typeof s !== 'string') return undefined;
   const t = s.trim();

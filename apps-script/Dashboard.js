@@ -1,7 +1,8 @@
-// 화면용 전체 상태(dashboard). 읽기만 한다.
+// 화면용 전체 상태(dashboard). 시트는 읽기만 한다(캐시에 '앱 열림'만 남김).
 
 function dashboard_() {
   var now = now_();
+  appSeenPut_();
   var items = listItems_();
   var mat = latestMaterials_();
   return {

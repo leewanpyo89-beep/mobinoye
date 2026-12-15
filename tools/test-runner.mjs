@@ -10,10 +10,12 @@ import { itemQueries, prepNames, rollCallCommands, buildRollCall, isPopup, sumIt
 import { CLI } from '../runner/lib/config.mjs';
 import { POLICY, STOP_COMMANDS, connectorFromCalls, parseSnapshot, prepRows, preparedText, snapshotCommands, summaryOf, tagLines } from '../runner/lib/jobs.mjs';
 import { decide } from '../runner/guard.cjs';
+import { ALIAS_RE, BUNDLE_LIMIT, aliasCalls, aliasOf, exactPrompt, exactSpec, guessSize, packGroups, sizeClass, splitBundle } from '../runner/lib/bundle.mjs';
+import { resultIsError } from '../runner/lib/claude.mjs';
 import { toastForConnector, toastForResult } from '../runner/lib/toast.mjs';
 import {
-  DEFAULT_LEVEL, blockText, buildPlan, classifyCall, completedPicks, connectorCmd, defaultBase, defaultLate, execLines, execPrompt, matchCalls,
-  parseRead, planReadCommands, planText, readTargets, recipeLookupCommands, recipesFromLookup, skillOrder, snapshotOf,
+  DEFAULT_LEVEL, blockText, buildPlan, classifyCall, completedPicks, connectorCmd, defaultBase, defaultLate, execLines, matchCalls,
+  parseRead, planReadCommands, planText, readTargets, recipeLookupCommands, recipesFromLookup, retryFirst, skillOrder, snapshotOf,
 } from '../runner/lib/plan.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -368,22 +370,21 @@ const p5 = buildPlan({ read: rd5, settings: { ...ST, laborLate: [{ name: '은합
 ok(!p5.lines.some((l) => l.key === 'alter:은합금괴'), '첫 번째 은합금괴는 재료 부족이라 안 넣음');
 ok(p5.lines.some((l) => l.key === 'alter:특수강괴' && l.step === 5), '특수강괴부터 가공');
 eq(defaultLate({ alter: rd5.alter }).map((x) => x.name), ['은합금괴', '특수강괴'], '후반 재료 기본값은 이름 하나씩');
-ok(execPrompt(p5.lines, rl).endsWith(rl[rl.length - 1].cmd), '실행 뒤에 다음 묶음 읽기');
+eq(exactSpec({ lines: p5.lines.map((l) => l.cmd), reads: rl.map((x) => x.cmd) }).commands.slice(-1), [rl[rl.length - 1].cmd], '실행 뒤에 다음 묶음 읽기');
 
 // 실행할 줄: 오래 걸리는 일 최대 2개, 낚시 뒤는 다음 묶음
 const ex = execLines(plan.lines);
 ok(ex.filter((l) => ['gather', 'craft', 'fish'].includes(l.kind)).length <= 2);
 eq(execLines([{ kind: 'fish' }, { kind: 'gather' }]).length, 1, '자동 낚시 뒤는 미룸');
 eq(execLines(Array.from({ length: 9 }, () => ({ kind: 'alter' }))).length, 6);
-ok(execPrompt(ex).includes(ex[0].cmd));
-ok(execPrompt(ex).includes('판단하지 말고'));
+ok(exactPrompt(exactSpec({ lines: ex.map((l) => l.cmd) }).order).includes('mbny 1'));
+ok(exactPrompt(exactSpec({ lines: ex.map((l) => l.cmd) }).order).includes('다른 명령이나 설명은 쓰지 마세요'));
 ok(planText(plan).startsWith('① 목재 가공 시설 가공품 받기'));
 eq(planText({ lines: [] }), '할 일이 없어요');
 eq(planText({ lines: [{ step: 5, text: 'a 가공 넣기' }, { step: 5, text: 'a 가공 넣기' }, { step: 6, text: 'b 채집' }] }), '⑤ a 가공 넣기 ×2 / ⑥ b 채집', '같은 줄은 ×N');
 // 같은 가공은 여러 후반 재료가 원해도 최대 3번
 const rd4 = { ...rd2, alter: [{ name: '은합금괴', ok: true, makes: 1, reason: '', missing: [] }, { name: '특급 A', ok: false, makes: 1, reason: 'not_enough_ingredient', missing: [{ name: '은합금괴', req: 10, own: 0 }] }, { name: '특급 B', ok: false, makes: 1, reason: 'not_enough_ingredient', missing: [{ name: '은합금괴', req: 10, own: 0 }] }] };
 eq(buildPlan({ read: rd4, settings: { ...ST, laborLate: [{ name: '특급 A', target: 5 }, { name: '특급 B', target: 5 }] }, need: [], now: 1000 }).lines.filter((l) => l.key === 'alter:은합금괴').length, 3);
-ok(/한 줄만/.test(execPrompt(ex)), '한 번에 한 줄');
 
 // 결과 분류: 노동 전체 멈춤은 팝업·로그아웃·가방 가득 참(+정령의 날개)뿐
 eq(classifyCall({ exitCode: 0, stdout: '{"result":"accepted"}' }).outcome, 'ok');
@@ -413,7 +414,13 @@ const mc3 = matchCalls([{ cmd: 'a' }, { cmd: 'a' }], [{ command: 'a', exitCode: 
 eq(mc3.map((x) => x.tries), [1, 1], '공격이 아니면 같은 명령은 다음 줄 것');
 eq(classifyCall({ exitCode: 0, stdout: ATK }).code, 'interrupted_by_attack');
 eq(blockText('interrupted_by_attack'), '공격받아 넘어짐');
-ok(execPrompt([{ cmd: 'x' }]).includes('interrupted_by_attack'), '다시 하라는 안내');
+// 넘어진 채집은 다음 묶음에서 오래 걸리는 일 중 맨 앞(받기·가공 넣기 바로 뒤)
+const rf = [{ key: 'collect:a', kind: 'collect' }, { key: 'alter:b', kind: 'alter' }, { key: 'craft:c', kind: 'craft' }, { key: 'gather:egg', kind: 'gather' }];
+eq(retryFirst(rf, 'gather:egg').map((l) => l.key), ['collect:a', 'alter:b', 'gather:egg', 'craft:c']);
+eq(retryFirst(rf, 'gather:none'), rf, '계획에 없으면 그대로');
+eq(retryFirst(rf, null), rf);
+eq(retryFirst([{ key: 'collect:a', kind: 'collect' }, { key: 'gather:egg', kind: 'gather' }], 'gather:egg').map((l) => l.key), ['collect:a', 'gather:egg']);
+ok(execLines(retryFirst([...rf, { key: 'gather:x', kind: 'gather' }], 'gather:egg')).some((l) => l.key === 'gather:egg'), '이번 묶음 실행 줄에 들어감');
 
 // 제작표 만들기
 const lk = recipeLookupCommands(['농어', '야채볶음', '상급 목재', '호박 수프']);
@@ -450,5 +457,79 @@ eq(toastForResult({ id: 'a', kind: '채집', text: '통나무 100개 캐와' }, 
 eq(toastForResult({ id: 'a', kind: '자유' }, '실패', '거절: 마비노기와 상관없는 요청이에요.'), null, '거절은 안 알림');
 eq(toastForResult({ id: 'a', kind: '점호' }, '실패', '실패: 팝업 확인 필요'), null, '연결 상태 알림과 겹치면 안 알림');
 eq(toastForResult({ id: 'L1', kind: '노동' }, '완료', '완료: 더 할 게 없어요 · 묶음 3개'), { title: '노동 끝', body: '완료: 더 할 게 없어요 · 묶음 3개', key: 'labor-L1', repeatMs: 3 * 3_600_000 });
+
+// ---------- 번호 명령(mbny): 정해진 일을 한 응답에 몰아 부르기 ----------
+eq(sizeClass(CLI + ' get_items'), 'get_items');
+eq(sizeClass(CLI + ' get_items ' + B('{"name":"통나무"}')), 'get_items+');
+eq(sizeClass('이상한 명령 a b'), 'etc');
+eq(guessSize(CLI + ' get_items'), 130_000, '처음 보는 가방 전체는 크게');
+eq(guessSize(CLI + ' get_items', { get_items: 50_000 }), 65_000, '본 크기 + 30%');
+eq(guessSize(CLI + ' get_currencies', { get_currencies: 100 }), 2_000, '아주 작아도 2000');
+const rdc = planReadCommands({ withGather: true, withMissions: true, craftNames: ['야채볶음'], useNames: ['목재'] }).map((x) => x.cmd);
+const grp = packGroups(rdc);
+eq(grp.flat(), rdc.map((_, i) => i), '순서 그대로 빠짐없이');
+eq(grp[0], [0], '가방 전체(get_items)는 혼자');
+ok(grp.every((g) => g.length === 1 || g.reduce((a, i) => a + guessSize(rdc[i]), 0) <= BUNDLE_LIMIT), '묶음마다 한도 안');
+ok(grp.length < rdc.length, '작은 것은 묶음');
+eq(packGroups([]), []);
+const sp = exactSpec({ lines: ['L1', 'L2'], reads: rdc });
+eq(sp.commands, ['L1', 'L2', ...rdc]);
+eq(sp.order.slice(0, 2), [{ name: '1', idx: [0] }, { name: '2', idx: [1] }], '실행 줄은 하나씩');
+ok(sp.order.slice(2).every((o, j) => o.name === 'r' + (j + 1)), '읽기는 r1, r2…');
+eq(sp.order.slice(2).flatMap((o) => o.idx), rdc.map((_, i) => i + 2));
+ok(/^[a-z0-9]{12}$/.test(sp.policy.nonce) && sp.policy.once === true);
+ok(exactSpec({ reads: ['a'] }).policy.nonce !== exactSpec({ reads: ['a'] }).policy.nonce, '작업마다 새 nonce');
+const prm = exactPrompt(sp.order);
+ok(prm.includes('한 응답') && prm.split('\n').filter((l) => ALIAS_RE.test(l)).length === sp.order.length, '번호만 적음');
+ok(!prm.includes(CLI), '긴 명령은 안 보여 줌');
+ok(exactPrompt(sp.order, { oneShot: false }).includes('하나씩'));
+eq(aliasOf('mbny 2', sp.policy), { name: '2', idx: [1] });
+eq(aliasOf(' mbny r1 ', sp.policy).name, 'r1');
+eq(aliasOf('mbny 9', sp.policy), null);
+eq(aliasOf('mbny 1; ls', sp.policy), null);
+eq(aliasOf('mbny 1', { mode: 'exact', commands: ['x'] }), null, '번호 없는 정책');
+// 결과 나누기: 명령마다 끝 표시 '@@MBNY <nonce> <번호> <종료코드>@@'
+const nz = 'abc123def456';
+const btxt = `{"a":1}\n@@MBNY ${nz} 2 0@@\n{"error":"x"}\n@@MBNY ${nz} 3 1@@\n{"cut`;
+eq(splitBundle(btxt, nz), [{ i: 2, exitCode: 0, stdout: '{"a":1}' }, { i: 3, exitCode: 1, stdout: '{"error":"x"}' }], '표시가 없는(잘린) 끝은 빠짐');
+eq(splitBundle(btxt, 'zzzzzz999999'), [], '다른 nonce는 무시');
+eq(splitBundle(btxt, 'a b'), [], '이상한 nonce');
+eq(splitBundle(`@@MBNY ${nz} 0 5@@`, nz), [{ i: 0, exitCode: 5, stdout: '' }], '출력 없이 로그아웃(5)');
+const pol2 = { mode: 'exact', commands: ['c0', 'c1', 'c2', 'c3'], aliases: { r1: [2, 3] }, nonce: nz };
+eq(aliasCalls({ name: 'r1', idx: [2, 3] }, pol2, { text: btxt, startedAt: 1, endedAt: 9 }).map((c) => [c.command, c.ok, c.exitCode, c.stdout, c.denied]),
+  [['c2', true, 0, '{"a":1}', false], ['c3', false, 1, '{"error":"x"}', false]]);
+eq(aliasCalls({ name: '1', idx: [0] }, pol2, { text: btxt, startedAt: 1, endedAt: 9 }), [], '다른 번호의 표시는 안 씀');
+// max-turns 1 작업은 '한도까지 했음'이 정상 끝
+eq(resultIsError({ type: 'result', subtype: 'error_max_turns', is_error: true }, 1), false);
+eq(resultIsError({ type: 'result', subtype: 'error_max_turns', is_error: true }, 0), true);
+eq(resultIsError({ type: 'result', subtype: 'success', is_error: false }, 0), false);
+eq(resultIsError({ type: 'result', subtype: 'error_during_execution', is_error: true }, 1), true);
+// 감시 훅: 번호 → 정해진 명령 + 끝 표시(셸 내장 echo만), 번호마다 한 번만
+const ad = fs.mkdtempSync(path.join(os.tmpdir(), 'mobinoye-alias-'));
+const apol = path.join(ad, 'policy.json');
+const asp = exactSpec({ lines: [CLI + ' stop_action'], reads: [list[1].cmd, list[2].cmd] });
+fs.writeFileSync(apol, JSON.stringify(asp.policy));
+const ag = (command) => {
+  const p = spawnSync(process.execPath, [path.join(root, 'runner', 'guard.cjs'), apol], { input: JSON.stringify({ tool_name: 'Bash', tool_input: { command } }), encoding: 'utf8' });
+  if (p.status !== 0) return { code: p.status };
+  const h = JSON.parse(p.stdout).hookSpecificOutput;
+  return { d: h.permissionDecision, cmd: h.updatedInput && h.updatedInput.command, why: h.permissionDecisionReason };
+};
+const n1 = asp.policy.nonce;
+eq(ag('mbny 1'), { d: 'allow', cmd: `${CLI} stop_action; echo "@@MBNY ${n1} 0 $?@@"`, why: '허용된 커넥터 명령' });
+eq(ag('mbny r1').cmd, `${list[1].cmd}; echo "@@MBNY ${n1} 1 $?@@"; ${list[2].cmd}; echo "@@MBNY ${n1} 2 $?@@"`, '읽기는 셸 한 번에 이어서');
+eq(ag('mbny 1').d, 'deny', '같은 번호 두 번째는 거절');
+ok(/한 번만/.test(ag('mbny r1').why));
+for (const bad of ['mbny 2', 'mbny 1; ls', 'mbny  1', 'MBNY 1', 'mbny r1 && ls', 'mbny ../x', list[1].cmd + '; ls']) eq(ag(bad).d, 'deny', bad);
+eq(ag(list[1].cmd).d, 'deny', '번호 명령 작업에서는 긴 명령을 직접 못 씀(번호마다 한 번만 지키려고)');
+const decA = (pol, command, once = () => true) => decide({ tool_name: 'Bash', tool_input: { command } }, pol, { once }).ok;
+eq(decA({ ...asp.policy, nonce: undefined }, 'mbny 1'), false, 'nonce 없음');
+eq(decA({ ...asp.policy, nonce: 'A B' }, 'mbny 1'), false, '이상한 nonce');
+eq(decA({ mode: 'exact', commands: ['echo $(id)'], aliases: { 1: [0] }, nonce: 'abcdef123456' }, 'mbny 1'), false, '셸 특수문자가 든 명령은 안 바꿈');
+eq(decA({ mode: 'exact', commands: ['a'], aliases: { 1: [5] }, nonce: 'abcdef123456' }, 'mbny 1'), false, '없는 명령을 가리킴');
+eq(decA({ ...asp.policy, once: false }, 'mbny 1', () => false), true, 'once가 아니면 몇 번이든');
+eq(decide({ tool_name: 'Bash', tool_input: { command: 'mbny 1' } }, asp.policy).ok, false, '한 번만인지 확인 못 하면 거절');
+eq(decide({ tool_name: 'Bash', tool_input: { command: 'mbny 1', run_in_background: true } }, asp.policy, { once: () => true }).ok, false, '백그라운드 거절');
+fs.rmSync(ad, { recursive: true, force: true });
 
 console.log(`실행기 테스트: 확인 ${n}개 모두 통과`);

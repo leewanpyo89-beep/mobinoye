@@ -89,16 +89,6 @@ export function planReadCommands({ withGather = false, withMissions = true, craf
   return list;
 }
 
-export function readPrompt(list) {
-  return [
-    '아래 커넥터 명령을 위에서부터 하나씩 Bash로 그대로 실행하세요.',
-    '- Bash 한 번에 명령 한 줄만 넣으세요(여러 줄을 한 번에 넣으면 거절돼요). 글자를 바꾸지 마세요.',
-    '- 결과는 해석하지 말고, 다 끝나면 "끝"만 답하세요.',
-    '',
-    ...list.map((x) => x.cmd),
-  ].join('\n');
-}
-
 function craftRecipes(v) {
   const b = unwrap(v);
   const items = b && Array.isArray(b.items) ? b.items : [];
@@ -605,21 +595,20 @@ export function execLines(lines, { maxLong = 2, maxAlter = 6 } = {}) {
   return out;
 }
 
-/** 채집 중 공격받아 넘어지면(예: 달걀 채집 중 수탉) 같은 줄을 바로 다시 실행: 한 줄에 최대 이만큼 */
+/** 채집 중 공격받아 넘어지면(예: 달걀 채집 중 수탉) 다음 묶음에서 그 채집부터 다시. 연달아 이만큼 넘어지면 30분 쉼 */
 export const ATTACK_TRIES = 3;
 
-/** 실행 지시문. reads: 끝나고 이어서 읽을 상태(다음 묶음용) */
-export function execPrompt(lines, reads = []) {
-  return [
-    '[모비노예 노동 실행] 아래 커넥터 명령을 위에서부터 하나씩 Bash로 글자 그대로 실행하세요.',
-    '- Bash 한 번에 명령 한 줄만 넣으세요(여러 줄을 한 번에 넣으면 거절돼요).',
-    '- 무엇을 할지 판단하지 말고, 명령을 바꾸거나 더하지 마세요. 결과가 실패여도 다음 줄로 넘어가세요.',
-    `- 단, 결과에 interrupted_by_attack(공격받아 넘어짐)이 있으면 같은 명령을 바로 다시 실행하세요(한 줄에 최대 ${ATTACK_TRIES}번). 그래도 안 되면 다음 줄로.`,
-    '- 결과는 해석하지 말고, 다 끝나면 "끝"만 답하세요.',
-    '',
-    ...lines.map((l) => l.cmd),
-    ...reads.map((x) => x.cmd),
-  ].join('\n');
+/**
+ * 다시 할 줄(key)을 오래 걸리는 일 중 맨 앞으로: 받기·가공 넣기 같은 빠른 줄 바로 뒤.
+ * 계획에 그 줄이 없으면(이제 필요 없음) 그대로. 새 배열을 돌려준다.
+ */
+export function retryFirst(lines, key) {
+  const i = key ? lines.findIndex((l) => l.key === key) : -1;
+  if (i < 0) return lines;
+  const rest = lines.filter((_, k) => k !== i);
+  const at = rest.findIndex((l) => l.kind === 'gather' || l.kind === 'craft' || l.kind === 'fish');
+  rest.splice(at < 0 ? rest.length : at, 0, lines[i]);
+  return rest;
 }
 
 // ---------- 실행 결과 ----------

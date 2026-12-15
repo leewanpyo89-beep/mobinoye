@@ -1,5 +1,5 @@
 // dashboard 받아오기·새로고침·낙관적 변경
-// - 화면이 보일 때 30초, 가려지면 5분마다. 다시 보이면 바로 한 번. 변경 요청 직후에도 한 번.
+// - 화면이 보일 때 30초(지시 대기 2초, 짧은 일 진행 3초, 노동 진행 10초), 가려지면 5분마다. 다시 보이면 바로 한 번. 변경 요청 직후에도 한 번.
 // - 변경은 화면에 먼저 반영하고, 실패하면 되돌린 뒤 토스트.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, errorText, fetchDashboard } from '../lib/api';
@@ -8,9 +8,11 @@ import { loadCache, saveCache, type Conn } from '../lib/storage';
 import type { Dashboard } from '../lib/types';
 
 const VISIBLE_MS = 30_000;
-/** 대기 중인 지시가 있으면 자주(실행기가 집어 가는 걸 바로 보이게), 진행 중이면 조금 덜 자주 */
-const WAITING_MS = 4_000;
+/** 대기 중인 지시가 있으면 자주(실행기가 집어 가는 걸 바로 보이게). 진행 중인 짧은 일(점호·수거·채집·명령창·퇴근)도 자주, 노동·교환 준비는 덜 자주 */
+const WAITING_MS = 2_000;
+const RUNNING_SHORT_MS = 3_000;
 const RUNNING_MS = 10_000;
+const LONG_KINDS: readonly string[] = ['노동', '준비'];
 const HIDDEN_MS = 5 * 60_000;
 
 export type AuthErrorCode = 'forbidden' | 'no_token_config';
@@ -76,9 +78,11 @@ export function useDashboard({ conn, initial, onAuthError, onError }: Options) {
         ? HIDDEN_MS
         : cmds.some((c) => c.status === '대기')
           ? WAITING_MS
-          : cmds.some((c) => c.status === '진행')
-            ? RUNNING_MS
-            : VISIBLE_MS;
+          : cmds.some((c) => c.status === '진행' && !LONG_KINDS.includes(c.kind))
+            ? RUNNING_SHORT_MS
+            : cmds.some((c) => c.status === '진행')
+              ? RUNNING_MS
+              : VISIBLE_MS;
     timer.current = setTimeout(() => void refreshRef.current(), ms);
   }, []);
 

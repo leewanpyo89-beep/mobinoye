@@ -1317,6 +1317,20 @@ test('runnerPoll: 대기 지시가 생겼는지만 가볍게 (퇴근 > 대기 > 
   eq(poll(), { waiting: false, stopWaiting: false });
 });
 
+test('runnerPoll appActive: 대시보드를 읽거나 지시를 넣으면 2분 동안 앱 열림', () => {
+  const s = ready();
+  const active = () => good(s.api('runnerPoll', {})).appActive;
+  eq(active(), false, '처음엔 닫힘');
+  good(s.api('dashboard'));
+  eq(active(), true, '대시보드를 읽으면 열림');
+  s.clock.now += 119_000;
+  eq(active(), true, '2분 안');
+  s.clock.now += 2_000;
+  eq(active(), false, '2분 지나면 닫힘');
+  addCmd(s, 'cmd-roll-09', '점호');
+  eq(active(), true, '지시를 넣어도 열림');
+});
+
 test('runnerWork: 실행기 작업분 재료 차이를 기준값 탭에, 판정에서 뺌', () => {
   const s = ready();
   const snap = (logs, hide, gold) => ({ items: { '통나무': logs, '생가죽': hide, '상급 생가죽': 11, '상급 생가죽+': 20 }, gold });

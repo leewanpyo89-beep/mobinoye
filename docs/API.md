@@ -132,13 +132,13 @@ Prep = {
 
 | action | 인자 | 결과 | 동작 |
 |---|---|---|---|
-| `dashboard` | – | `Dashboard` 필드 전부 | 읽기만 |
+| `dashboard` | – | `Dashboard` 필드 전부 | 시트는 읽기만. 캐시에 2분짜리 '앱 열림' 표시(아래 `runnerPoll`의 `appActive`) |
 | `check` | `itemId`, `periodKey`, `op` | `{ check: CheckState }` | 아래 표 |
 | `itemSave` | `item: { id?, title, desc, cycle, kind, autoKey, town?, place?, trades? }` | `{ item }` | id 없으면 새로 만듦(그 주기 맨 끝). 있으면 고침: 주기가 같으면 순서 유지, 주기가 바뀌면 새 주기 맨 끝 |
 | `itemDelete` | `id` | `{}` | 삭제됨 칸에 시각 기록(되돌리기 가능) |
 | `itemRestore` | `id` | `{ item }` | 삭제됨 칸 비움 |
 | `itemReorder` | `cycle`, `ids: string[]` | `{}` | ids 순서대로 order 0,1,2… 다시 매김. 목록에 없는 항목은 뒤로 |
-| `command` | `id`(앱이 만든 uuid), `kind`, `text`, `source` | `{ command }` | 명령 탭에 `대기`로 추가. 같은 id가 있으면 그걸 돌려줌(두 번 눌러도 하나). `점호`·`수거`는 같은 종류가 `대기` 중이면 새로 만들지 않고 그걸 돌려줌. `퇴근`을 넣으면 `대기` 중인 `노동`·`채집`은 `취소`(결과 '퇴근으로 취소됐어요.'). text는 500자까지 |
+| `command` | `id`(앱이 만든 uuid), `kind`, `text`, `source` | `{ command }` | 명령 탭에 `대기`로 추가('앱 열림' 표시도). 같은 id가 있으면 그걸 돌려줌(두 번 눌러도 하나). `점호`·`수거`는 같은 종류가 `대기` 중이면 새로 만들지 않고 그걸 돌려줌. `퇴근`을 넣으면 `대기` 중인 `노동`·`채집`은 `취소`(결과 '퇴근으로 취소됐어요.'). text는 500자까지 |
 | `commandCancel` | `id` | `{ command }` | `대기`일 때만 `취소`로. 아니면 그대로 돌려줌 |
 | `settingsSave` | `settings: Partial<Settings>` | `{ settings }` | 아는 키만, 숫자는 숫자로. remoteUrl은 `https://`만 허용(아니면 bad_request) |
 | `pairStart` | – | `{ code, expiresAt }` | 폰 연결용 일회용 코드(8자, 5분) 발급 |
@@ -161,6 +161,7 @@ Prep = {
 | action | 인자 | 결과 | 동작 |
 |---|---|---|---|
 | `runnerSync` | `runnerId`, `startedAt`, `claim`, `holding?: string[]`, `status: { gameRunning, connector, currentCmdId, progress, popupMinutes, lastError, manualCook?, planNow?, planNext?, blocked? }` | `{ command: Command\|null, settings, serverNow, stopWaiting, memos: string[]\|null, prep: { names, need: {name, need}[] }\|null }` | PC상태 탭에 상태 기록(마지막보고=서버 시각). `claim=true`(실행기가 다음 지시를 받을 수 있음)면 남아 있던 `진행` 지시는 `실패`로 닫고(단 `holding`에 있는 id = 실행기가 이어서 하는 노동은 그대로), `대기` 중 다음 지시를 `진행`으로 바꿔 돌려준다. `stopWaiting`: `퇴근`이 `대기` 중인지(실행 중인 작업을 멈추라는 신호). `memos`: 돌려준 지시가 `노동`·`준비`·`자유`면 메모 탭에서 사용 칸이 빈 최근 메모 40개. `prep`: 돌려준 지시가 `점호`·`노동`·`준비`·`자유`이거나 `holding`이 있으면 교환 준비물 이름·필요 수. `manualCook`(보냈을 때만)은 PC상태 `직접요리`에, `planNow`·`planNext`·`blocked`(보냈을 때만)는 `지금할일`·`다음할일`·`막힌일`(줄바꿈으로 나눔)에 씀 |
+| `runnerPoll` | – | `{ waiting, stopWaiting, appActive }` | 시트를 안 읽고 캐시만 봄(캐시에 없으면 시트로 셈). `waiting`: `대기` 지시가 있는지, `stopWaiting`: `퇴근`이 `대기` 중인지, `appActive`: 2분 안에 앱이 `dashboard`를 읽었거나 지시를 넣었는지(실행기는 이때 1.5초, 아니면 5초마다 확인) |
 | `runnerProgress` | `id`, `progress`(60자) | `{ command }` | 진행 중인 지시와 PC상태의 진행도 |
 | `runnerResult` | `id`, `status`(`완료`\|`실패`), `result`(500자), `rollCall?` | `{ command, applied }` | `진행`인 지시만 끝냄. 점호 자료가 있으면 지시가 없어도 반영(아래). 마지막점호(시도)·마지막점호성공(읽은 시각) 기록 |
 | `runnerEnqueueAuto` | `id` | `{ command, added }` | 출처 `자동` 점호 넣기. 점호가 `대기`·`진행` 중이면 안 넣음(실행기가 1시간마다·05:40) |
@@ -174,7 +175,8 @@ Prep = {
 - 가방 개수만 센다(창고는 없는 셈). 교환용 몫(필요 수)은 레벨업·다른 제작·가공에 쓰지 않는다. 기본 재료는 최대 보유량에 닿으면 안 캐고, 같은 재료를 두 묶음 넘게 연달아 캐지 않는다.
 - 막히면 다음 줄로: 재료가 모자라면 그 재료 구하기를 앞에 끼워 넣는다. 레벨·시설 레벨·도구·레시피로 막힌 일은 이유를 기록하고 `laborBlockHours`시간 쉰다. 노동 전체를 멈추는 건 1시간 팝업, 로그아웃·게임 꺼짐, Claude 사용량 한도, 가방 가득 참(overweight)뿐.
 - 교환 물품 제작표에 없는 교환 물품은 커넥터의 제작·가공·채집 조회로 찾아 `laborRecipes`에 더한다(재료도 3단계까지). 어디에도 없으면 `직접`(곳간 '직접 요리 필요'). 농어 같은 물고기는 자동 낚시(`laborFishMin`분 기다렸다가 멈춤).
-- 빠르게: 묶음 실행이 끝나면 같은 Claude가 다음 묶음용 상태도 이어서 읽는다(Claude를 묶음당 한 번). 레시피·재료 사용처 조회는 6시간, 미션은 20분 저장해 두고 다시 쓴다. 가공품 받기는 시설마다 완료된 가공품 이름으로 부르고, 같은 이름 가공이 여럿이면 커넥터가 실행하는 첫 번째 기준으로 판단한다.
+- 빠르게: 정해진 일(점호·상태 읽기·제작표 찾기·재료 읽기·노동 실행·멈추기)은 번호 명령으로 한다. Claude는 `mbny 1`·`mbny r1`처럼 번호만 한 응답에 몰아 부르고(`--max-turns 1`, 결과는 실행기가 직접 읽어 끝 답이 없음), 감시 훅이 번호를 실행기가 정한 커넥터 명령으로만 바꿔 실행한다(번호마다 한 번만, 읽기는 출력 크기에 맞춰 셸 한 번에 묶음, 명령마다 끝 표시로 결과를 나눔). 빠진 번호는 두 번까지 다시, 하나도 못 부르면 예전 방식(하나씩)으로. 다음 작업용 Claude를 미리 켜 두고, 작업분 기록·상태 보고는 기다리지 않고 뒤에서 보낸다. 노동 중에는 묶음 사이에 `runnerPoll`만 보고 대기 지시가 있을 때만 접수한다. 채집 중 공격받아 넘어지면(`interrupted_by_attack`) 다음 묶음에서 그 채집부터 다시 하고, 연달아 3번이면 30분 쉰다.
+- 묶음 실행이 끝나면 같은 Claude가 다음 묶음용 상태도 이어서 읽는다(Claude를 묶음당 한 번). 레시피·재료 사용처 조회는 6시간, 미션은 20분 저장해 두고 다시 쓴다. 가공품 받기는 시설마다 완료된 가공품 이름으로 부르고, 같은 이름 가공이 여럿이면 커넥터가 실행하는 첫 번째 기준으로 판단한다.
 - 명령창 글에 '노동 계획'이 들어 있으면 실행하지 않고 지금 상태로 만든 할 일 목록만 결과로 돌려준다.
 - 감독관 팝업까지 10분 안 남으면 새 묶음을 열지 않고 쉰다. 가방 무게는 미리 따지지 않는다(결과에 표시만).
 - 노동·교환 준비가 끝나면 결과에 `준비한 것: 야채볶음 2, 통나무 40 · 가방 92%` 한 줄(가방에서 늘어난 교환 준비물).

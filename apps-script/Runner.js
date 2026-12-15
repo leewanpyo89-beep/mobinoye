@@ -278,7 +278,7 @@ function recentMemos_(n) {
 }
 
 // ---------- 가벼운 확인(runnerPoll) ----------
-// 실행기는 5초마다 runnerPoll로 '대기 지시가 생겼는지'만 본다(시트를 안 읽고 CacheService만).
+// 실행기는 5초마다(앱이 열려 있으면 1.5초마다) runnerPoll로 '대기 지시가 생겼는지'만 본다(시트를 안 읽고 CacheService만).
 // 표시: 'stop'(퇴근 대기) > 'wait'(다른 대기) > 'none'. 지시를 넣을 때 올리고, runnerSync가 시트로 다시 맞춘다.
 var RUNNER_FLAG_KEY_ = 'mbny.runner.flag';
 var RUNNER_FLAG_TTL_SEC_ = 21600;
@@ -311,7 +311,27 @@ function runnerFlagRaise_(isStop) {
   }
 }
 
-/** runnerPoll: { waiting, stopWaiting } (캐시에 없으면 시트를 읽어 셈, 이때는 캐시에 안 씀) */
+// 앱이 열려 있는지: 대시보드를 읽거나 지시를 넣으면 2분 동안 '열림'. 실행기는 이때 더 자주(1.5초) 확인한다.
+var APP_SEEN_KEY_ = 'mbny.app.seen';
+var APP_SEEN_TTL_SEC_ = 120;
+
+function appSeenPut_() {
+  try {
+    CacheService.getScriptCache().put(APP_SEEN_KEY_, '1', APP_SEEN_TTL_SEC_);
+  } catch (e) {
+    // 캐시가 안 되면 실행기는 보통 간격(5초)으로 확인
+  }
+}
+
+function appSeen_() {
+  try {
+    return CacheService.getScriptCache().get(APP_SEEN_KEY_) === '1';
+  } catch (e) {
+    return false;
+  }
+}
+
+/** runnerPoll: { waiting, stopWaiting, appActive } (캐시에 없으면 시트를 읽어 셈, 이때는 캐시에 안 씀) */
 function runnerPoll_() {
   var flag = null;
   try {
@@ -320,5 +340,5 @@ function runnerPoll_() {
     flag = null;
   }
   if (flag !== 'none' && flag !== 'wait' && flag !== 'stop') flag = waitingFlag_(openTable_(TAB_COMMANDS_, false));
-  return { waiting: flag !== 'none', stopWaiting: flag === 'stop' };
+  return { waiting: flag !== 'none', stopWaiting: flag === 'stop', appActive: appSeen_() };
 }

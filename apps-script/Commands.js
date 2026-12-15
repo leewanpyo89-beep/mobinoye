@@ -95,6 +95,7 @@ function commandAction_(b) {
     '결과': '', '진행도': '', '만든시각': kstText_(now), '시작시각': '', '끝난시각': ''
   }])[0];
   runnerFlagRaise_(kind === '퇴근');
+  appSeenPut_();
   return { command: commandFromRow_(t, added) };
 }
 

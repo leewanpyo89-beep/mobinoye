@@ -6,8 +6,29 @@ export class ApiError extends Error {
   }
 }
 
-export function makeApi(url, token) {
+/** 느린 요청으로 보는 시간(ms): 가벼운 확인(runnerPoll)은 더 길게 */
+const SLOW_MS = { runnerPoll: 3000 };
+const SLOW_DEFAULT_MS = 1500;
+
+/** opts.onSlow(action, ms): 느린 요청 알림(시간 기록용, 인자·주소는 안 넘김) */
+export function makeApi(url, token, { onSlow } = {}) {
   return async function call(action, args = {}, timeoutMs = 60_000) {
+    const t0 = Date.now();
+    try {
+      return await send(action, args, timeoutMs);
+    } finally {
+      const ms = Date.now() - t0;
+      if (onSlow && ms > (SLOW_MS[action] || SLOW_DEFAULT_MS)) {
+        try {
+          onSlow(action, ms);
+        } catch {
+          /* 무시 */
+        }
+      }
+    }
+  };
+
+  async function send(action, args, timeoutMs) {
     let res;
     try {
       res = await fetch(url, {
@@ -29,5 +50,5 @@ export function makeApi(url, token) {
     }
     if (!j || j.ok !== true) throw new ApiError(j && j.error ? j.error : 'unknown', (j && j.message) || '서버 오류');
     return j;
-  };
+  }
 }

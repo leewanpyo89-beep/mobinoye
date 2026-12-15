@@ -56,10 +56,6 @@ export function snapshotCommands(settings, extra = []) {
   return list;
 }
 
-export function snapshotPrompt(list) {
-  return ['아래 커넥터 명령을 위에서부터 하나씩 Bash로 그대로 실행하세요. 글자를 바꾸지 말고, 결과는 해석하지 말고, 다 끝나면 "끝"만 답하세요.', '', ...list.map((x) => x.cmd)].join('\n');
-}
-
 function parseJson(s) {
   try {
     return JSON.parse(String(s).trim());
@@ -130,7 +126,6 @@ export function preparedText(prep, first, last) {
 }
 
 export const STOP_COMMANDS = [`${CLI} stop_action`];
-export const STOP_PROMPT = `Bash로 ${CLI} stop_action 을 그대로 한 번 실행하고 "끝"만 답하세요. 결과가 오류여도 다시 하지 마세요.`;
 
 export function collectPrompt() {
   return [
