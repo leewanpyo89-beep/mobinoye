@@ -8,6 +8,9 @@ import type { Dashboard } from '../lib/types';
 const INPUT =
   'w-full min-h-[44px] bg-[#0B0C0E] border border-[#242730] rounded px-3 text-[14px] text-[#EDEDEF] placeholder-[#5C616B] outline-none focus:border-[#4B5160]';
 
+/** 화면에 ●로만 보이게 (캡처해도 비밀값이 안 보이게, 비밀번호 저장 창도 안 뜨게 type=password는 쓰지 않음) */
+const HIDDEN_TEXT = '[-webkit-text-security:disc]';
+
 function connectError(e: unknown): string {
   if (e instanceof ApiError) {
     if (e.code === 'forbidden') return '토큰이 맞지 않아요';
@@ -154,16 +157,16 @@ export function ConnectScreen({
           <label htmlFor="cn-code" className="block text-[12.5px] text-[#8A8F98] mb-1.5">
             연결 코드
           </label>
-          <textarea
+          <input
             id="cn-code"
+            type="text"
             value={code}
             onChange={(e) => setCode(e.target.value)}
-            rows={3}
             autoComplete="off"
             autoCapitalize="off"
             spellCheck={false}
             placeholder="MBNY1.…"
-            className={`${INPUT} py-2.5 resize-none font-mono text-[12.5px] break-all`}
+            className={`${INPUT} ${HIDDEN_TEXT} font-mono text-[12.5px]`}
           />
           <p className="mt-1.5 text-[12.5px] leading-relaxed text-[#5C616B]">
             PC에서 tools/connect-code.ps1을 실행하면 연결 코드가 클립보드에 들어가요. 폰은 설정의 [QR 만들기]로 연결하는 게
@@ -187,14 +190,14 @@ export function ConnectScreen({
               </label>
               <input
                 id="cn-url"
-                type="url"
+                type="text"
                 inputMode="url"
                 autoComplete="off"
                 spellCheck={false}
                 value={apiUrl}
                 onChange={(e) => setApiUrl(e.target.value)}
                 placeholder="https://script.google.com/macros/s/…/exec"
-                className={INPUT}
+                className={`${INPUT} ${HIDDEN_TEXT}`}
               />
             </div>
             <div>
@@ -203,12 +206,12 @@ export function ConnectScreen({
               </label>
               <input
                 id="cn-token"
-                type="password"
+                type="text"
                 autoComplete="off"
                 spellCheck={false}
                 value={token}
                 onChange={(e) => setToken(e.target.value)}
-                className={INPUT}
+                className={`${INPUT} ${HIDDEN_TEXT}`}
               />
             </div>
           </div>
