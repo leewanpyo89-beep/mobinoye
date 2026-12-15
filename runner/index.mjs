@@ -25,7 +25,7 @@ import {
   parseSnapshot, preparedText, rulesSystem, snapshotCommands, snapshotPrompt, summaryOf, tagLines,
 } from './lib/jobs.mjs';
 import {
-  DEFAULT_LEVEL, blockText, buildPlan, classifyCall, defaultBase, defaultLate, execLines, execPrompt, matchCalls,
+  DEFAULT_LEVEL, isFood, blockText, buildPlan, classifyCall, defaultBase, defaultLate, execLines, execPrompt, matchCalls,
   parseRead, planReadCommands, planText, readPrompt, readTargets, recipeLookupCommands, recipesFromLookup, snapshotOf,
 } from './lib/plan.mjs';
 
@@ -570,8 +570,10 @@ async function ensureRecipes(settings, need, read, cmdId, kind) {
     }
   }
   for (const k of Object.keys(fill)) if (patch[k] && out[k] && out[k].length) state.defaults[k] = true;
-  // 커넥터로 못 만드는 교환 요리 → 곳간에 '직접 요리 필요'
-  const manual = (out.laborRecipes || []).filter((r) => r && r.how === '직접' && need.some((n) => n.name === r.name)).map((r) => r.name);
+  // 커넥터로 못 만드는 교환 요리(가방에 모자란 것만) → 곳간에 '직접 요리 필요'
+  const manual = (out.laborRecipes || [])
+    .filter((r) => r && r.how === '직접' && isFood(r.name, read.cats) && need.some((n) => n.name === r.name && (read.bag[r.name] || 0) < n.need))
+    .map((r) => r.name);
   state.manualCook = manual.slice(0, 10);
   saveState();
   return out;
@@ -607,6 +609,7 @@ async function doPlanPreview(cmd, settings, gameRunning) {
   const bag = typeof read.bagPct === 'number' ? ` · 가방 ${read.bagPct}%` : '';
   const extra = [];
   if (plan.manual.length) extra.push('직접 요리 필요: ' + plan.manual.join(', '));
+  if (plan.buy.length) extra.push('직접 구할 것: ' + plan.buy.join(', '));
   if (plan.unknown.length) extra.push('만드는 법 모름: ' + plan.unknown.join(', '));
   return { status: '완료', result: `노동 계획: ${planText(plan, 8)}${bl.length ? ' · 막힌 일: ' + bl.join(', ') : ''}${extra.length ? ' · ' + extra.join(' · ') : ''}${bag}` };
 }

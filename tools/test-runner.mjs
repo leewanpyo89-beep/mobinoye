@@ -310,6 +310,9 @@ ok(keys.includes('gather:양파'), '재료 부족 → 그 재료 채집을 끼�
 ok(!keys.includes('craft:야채볶음'), '재료가 모자라면 이번엔 요리 안 함');
 eq(plan.lines.find((l) => l.key === 'gather:양파').step, 3);
 eq(plan.manual, ['호박 수프'], '직접 요리 필요');
+eq(plan.buy, [], '직접 구할 것');
+const planBuy = buildPlan({ read: { ...rd, completed: [], missions: [] }, settings: { ...ST, laborRecipes: [...ST.laborRecipes, { name: '연금술 부스러기', how: '직접', makes: 1, variant: null, inputs: [] }] }, need: [{ name: '연금술 부스러기', need: 3 }], now: 1000 });
+eq([planBuy.manual, planBuy.buy], [[], ['연금술 부스러기']], '요리가 아니면 직접 구할 것');
 eq(plan.unknown, ['수수께끼'], '제작표에 없는 건 찾아보기 대상');
 // ④ 기본 재료: 통나무(가방 5 < 최소 20)는 이미 미션 줄로 들어감 → 중복 없음
 eq(keys.filter((k) => k === 'gather:통나무').length, 1, '같은 줄은 한 번만');
@@ -389,7 +392,7 @@ const lkOut = {
   'a:상급 목재': { items: [{ DisplayName: '상급 목재', Alterable: false, ProducedPerWork: 1, Reason: 'not_enough_ingredient', MissingIngredients: [{ DisplayName: '목재', Required: 10, Owned: 0 }] }] },
 };
 const lkCalls = lk.map((x) => ({ command: x.cmd, exitCode: 0, stdout: esc(lkOut[x.key] || { items: [] }) }));
-const rec = recipesFromLookup(['농어', '야채볶음', '상급 목재', '호박 수프'], lk, lkCalls, { 야채볶음: 'Food' });
+const rec = recipesFromLookup(['농어', '야채볶음', '상급 목재', '호박 수프'], lk, lkCalls, {});
 eq(rec.rows, [
   { name: '농어', how: '낚시', makes: 1, variant: null, inputs: [] },
   { name: '야채볶음', how: '요리', makes: 1, variant: null, inputs: [{ name: '감자', qty: 8 }] },

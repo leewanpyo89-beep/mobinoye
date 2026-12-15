@@ -19,6 +19,9 @@ export function connectorCmd(name, body) {
 export const HOWS = ['요리', '제작', '가공', '채집', '낚시', '직접'];
 /** 낚시로만 얻는 것(자동 낚시를 켜고 기다렸다가 멈춘다) */
 export const FISH_RE = /(잉어|붕어|사랑어|자루퍼|잡어|은어|송어|금린어|연어|고등어|초롱아귀|메기|유령고기|농어)$/;
+/** 요리 이름 끝말(커넥터 레시피에는 요리/제작 구분이 없어서 이름으로 본다) */
+export const FOOD_RE = /(볶음|스테이크|수플레|매운탕|샐러드|수프|스프|주스|파이|빵|스튜|구이|죽|케이크|쿠키|밥|국수|탕|찜|튀김|샌드위치|피자|푸딩|잼|소스|라떼|차|쉐이크|머핀|타르트|오믈렛|리조또|파스타|카레|그라탕)$/;
+export const isFood = (name, cats = {}) => cats[name] === 'Food' || FOOD_RE.test(name);
 const SKIP_SKILLS = new Set(['연금술', '아르바이트']);
 /** 마비노기 규칙: 나머지 스킬이 이 셋보다 높아질 때까지 미룬다 */
 const LATER_SKILLS = new Set(['일상 채집', '추수', '호미질']);
@@ -287,7 +290,7 @@ export function blockText(code, line) {
  * 할 일 목록 만들기.
  * input: { read, settings, need: [{name, need}], mode: '노동'|'준비', blocked: { key: { until, reason } }, now,
  *          gatherLog: [[이번 묶음에 채집한 이름들], ...], fishing: 낚시 중인 이름|null, gatherable: [{name, toolOk}]|null }
- * 돌려줌: { lines, notes, blocks: [{ key, reason }], unknown: [제작표에 없는 이름], manual: [직접 요리 필요] }
+ * 돌려줌: { lines, notes, blocks: [{ key, reason }], unknown: [제작표에 없는 이름], manual: [직접 요리 필요], buy: [직접 구할 것] }
  *   line: { key, step(1~6), kind: collect|alter|craft|gather|fish|stop, name, how, count, text, cmd, why, skill? }
  */
 export function buildPlan({ read, settings = {}, need = [], mode = '노동', blocked = {}, now = Date.now(), gatherLog = [], fishing = null, gatherable = null }) {
@@ -298,6 +301,7 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
   const blocks = [];
   const unknown = new Set();
   const manual = new Set();
+  const buy = new Set();
   const used = new Map(); // 이번 목록에서 쓰기로 한 양
   const seen = new Set();
   let seq = 0;
@@ -394,8 +398,13 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
       return false;
     }
     if (how === '직접') {
-      manual.add(name);
-      notes.push(`${name}: 직접 요리 필요`);
+      if (isFood(name, read.cats)) {
+        manual.add(name);
+        notes.push(`${name}: 직접 요리 필요`);
+      } else {
+        buy.add(name);
+        notes.push(`${name}: 직접 구해야 해요(상점·교환 등)`);
+      }
       return false;
     }
     if (how === '채집' || how === '낚시') {
@@ -551,7 +560,7 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
   // 정렬: 자동 낚시 멈춤 → 가공(받기, 넣기: 교환 → 미션 → 후반 → 레벨업) → 나머지는 단계 순
   const rank = (l) => (l.kind === 'stop' ? 0 : l.kind === 'collect' ? 1 : l.kind === 'alter' ? 2 : 3);
   lines.sort((a, b) => rank(a) - rank(b) || a.step - b.step || a.seq - b.seq);
-  return { lines: lines.map(({ seq: _s, ...l }) => l), notes: [...new Set(notes)], blocks, unknown: [...unknown], manual: [...manual] };
+  return { lines: lines.map(({ seq: _s, ...l }) => l), notes: [...new Set(notes)], blocks, unknown: [...unknown], manual: [...manual], buy: [...buy] };
 }
 
 /**
@@ -683,7 +692,7 @@ export function recipesFromLookup(names, list, calls, cats = {}) {
       rows.push({ name: n, how: FISH_RE.test(n) ? '낚시' : '채집', makes: 1, variant: null, inputs: [] });
     } else if (cr.length) {
       const r = cr.find((x) => x.ok) || cr[0];
-      rows.push({ name: n, how: cats[n] === 'Food' ? '요리' : '제작', makes: r.makes, variant: cr.length > 1 ? r.variant : null, inputs: r.inputs });
+      rows.push({ name: n, how: isFood(n, cats) ? '요리' : '제작', makes: r.makes, variant: cr.length > 1 ? r.variant : null, inputs: r.inputs });
       for (const i of r.inputs) next.add(i.name);
     } else if (ar.length) {
       const r = ar.find((x) => x.ok) || ar[0];
