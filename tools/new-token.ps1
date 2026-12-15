@@ -15,8 +15,17 @@ $ErrorActionPreference = 'Stop'
 $name = 'MOBINOYE_TOKEN'
 $existing = [Environment]::GetEnvironmentVariable($name, 'User')
 
+# 클립보드 복사(다른 프로그램이 잠깐 잡고 있으면 몇 번 다시 시도). 실패하면 안내만 하고 멈춘다.
+function Copy-Secret([string]$value) {
+  for ($i = 0; $i -lt 5; $i++) {
+    try { Set-Clipboard -Value $value -ErrorAction Stop; return } catch { Start-Sleep -Milliseconds 400 }
+  }
+  Write-Host '클립보드에 복사하지 못했어요. 시작 메뉴에서 직접 연 PowerShell 창에서 이 명령을 다시 실행해 주세요. (토큰은 저장돼 있어요)' -ForegroundColor Yellow
+  exit 1
+}
+
 if ($existing -and -not $Force) {
-  Set-Clipboard -Value $existing
+  Copy-Secret $existing
   Write-Host '이미 만든 토큰이 있어서 그 값을 클립보드에 복사했어요. (새로 만들려면 -Force)'
 } else {
   # 32바이트 암호학적 난수 → base64url (43자)
@@ -25,7 +34,7 @@ if ($existing -and -not $Force) {
   try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
   $token = [Convert]::ToBase64String($bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
   [Environment]::SetEnvironmentVariable($name, $token, 'User')
-  Set-Clipboard -Value $token
+  Copy-Secret $token
   $token = $null
   [Array]::Clear($bytes, 0, $bytes.Length)
   Write-Host '새 토큰을 만들어 사용자 환경변수 MOBINOYE_TOKEN에 저장하고 클립보드에 복사했어요.'
