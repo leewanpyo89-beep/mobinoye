@@ -294,6 +294,7 @@ const BLOCK_TEXT = {
   ambiguous_recipe: '레시피가 여러 개',
   invalid_count: '제작 횟수 초과',
   not_enough_ingredient: '재료 부족',
+  interrupted_by_attack: '공격받아 넘어짐',
 };
 /** 막힌 이유 글: 요리면 '요리 레벨 부족'처럼 */
 export function blockText(code, line) {
@@ -604,12 +605,16 @@ export function execLines(lines, { maxLong = 2, maxAlter = 6 } = {}) {
   return out;
 }
 
+/** 채집 중 공격받아 넘어지면(예: 달걀 채집 중 수탉) 같은 줄을 바로 다시 실행: 한 줄에 최대 이만큼 */
+export const ATTACK_TRIES = 3;
+
 /** 실행 지시문. reads: 끝나고 이어서 읽을 상태(다음 묶음용) */
 export function execPrompt(lines, reads = []) {
   return [
     '[모비노예 노동 실행] 아래 커넥터 명령을 위에서부터 하나씩 Bash로 글자 그대로 실행하세요.',
     '- Bash 한 번에 명령 한 줄만 넣으세요(여러 줄을 한 번에 넣으면 거절돼요).',
     '- 무엇을 할지 판단하지 말고, 명령을 바꾸거나 더하지 마세요. 결과가 실패여도 다음 줄로 넘어가세요.',
+    `- 단, 결과에 interrupted_by_attack(공격받아 넘어짐)이 있으면 같은 명령을 바로 다시 실행하세요(한 줄에 최대 ${ATTACK_TRIES}번). 그래도 안 되면 다음 줄로.`,
     '- 결과는 해석하지 말고, 다 끝나면 "끝"만 답하세요.',
     '',
     ...lines.map((l) => l.cmd),
@@ -645,14 +650,22 @@ export function classifyCall(call) {
   return { outcome: 'block', code, reason: blockText(code) };
 }
 
-/** 실행한 줄과 결과 짝짓기: 같은 명령이 여러 번이면 순서대로 */
+/**
+ * 실행한 줄과 결과 짝짓기: 같은 명령이 여러 번이면 순서대로.
+ * 공격받아 넘어진 바로 뒤의 같은 명령은 그 줄을 다시 한 것으로 묶는다 → { line, call: 마지막 결과, tries }
+ */
 export function matchCalls(lines, calls) {
   const queue = calls.filter((c) => !c.denied).slice();
   return lines.map((l) => {
     const i = queue.findIndex((c) => c.command === l.cmd);
-    if (i < 0) return { line: l, call: null };
-    const [c] = queue.splice(i, 1);
-    return { line: l, call: c };
+    if (i < 0) return { line: l, call: null, tries: 0 };
+    let [c] = queue.splice(i, 1);
+    let tries = 1;
+    while (classifyCall(c).code === 'interrupted_by_attack' && queue[i] && queue[i].command === l.cmd) {
+      [c] = queue.splice(i, 1);
+      tries++;
+    }
+    return { line: l, call: c, tries };
   });
 }
 

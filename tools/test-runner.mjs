@@ -401,6 +401,19 @@ eq(blockText('insufficient_living_skill_level', { skill: '대장 기술' }), '�
 eq(blockText('not_found'), '레시피 없음');
 const mc = matchCalls([{ cmd: 'a' }, { cmd: 'a' }, { cmd: 'b' }], [{ command: 'a', exitCode: 0 }, { command: 'b', exitCode: 1 }]);
 eq(mc.map((x) => (x.call ? x.call.exitCode : null)), [0, null, 1], '같은 명령은 순서대로 짝');
+// 공격받아 넘어지면 같은 명령을 다시 → 한 줄로 묶고 마지막 결과를 씀
+const ATK = '{"status":"accepted","body":{"error":"interrupted_by_attack","gained":2,"target":100}}';
+const DONE = '{"status":"accepted","body":{"result":"completed","gained":100,"target":100}}';
+const mc2 = matchCalls([{ cmd: 'egg' }, { cmd: 'log' }], [
+  { command: 'egg', exitCode: 0, stdout: ATK }, { command: 'egg', exitCode: 0, stdout: DONE }, { command: 'log', exitCode: 0, stdout: DONE },
+]);
+eq(mc2.map((x) => x.tries), [2, 1], '다시 한 횟수');
+eq(classifyCall(mc2[0].call).outcome, 'ok', '두 번째에 성공');
+const mc3 = matchCalls([{ cmd: 'a' }, { cmd: 'a' }], [{ command: 'a', exitCode: 0, stdout: DONE }, { command: 'a', exitCode: 0, stdout: DONE }]);
+eq(mc3.map((x) => x.tries), [1, 1], '공격이 아니면 같은 명령은 다음 줄 것');
+eq(classifyCall({ exitCode: 0, stdout: ATK }).code, 'interrupted_by_attack');
+eq(blockText('interrupted_by_attack'), '공격받아 넘어짐');
+ok(execPrompt([{ cmd: 'x' }]).includes('interrupted_by_attack'), '다시 하라는 안내');
 
 // 제작표 만들기
 const lk = recipeLookupCommands(['농어', '야채볶음', '상급 목재', '호박 수프']);

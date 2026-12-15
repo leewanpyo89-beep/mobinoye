@@ -25,7 +25,7 @@ import {
   parseSnapshot, preparedText, rulesSystem, snapshotCommands, snapshotPrompt, summaryOf, tagLines,
 } from './lib/jobs.mjs';
 import {
-  DEFAULT_LEVEL, isFood, blockText, buildPlan, classifyCall, defaultBase, defaultLate, execLines, execPrompt, matchCalls,
+  ATTACK_TRIES, DEFAULT_LEVEL, isFood, blockText, buildPlan, classifyCall, defaultBase, defaultLate, execLines, execPrompt, matchCalls,
   parseRead, planReadCommands, planText, readPrompt, readTargets, recipeLookupCommands, recipesFromLookup, snapshotOf,
 } from './lib/plan.mjs';
 
@@ -708,6 +708,7 @@ async function laborBatch(settings, gameRunning) {
   if (plan.notes.length) log('  참고: ' + plan.notes.slice(0, 6).join(' / '));
   const rest = plan.lines.filter((l) => !run.includes(l));
   let idx = 0;
+  let hits = 0; // 지금 줄에서 공격받아 넘어진 횟수
   const showLine = () => {
     live.planNow = run[idx] ? run[idx].text : '다음 할 일 준비(게임 상태 읽기)';
     live.planNext = run[idx + 1] ? run[idx + 1].text : rest[0] ? rest[0].text : '';
@@ -727,6 +728,13 @@ async function laborBatch(settings, gameRunning) {
         stopWhy = c.reason;
         if (current) current.handle.stopAfterCurrentCall();
       }
+      // 공격받아 넘어지면 같은 줄을 다시 하므로 다음 줄로 안 넘어감
+      if (c.code === 'interrupted_by_attack' && run[idx] && call.command === run[idx].cmd && ++hits < ATTACK_TRIES) {
+        live.progress = `${run[idx].text} (공격받아 넘어져서 다시)`;
+        sendProgress(cmdId, live.progress);
+        return;
+      }
+      hits = 0;
       idx++;
       showLine();
     },
@@ -743,11 +751,17 @@ async function laborBatch(settings, gameRunning) {
   const done = [];
   const gathered = [];
   let ran = 0;
-  for (const { line, call } of matchCalls(run, r.calls)) {
+  for (const { line, call, tries } of matchCalls(run, r.calls)) {
     if (!call) continue;
     ran++;
     const c = classifyCall(call);
+    if (tries > 1) log(`  ${line.text}: 공격받아 넘어져서 다시 함(${tries}번째${c.outcome === 'ok' ? '에 성공' : ''})`);
     if (c.outcome === 'stop') break;
+    if (c.code === 'interrupted_by_attack') {
+      // 다시 해도 계속 공격받으면 그 채집은 잠깐(30분) 쉬고 다른 일
+      block(line.key, line.name || line.text, blockText(c.code, line), SHORT_BLOCK_MS);
+      continue;
+    }
     if (c.outcome === 'block') {
       // 가공품 받기는 막지 않는다(다음 묶음에 다시 확인)
       if (line.kind === 'collect') log(`  ${line.text} 실패: ${blockText(c.code, line)}`);
