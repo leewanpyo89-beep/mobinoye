@@ -1,4 +1,4 @@
-import { ExternalLink, Loader2, Play, RefreshCw, Square, X } from 'lucide-react';
+import { ExternalLink, Loader2, PackageCheck, Play, RefreshCw, Square, X } from 'lucide-react';
 import {
   cmdLabel,
   isAbsent,
@@ -66,6 +66,7 @@ export function PcPanel({
   const progressText = running ? pc.progress || running.progress : '';
   const prog = parseProgress(progressText);
   const laborOn = data.commands.some((c) => c.kind === '노동' && c.status === '진행');
+  const prepOn = data.commands.some((c) => c.kind === '준비' && c.status === '진행');
   // 디자인 '숙제 확인'의 읽는 중 표시: 점호가 진행 중이면 아이콘이 초록으로 돈다
   const rollOn = data.commands.some((c) => c.kind === '점호' && c.status === '진행');
 
@@ -145,7 +146,7 @@ export function PcPanel({
         </div>
       )}
 
-      {/* 버튼 2×2 (결근이어도 누를 수 있음: 대기열에 남음) */}
+      {/* 버튼: 원격·점호 / 노동·교환 준비·퇴근 (결근이어도 누를 수 있음: 대기열에 남음) */}
       <div className="grid grid-cols-2 gap-2 pt-1">
         <button type="button" onClick={onRemote} className={BTN}>
           <ExternalLink className="w-4 h-4 text-[#8A8F98]" />
@@ -155,29 +156,44 @@ export function PcPanel({
           <RefreshCw className={`w-4 h-4 ${rollOn ? 'animate-spin text-[#34D399]' : 'text-[#8A8F98]'}`} />
           <span>{rollOn ? '점호 중…' : '점호'}</span>
         </button>
+      </div>
+      <div className="grid grid-cols-3 gap-2">
         <button
           type="button"
           onClick={() => onCommand('노동', '노동 시작')}
-          className={`min-h-[44px] px-3 rounded border text-[13.5px] font-medium flex items-center justify-center gap-2 transition-colors ${
+          className={`min-h-[44px] px-2 rounded border text-[13.5px] font-medium flex items-center justify-center gap-1.5 transition-colors ${
             laborOn
               ? 'bg-[#EDEDEF] border-[#EDEDEF] text-[#0B0C0E] font-semibold'
               : 'bg-[#1C1E24] border-[#2A2D35] text-[#EDEDEF] hover:bg-[#242730]'
           }`}
         >
-          <Play className="w-3.5 h-3.5 fill-current" />
+          <Play className="w-3.5 h-3.5 fill-current flex-shrink-0" />
           <span>노동 시작</span>
+        </button>
+        {/* 교환 준비만: 이번 기간에 남은 교환에 필요한 재료·요리 부족분을 채움 */}
+        <button
+          type="button"
+          onClick={() => onCommand('준비', '교환 준비')}
+          className={`min-h-[44px] px-2 rounded border text-[13.5px] font-medium flex items-center justify-center gap-1.5 transition-colors ${
+            prepOn
+              ? 'bg-[#EDEDEF] border-[#EDEDEF] text-[#0B0C0E] font-semibold'
+              : 'bg-[#1C1E24] border-[#2A2D35] text-[#EDEDEF] hover:bg-[#242730]'
+          }`}
+        >
+          <PackageCheck className="w-4 h-4 flex-shrink-0" />
+          <span>교환 준비</span>
         </button>
         {/* 디자인 '멈추기'와 같은 짝 표시: 노동이 꺼져 있으면 빨강 '꺼짐' 스타일 */}
         <button
           type="button"
           onClick={() => onCommand('퇴근', '퇴근')}
-          className={`min-h-[44px] px-3 rounded border text-[13.5px] font-medium flex items-center justify-center gap-2 transition-colors ${
-            !laborOn
+          className={`min-h-[44px] px-2 rounded border text-[13.5px] font-medium flex items-center justify-center gap-1.5 transition-colors ${
+            !laborOn && !prepOn
               ? 'bg-[#2A1517] border-[#EF4444]/60 text-[#EF4444]'
               : 'bg-[#1C1E24] border-[#2A2D35] text-[#EDEDEF] hover:bg-[#242730]'
           }`}
         >
-          <Square className="w-3.5 h-3.5 fill-current" />
+          <Square className="w-3.5 h-3.5 fill-current flex-shrink-0" />
           <span>퇴근</span>
         </button>
       </div>

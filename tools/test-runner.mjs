@@ -6,9 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { itemQueries, rollCallCommands, buildRollCall, isPopup } from '../runner/lib/rollcall.mjs';
+import { itemQueries, prepNames, rollCallCommands, buildRollCall, isPopup, sumItems } from '../runner/lib/rollcall.mjs';
 import { CLI } from '../runner/lib/config.mjs';
-import { POLICY, STOP_COMMANDS, connectorFromCalls, parseSnapshot, snapshotCommands, summaryOf, tagLines } from '../runner/lib/jobs.mjs';
+import { POLICY, STOP_COMMANDS, connectorFromCalls, laborPrompt, parseSnapshot, prepRows, preparedText, snapshotCommands, summaryOf, tagLines } from '../runner/lib/jobs.mjs';
 import { decide } from '../runner/guard.cjs';
 import { toastForConnector, toastForResult } from '../runner/lib/toast.mjs';
 
@@ -47,6 +47,7 @@ eq(r.ok, true);
 eq(r.connector, '정상');
 eq(r.rollCall.daily, [{ title: '에린에 돌아왔습니다', cur: 1, goal: 1, done: true }, { title: '꼬르륵', cur: 0, goal: 2, done: false }]);
 eq(r.rollCall.items, { '상급 생가죽': 11, '상급 생가죽+': 20, '통나무': 5, '상급 통나무': 5 });
+eq(r.rollCall.bagItems, { '상급 생가죽': 11, '상급 생가죽+': 20, '통나무': 2, '상급 통나무': 5 }, '가방은 창고 빼고');
 eq(r.rollCall.gold, 4883084);
 eq(r.rollCall.bag, { cur: 1680, max: 2070 });
 eq(r.rollCall.alteringDone, 2);
@@ -163,11 +164,50 @@ eq(connectorFromCalls([{ exitCode: 0, denied: true, stdout: 'blocked' }], true),
 const snapList = snapshotCommands(S);
 eq(snapList.map((x) => x.key), ['items0', 'items1', 'currencies']);
 const snapCalls = [
-  { command: snapList[0].cmd, exitCode: 0, stdout: esc([{ DisplayName: '생가죽', Count: 3, Location: 'Inventory' }, { DisplayName: '상급 생가죽', Count: 11, Location: 'Inventory' }, { DisplayName: '상급 생가죽', Count: 2, Location: 'Storage' }]) },
-  { command: snapList[1].cmd, exitCode: 0, stdout: esc([{ DisplayName: '통나무', Count: 50, Location: 'Inventory' }]) },
+  { command: snapList[0].cmd, exitCode: 0, stdout: esc([{ DisplayName: '생가죽', Count: 3, Location: 'inventory' }, { DisplayName: '상급 생가죽', Count: 11, Location: 'inventory' }, { DisplayName: '상급 생가죽', Count: 2, Location: 'account_storage' }]) },
+  { command: snapList[1].cmd, exitCode: 0, stdout: esc([{ DisplayName: '통나무', Count: 50, Location: 'inventory' }]) },
   { command: snapList[2].cmd, exitCode: 0, stdout: esc([{ DisplayName: '골드', Amount: 1234 }]) },
 ];
-eq(parseSnapshot(snapList, snapCalls), { items: { 생가죽: 3, '상급 생가죽': 13, 통나무: 50 }, gold: 1234 });
+eq(parseSnapshot(snapList, snapCalls), { items: { 생가죽: 3, '상급 생가죽': 13, 통나무: 50 }, bag: { 생가죽: 3, '상급 생가죽': 11, 통나무: 50 }, gold: 1234, bagPct: null });
+
+// 교환 준비: 검색어·가방 개수·표·요약
+eq(prepNames({ names: ['야채볶음', ' 통나무 ', 3, '야채볶음', ''] }), ['야채볶음', '통나무']);
+eq(prepNames(null), []);
+eq(itemQueries(S, ['야채볶음', '통나무']), ['생가죽', '야채볶음', '통나무'], '겹치는 이름은 한 번만');
+const rcList = rollCallCommands(S, ['야채볶음']);
+eq(rcList.map((x) => x.key), ['status', 'daily', 'weekly', 'growth', 'items0', 'items1', 'items2', 'currencies', 'inventory', 'altering']);
+const snap2 = snapshotCommands(S, ['야채볶음']);
+eq(snap2.map((x) => x.key), ['items0', 'items1', 'items2', 'currencies', 'inventory'], '준비물이 있으면 가방 무게도');
+const snapCalls2 = [
+  { command: snap2[0].cmd, exitCode: 0, stdout: esc([{ DisplayName: '생가죽', Count: 3, Location: 'inventory' }]) },
+  { command: snap2[1].cmd, exitCode: 0, stdout: esc([{ DisplayName: '야채볶음', Count: 1, Location: 'inventory' }, { DisplayName: '야채볶음', Count: 9, Location: 'account_storage' }]) },
+  { command: snap2[2].cmd, exitCode: 0, stdout: esc([{ DisplayName: '통나무', Count: 7, Location: 'inventory' }]) },
+  { command: snap2[3].cmd, exitCode: 0, stdout: esc([{ DisplayName: '골드', Amount: 5 }]) },
+  { command: snap2[4].cmd, exitCode: 0, stdout: '{"CurrentInventoryWeightAsDecimal":920,"MaxInventoryWeightAsDecimal":1000}' },
+];
+const sn2 = parseSnapshot(snap2, snapCalls2);
+eq(sn2.bag, { 생가죽: 3, 야채볶음: 1, 통나무: 7 });
+eq(sn2.items.야채볶음, 10);
+eq(sn2.bagPct, 92);
+eq(parseSnapshot(snap2, snapCalls2.slice(0, 4)).bagPct, null, '가방 무게는 못 읽어도 됨');
+const prep = { names: ['야채볶음', '통나무'], need: [{ name: '야채볶음', need: 2 }, { name: '통나무', need: 110 }, { name: '빈값', need: 0 }] };
+eq(prepRows(prep, sn2.bag), [{ name: '야채볶음', need: 2, bag: 1, short: 1 }, { name: '통나무', need: 110, bag: 7, short: 103 }]);
+eq(prepRows(prep, null), null);
+eq(preparedText(prep, { bag: { 야채볶음: 0, 통나무: 7 } }, { bag: { 야채볶음: 2, 통나무: 47 } }), '야채볶음 2, 통나무 40');
+eq(preparedText(prep, { bag: { 통나무: 9 } }, { bag: { 통나무: 7 } }), '', '줄어든 건 안 셈');
+eq(preparedText(prep, null, { bag: {} }), '');
+eq(sumItems([{ DisplayName: 'a', Count: 1, Location: 'inventory' }, { DisplayName: 'a', Count: 1, Location: 'inventory' }, { DisplayName: 'a', Count: 4, Location: 'character_storage' }]), { items: { a: 5 }, bag: { a: 1 } }, '같은 (이름, 위치)는 한 번');
+let lp = laborPrompt(1, [], { rows: prepRows(prep, sn2.bag), manualCook: ['야채볶음'] });
+ok(lp.includes('① 미션에 필요한 작업 ② 생활 스킬 레벨업 ③ 남는 시간에 교환 준비물'), '노동 순서');
+ok(lp.includes('- 야채볶음: 필요 2 · 가방 1 · 부족 1 (직접 요리 필요로 표시됨)'));
+ok(lp.includes('교환용 몫'), '교환 몫은 다른 데 안 씀');
+ok(!/85|창고 정리/.test(lp), '가방 85% 규칙 없음');
+lp = laborPrompt(2, ['묶음 1: 요리'], { mode: '준비', rows: [{ name: '통나무', need: 10, bag: 10, short: 0 }] });
+ok(lp.startsWith('[모비노예 교환 준비 · 묶음 2]'));
+ok(lp.includes('부족한 게 없어요'));
+ok(laborPrompt(1, [], {}).includes('가방 개수를 못 읽었어요'));
+eq(tagLines('대기: 5\n직접요리: 사과 수플레', '대기'), ['5']);
+eq(toastForResult({ kind: '준비', id: 'x' }, '완료', '끝').title, '교환 준비 끝');
 eq(parseSnapshot(snapList, snapCalls.slice(0, 2)), null, '하나라도 못 읽으면 null');
 eq(parseSnapshot(snapList, [snapCalls[0], { ...snapCalls[1], exitCode: 1 }, snapCalls[2]]), null);
 

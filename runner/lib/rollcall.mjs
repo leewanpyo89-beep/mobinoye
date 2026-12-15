@@ -4,22 +4,31 @@ import { CLI } from './config.mjs';
 
 const b64 = (s) => 'base64:' + Buffer.from(s, 'utf8').toString('base64');
 
-/** 설정의 게임 표시 이름으로 get_items 검색어 고르기. 다른 이름이 들어 있는 이름은 빼서 중복 검색을 줄인다. */
-export function itemQueries(settings) {
-  const names = [...new Set([settings.nameLogs, settings.nameHide, settings.nameFineHide, settings.nameFineHidePlus]
+/** 교환 준비물 이름(서버 prep.names) 정리: 글자만, 40자, 30개까지 */
+export function prepNames(prep) {
+  const v = prep && Array.isArray(prep.names) ? prep.names : [];
+  return [...new Set(v.filter((s) => typeof s === 'string' && s.trim()).map((s) => s.trim().slice(0, 40)))].slice(0, 30);
+}
+
+/**
+ * 설정의 게임 표시 이름(+ 교환 준비물 이름)으로 get_items 검색어 고르기.
+ * 다른 이름이 들어 있는 이름은 빼서 중복 검색을 줄인다(검색은 이름 일부로 찾음).
+ */
+export function itemQueries(settings, extra = []) {
+  const names = [...new Set([settings.nameLogs, settings.nameHide, settings.nameFineHide, settings.nameFineHidePlus, ...extra]
     .filter((s) => typeof s === 'string' && s.trim()).map((s) => s.trim()))];
   return names.filter((n) => !names.some((o) => o !== n && n.includes(o))).sort();
 }
 
 /** 점호에 쓸 명령들. key는 결과를 찾는 이름. */
-export function rollCallCommands(settings) {
+export function rollCallCommands(settings, extra = []) {
   const list = [
     { key: 'status', cmd: `${CLI} status` },
     { key: 'daily', cmd: `${CLI} get_daily_missions` },
     { key: 'weekly', cmd: `${CLI} get_weekly_missions` },
     { key: 'growth', cmd: `${CLI} get_growth_guide` },
   ];
-  itemQueries(settings).forEach((name, i) => list.push({ key: 'items' + i, cmd: `${CLI} get_items ${b64(JSON.stringify({ name }))}` }));
+  itemQueries(settings, extra).forEach((name, i) => list.push({ key: 'items' + i, cmd: `${CLI} get_items ${b64(JSON.stringify({ name }))}` }));
   list.push(
     { key: 'currencies', cmd: `${CLI} get_currencies` },
     { key: 'inventory', cmd: `${CLI} get_inventory` },
@@ -76,6 +85,22 @@ export function isPopup(v) {
 
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
+/** get_items 결과 여러 개 → { items: 이름별 합계(가방+창고), bag: 이름별 가방 개수 }. (이름, 위치) 겹침은 하나로. */
+export function sumItems(list) {
+  const seen = new Map();
+  for (const it of list) {
+    if (!it || typeof it !== 'object' || typeof it.DisplayName !== 'string' || num(it.Count) === null) continue;
+    seen.set(it.DisplayName + '|' + (it.Location ?? ''), { name: it.DisplayName, count: it.Count, loc: it.Location });
+  }
+  const items = {};
+  const bag = {};
+  for (const { name, count, loc } of seen.values()) {
+    items[name] = (items[name] || 0) + count;
+    if (loc === 'inventory') bag[name] = (bag[name] || 0) + count;
+  }
+  return { items, bag };
+}
+
 /**
  * calls(runClaude 결과)와 명령 목록 → { rollCall, connector, ok, result, problems }
  * gameRunning: 게임 프로세스가 떠 있는지(로그아웃 판단용)
@@ -126,18 +151,14 @@ export function buildRollCall(list, calls, at, gameRunning) {
     : null;
 
   // 아이템: 검색어가 여럿이면 (이름, 위치)로 겹침을 없앤 뒤 이름별 합계. 하나라도 못 읽으면 null(0으로 잘못 세지 않게).
+  // bagItems는 가방(inventory)에 있는 것만(교환 준비물 계산용, 창고는 없는 셈).
   const itemKeys = list.filter((x) => x.key.startsWith('items')).map((x) => x.key);
   let items = null;
+  let bagItems = null;
   if (itemKeys.length && itemKeys.every((k) => Array.isArray(got[k]))) {
-    const seen = new Map();
-    for (const k of itemKeys) {
-      for (const it of got[k]) {
-        if (!it || typeof it !== 'object' || typeof it.DisplayName !== 'string' || num(it.Count) === null) continue;
-        seen.set(it.DisplayName + '|' + (it.Location ?? ''), { name: it.DisplayName, count: it.Count });
-      }
-    }
-    items = {};
-    for (const { name, count } of seen.values()) items[name] = (items[name] || 0) + count;
+    const t = sumItems(itemKeys.flatMap((k) => got[k]));
+    items = t.items;
+    bagItems = t.bag;
   }
   let gold = null;
   if (Array.isArray(got.currencies)) {
@@ -148,7 +169,7 @@ export function buildRollCall(list, calls, at, gameRunning) {
   const bag = inv ? { cur: num(inv.CurrentInventoryWeightAsDecimal ?? inv.CurrentInventoryWeight), max: num(inv.MaxInventoryWeightAsDecimal ?? inv.MaxInventoryWeight) } : null;
   const alteringDone = got.altering && typeof got.altering === 'object' ? num(got.altering.completedCount) : null;
 
-  const rollCall = { at, daily: missions(got.daily), weekly: missions(got.weekly), growth, items, gold, bag, alteringDone };
+  const rollCall = { at, daily: missions(got.daily), weekly: missions(got.weekly), growth, items, bagItems, gold, bag, alteringDone };
   const anyData = rollCall.daily || rollCall.weekly || rollCall.growth || rollCall.items;
 
   let connector = '정상';

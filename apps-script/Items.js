@@ -7,6 +7,7 @@ var AUTO_KEYS_ = ['', 'mission:daily', 'mission:weekly', 'barter:tracy_hide', 'b
   'shop:malcolm_hide', 'shop:connor_fineplus', 'growth:abyss', 'growth:raid'];
 var ITEM_TITLE_MAX_ = 100;
 var ITEM_DESC_MAX_ = 200;
+var ITEM_TOWN_MAX_ = 20;
 
 /** 시트 줄 → Item */
 function itemFromRow_(t, r) {
@@ -19,7 +20,9 @@ function itemFromRow_(t, r) {
     kind: get_(t, r, '구분').trim() === '자동' ? '자동' : '직접',
     autoKey: get_(t, r, '자동키').trim(),
     // 순서가 비었거나 숫자가 아니면 맨 뒤(줄 순서대로)
-    order: numOr_(orderText, 1000000 + r.row)
+    order: numOr_(orderText, 1000000 + r.row),
+    town: get_(t, r, '마을').trim(),
+    trades: tradesFromText_(get_(t, r, '교환'))
   };
 }
 
@@ -86,6 +89,14 @@ function itemSave_(b) {
   var autoKey = input.autoKey === undefined || input.autoKey === null ? '' : input.autoKey;
   oneOfArg_(autoKey, AUTO_KEYS_, '자동 확인');
   if (kind === '직접') autoKey = '';
+  // 마을·교환을 안 보내면(예전 화면) 고칠 때 원래 값을 그대로 둔다
+  var keepTown = input.town === undefined;
+  var keepTrades = input.trades === undefined;
+  var town = keepTown ? '' : textArg_(input.town, '마을', ITEM_TOWN_MAX_);
+  // 트레이시·말콤·코너는 설정의 물물교환 값을 쓰므로 교환 칸을 비운다
+  var trades = /^(barter|shop):/.test(autoKey) ? [] : cleanTrades_(input.trades);
+  var tradesText = trades.length ? JSON.stringify(trades) : '';
+  if (/^(barter|shop):/.test(autoKey)) keepTrades = false;
   var isNew = input.id === undefined || input.id === null || input.id === '';
 
   var t = openTable_(TAB_ITEMS_, true);
@@ -93,7 +104,7 @@ function itemSave_(b) {
   if (isNew) {
     r = appendRows_(t, [{
       'id': Utilities.getUuid(), '제목': title, '설명': desc, '주기': cycle, '구분': kind,
-      '자동키': autoKey, '순서': nextOrder_(t, cycle, ''), '삭제됨': ''
+      '자동키': autoKey, '순서': nextOrder_(t, cycle, ''), '삭제됨': '', '마을': town, '교환': tradesText
     }])[0];
   } else {
     var id = idArg_(input.id, 'id');
@@ -101,7 +112,10 @@ function itemSave_(b) {
     if (!r || isDeletedRow_(t, r)) throw notFound_('항목을 찾을 수 없어요. 새로고침해 주세요.');
     var old = itemFromRow_(t, r);
     var order = old.cycle === cycle ? old.order : nextOrder_(t, cycle, id);
-    set_(t, r, { '제목': title, '설명': desc, '주기': cycle, '구분': kind, '자동키': autoKey, '순서': order });
+    var fields = { '제목': title, '설명': desc, '주기': cycle, '구분': kind, '자동키': autoKey, '순서': order };
+    if (!keepTown) fields['마을'] = town;
+    if (!keepTrades) fields['교환'] = tradesText;
+    set_(t, r, fields);
     writeRow_(t, r);
   }
   return { item: itemFromRow_(t, r) };

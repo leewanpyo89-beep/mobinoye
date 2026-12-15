@@ -72,18 +72,21 @@ export function toastForConnector(prev, next) {
   return { title, body, key: 'conn-' + next, repeatMs: 10 * 60_000 }; // 상태가 바뀔 때만 오므로 짧게
 }
 
-const KIND_LABEL = { 점호: '점호', 노동: '노동', 퇴근: '퇴근', 수거: '가공품 수거', 채집: '채집', 자유: '명령창' };
+const KIND_LABEL = { 점호: '점호', 노동: '노동', 준비: '교환 준비', 퇴근: '퇴근', 수거: '가공품 수거', 채집: '채집', 자유: '명령창' };
 
 /**
  * 지시 결과 알림 { title, body, key } 또는 null
  * - 실패만 알림. 거절(마비노기와 상관없는 명령창)은 안 알림.
  * - 팝업·로그아웃·끊김은 연결 상태 알림이 따로 뜨므로 안 알림.
- * - 노동은 끝날 때 완료든 실패든 알림.
+ * - 노동·교환 준비는 끝날 때 완료든 실패든 알림.
  */
 export function toastForResult(cmd, status, result) {
   const text = String(result || '').replace(/^실패:\s*/, '').trim();
   const label = cmd.kind === '채집' && cmd.text ? String(cmd.text).slice(0, 30) : KIND_LABEL[cmd.kind] || cmd.kind;
-  if (cmd.kind === '노동') return { title: status === '완료' ? '노동 끝' : '노동 멈춤', body: text || status, key: 'labor-' + cmd.id, repeatMs: 3 * 3_600_000 };
+  if (cmd.kind === '노동' || cmd.kind === '준비') {
+    const name = cmd.kind === '노동' ? '노동' : '교환 준비';
+    return { title: status === '완료' ? name + ' 끝' : name + ' 멈춤', body: text || status, key: 'labor-' + cmd.id, repeatMs: 3 * 3_600_000 };
+  }
   if (status !== '실패' || /^거절/.test(text)) return null;
   if (/팝업 확인 필요|로그아웃|AI 커넥터/.test(text)) return null;
   return { title: label + ' 실패', body: text || '실패', key: 'fail-' + text, repeatMs: 3 * 3_600_000 }; // 자동 점호가 같은 이유로 계속 실패해도 3시간에 한 번

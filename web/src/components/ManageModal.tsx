@@ -2,6 +2,7 @@ import { ChevronDown, ChevronUp, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import type { Actions } from '../hooks/useActions';
 import { itemsOf } from '../lib/status';
+import { parseTrades, tradesToText } from '../lib/trades';
 import { AUTO_KEYS, type Cycle, type Dashboard, type Item, type Kind } from '../lib/types';
 import { ModalFrame } from './ModalFrame';
 
@@ -33,6 +34,8 @@ export function ManageModal({
   const [cycle, setCycle] = useState<Cycle>('매일');
   const [kind, setKind] = useState<Kind>('직접');
   const [autoKey, setAutoKey] = useState('');
+  const [town, setTown] = useState('');
+  const [tradesText, setTradesText] = useState('');
 
   const resetForm = (item: Item | null) => {
     setEditing(item);
@@ -41,12 +44,18 @@ export function ManageModal({
     setCycle(item?.cycle ?? '매일');
     setKind(item?.kind ?? '직접');
     setAutoKey(item?.autoKey ?? '');
+    setTown(item?.town ?? '');
+    setTradesText(tradesToText(item?.trades ?? []));
   };
+
+  // 트레이시·말콤·코너는 설정의 물물교환 값으로 계산하므로 교환 칸을 쓰지 않는다
+  const settingTrade = kind === '자동' && /^(barter|shop):/.test(autoKey);
+  const parsed = settingTrade ? { trades: [], error: null } : parseTrades(tradesText);
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
     const t = title.trim();
-    if (!t) return;
+    if (!t || parsed.error) return;
     const draft = {
       ...(editing ? { id: editing.id } : {}),
       title: t,
@@ -54,6 +63,8 @@ export function ManageModal({
       cycle,
       kind,
       autoKey: kind === '자동' ? autoKey : '',
+      town: town.trim(),
+      trades: parsed.trades,
     };
     void actions.saveItem(draft).then((r) => {
       if (r) onSaved(editing ? `'${t}' 항목을 수정했어요.` : `'${t}' 항목을 추가했어요.`);
@@ -109,6 +120,7 @@ export function ManageModal({
                     <div className="text-[14px] font-medium text-[#EDEDEF] truncate">{item.title}</div>
                     <div className="text-[12.5px] text-[#8A8F98] truncate">
                       {CYCLE_LABEL[item.cycle]}
+                      {item.town ? ` · ${item.town}` : ''}
                       {item.desc ? ` · ${item.desc}` : ''}
                     </div>
                   </div>
@@ -211,6 +223,21 @@ export function ManageModal({
               </div>
             </div>
 
+            <div>
+              <label htmlFor="mf-town" className="block text-[12.5px] text-[#8A8F98] mb-1.5">
+                마을 (같은 마을끼리 묶어 보여요)
+              </label>
+              <input
+                id="mf-town"
+                type="text"
+                maxLength={20}
+                value={town}
+                onChange={(e) => setTown(e.target.value)}
+                placeholder="예) 이멘마하"
+                className={INPUT}
+              />
+            </div>
+
             {kind === '자동' && (
               <div>
                 <label htmlFor="mf-auto" className="block text-[12.5px] text-[#8A8F98] mb-1.5">
@@ -226,6 +253,30 @@ export function ManageModal({
               </div>
             )}
 
+            <div>
+              <label htmlFor="mf-trades" className="block text-[12.5px] text-[#8A8F98] mb-1.5">
+                교환·구매 (곳간의 필요 / 가방 / 부족 계산용)
+              </label>
+              {settingTrade ? (
+                <div className="text-[12.5px] text-[#5C616B]">이 항목은 설정의 물물교환 값으로 계산해요.</div>
+              ) : (
+                <>
+                  <textarea
+                    id="mf-trades"
+                    rows={3}
+                    value={tradesText}
+                    onChange={(e) => setTradesText(e.target.value)}
+                    placeholder={'한 줄에 교환 하나\n야채볶음 2\n사과 주스 1 | 연금술 부스러기 3 ×4\n골드 61500'}
+                    className="w-full bg-[#0B0C0E] border border-[#242730] rounded px-3 py-2 text-[14px] text-[#EDEDEF] outline-none focus:border-[#4B5160] resize-y"
+                  />
+                  <div className={`text-[12px] mt-1 ${parsed.error ? 'text-[#EF4444]' : 'text-[#5C616B]'}`}>
+                    {parsed.error ??
+                      '"이름 개수"를 쉼표로 함께, |는 또는, 골드 N(모르면 골드 ?), 끝의 ×N은 기간당 횟수(없으면 1)'}
+                  </div>
+                </>
+              )}
+            </div>
+
             <div className="grid grid-cols-2 gap-2 pt-2">
               <button
                 type="button"
@@ -239,7 +290,7 @@ export function ManageModal({
               </button>
               <button
                 type="submit"
-                disabled={!title.trim()}
+                disabled={!title.trim() || !!parsed.error}
                 className="min-h-[44px] rounded bg-[#EDEDEF] text-[#0B0C0E] text-[13.5px] font-semibold disabled:opacity-40"
               >
                 {editing ? '수정 저장' : '추가하기'}

@@ -3,7 +3,7 @@
 // - 지시 순서: 퇴근 > 점호 > 수거·채집·자유 > 노동, 같은 순위면 먼저 들어온 것.
 // - 점호 결과(rollCall)는 Judge.js가 체크·재료·기준값으로 바꾼다.
 
-var RUNNER_KIND_RANK_ = { '퇴근': 0, '점호': 1, '수거': 2, '채집': 2, '자유': 2, '노동': 3 };
+var RUNNER_KIND_RANK_ = { '퇴근': 0, '점호': 1, '수거': 2, '채집': 2, '자유': 2, '노동': 3, '준비': 3 };
 var RUNNER_RESULT_MAX_ = 500;
 var RUNNER_PROGRESS_MAX_ = 60;
 var RUNNER_ERROR_MAX_ = 200;
@@ -16,7 +16,7 @@ function runnerStatusFields_(b, now) {
   var popup = typeof st.popupMinutes === 'number' && isFinite(st.popupMinutes)
     ? String(Math.max(0, Math.min(10000, Math.round(st.popupMinutes)))) : '';
   var started = typeof b.startedAt === 'number' && isFinite(b.startedAt) ? kstText_(b.startedAt) : '';
-  return {
+  var out = {
     '마지막보고': kstText_(now),
     '게임실행': game,
     '커넥터상태': connector,
@@ -26,6 +26,13 @@ function runnerStatusFields_(b, now) {
     '실행기id': idArg_(b.runnerId, 'runnerId'),
     '마지막오류': textArg_(typeof st.lastError === 'string' ? st.lastError.slice(0, RUNNER_ERROR_MAX_) : '', '마지막오류', RUNNER_ERROR_MAX_)
   };
+  // 커넥터로 못 만드는 요리(노동 중 Claude가 알려 줌). 보낸 때만 바꾼다.
+  if (Array.isArray(st.manualCook)) {
+    out['직접요리'] = st.manualCook.filter(function (x) { return typeof x === 'string'; })
+      .map(function (x) { return x.replace(/[,\u0000-\u001F\u007F]/g, ' ').trim().slice(0, 30); })
+      .filter(Boolean).slice(0, 10).join(', ');
+  }
+  return out;
 }
 
 /** PC상태 탭의 키 여러 개를 한 번에 쓴다(없는 키는 줄을 붙인다). */
@@ -97,7 +104,7 @@ function runnerSync_(b) {
       command = commandFromRow_(t, next);
       fields['현재작업id'] = command.id;
       fields['진행도'] = '';
-      if (command.kind === '노동' || command.kind === '자유') memos = recentMemos_(40);
+      if (command.kind === '노동' || command.kind === '준비' || command.kind === '자유') memos = recentMemos_(40);
     } else {
       fields['현재작업id'] = holding.length ? holding[0] : '';
     }
@@ -109,7 +116,13 @@ function runnerSync_(b) {
   var flag = waitingFlag_(t);
   var stopWaiting = flag === 'stop';
   runnerFlagPut_(flag);
-  return { command: command, settings: readSettings_(), serverNow: now, stopWaiting: stopWaiting, memos: memos };
+  // 점호·노동·교환 준비에는 교환 준비물(이름·필요 수)을 같이 준다(점호는 가방 개수를 읽을 이름, 노동은 준비 목표)
+  var prep = null;
+  if ((command && (command.kind === '점호' || command.kind === '노동' || command.kind === '준비')) || holding.length) {
+    var p = currentPrep_(null, now);
+    prep = { names: p.names, need: p.rows.map(function (r) { return { name: r.name, need: r.need }; }) };
+  }
+  return { command: command, settings: readSettings_(), serverNow: now, stopWaiting: stopWaiting, memos: memos, prep: prep };
 }
 
 /** runnerProgress: 진행 중인 지시의 진행도 (예 '경갑 12/30') */

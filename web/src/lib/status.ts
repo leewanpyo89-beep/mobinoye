@@ -45,6 +45,7 @@ const KIND_LABEL: Record<CmdKind, string> = {
   수거: '가공품 수거',
   채집: '채집',
   자유: '지시',
+  준비: '교환 준비',
 };
 
 /** 명령을 짧게 부르는 이름 (자유·채집은 내용 그대로) */
@@ -132,10 +133,13 @@ export function isDone(d: Dashboard, item: Item, now: number): boolean {
   return effectiveStatus(viewCheck(d, item, now)) === '완료';
 }
 
-/** 오른쪽 작은 글자 (손노동 / 자동 / 검수 필요) */
+/**
+ * 오른쪽 작은 글자 (손노동 / 자동 / 직접 표시 / 검수 필요)
+ * 자동 항목을 '검수 통과'·'안 했어요'·눌러서 직접 표시했으면 '직접 표시'(자동 판정은 그대로 연결돼 있음)
+ */
 export function sourceLabel(item: Item, c: CheckState | undefined): string {
   if (effectiveStatus(c) === '검수 필요') return '검수 필요';
-  if (c?.manual) return '손노동';
+  if (c?.manual) return item.kind === '자동' ? '직접 표시' : '손노동';
   if (c?.auto) return '자동';
   return item.kind === '직접' ? '손노동' : '자동';
 }

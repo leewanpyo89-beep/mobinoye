@@ -414,15 +414,15 @@ test('setup: 탭 8개·머리글·처음 항목 9개, 두 번 실행해도 그�
   eq(first.renamedFirstSheet, true);
   eq(first.itemsSeeded, 9);
   eq(first.settingsAdded, 21);
-  eq(first.pcKeysAdded, 11);
+  eq(first.pcKeysAdded, 12);
   eq(first.tokenSet, true);
   const names = s.state.ss.getSheets().map((x) => x.getName());
   eq(names, ['항목', '체크', 'PC상태', '명령', '재료', '기준값', '설정', '메모']);
-  eq(s.headers('항목'), ['id', '제목', '설명', '주기', '구분', '자동키', '순서', '삭제됨']);
+  eq(s.headers('항목'), ['id', '제목', '설명', '주기', '구분', '자동키', '순서', '삭제됨', '마을', '교환']);
   eq(s.headers('체크'), ['항목id', '기간키', '자동상태', '자동진행도', '자동메모', '자동시각', '직접상태', '직접시각']);
   eq(s.headers('PC상태'), ['키', '값']);
   eq(s.headers('명령'), ['id', '내용', '종류', '출처', '상태', '결과', '진행도', '만든시각', '시작시각', '끝난시각']);
-  eq(s.headers('재료'), ['시각', '게임일', '통나무', '생가죽', '상급 생가죽', '상급 생가죽+', '골드', '가방무게', '가방최대', '가공완료', '명령id', '읽은시각']);
+  eq(s.headers('재료'), ['시각', '게임일', '통나무', '생가죽', '상급 생가죽', '상급 생가죽+', '골드', '가방무게', '가방최대', '가공완료', '명령id', '읽은시각', '가방목록']);
   eq(s.headers('기준값'), ['기준종류', '기간키', '종류', '시각', '통나무', '생가죽', '상급 생가죽', '상급 생가죽+', '골드', '명령id', '시작시각', '끝시각']);
   eq(s.headers('설정'), ['키', '값', '설명']);
   eq(s.headers('메모'), ['시각', '명령id', '내용', '사용']);
@@ -443,7 +443,7 @@ test('setup: 탭 8개·머리글·처음 항목 9개, 두 번 실행해도 그�
   ok(s.rows('설정').every((r) => r['설명']), '설정 설명');
   eq(s.rows('설정').find((r) => r['키'] === 'popupLimitMin')['값'], '55');
   eq(s.rows('PC상태').map((r) => r['키']), ['마지막보고', '게임실행', '커넥터상태', '현재작업id', '진행도', '마지막점호',
-    '마지막점호성공', '감독관확인까지분', '실행기시작', '실행기id', '마지막오류']);
+    '마지막점호성공', '감독관확인까지분', '실행기시작', '실행기id', '마지막오류', '직접요리']);
 
   // 두 번째 실행
   const second = s.setup();
@@ -451,8 +451,8 @@ test('setup: 탭 8개·머리글·처음 항목 9개, 두 번 실행해도 그�
   eq(s.state.ss.getSheets().length, 8);
   eq(s.rows('항목').length, 9);
   eq(s.rows('설정').length, 21);
-  eq(s.rows('PC상태').length, 11);
-  eq(s.headers('항목').length, 8);
+  eq(s.rows('PC상태').length, 12);
+  eq(s.headers('항목').length, 10);
 
   // 로그: 토큰은 '설정됨'만, 값은 절대 안 나옴
   ok(s.state.logs.some((l) => l.includes('SECRET_TOKEN: 설정됨')));
@@ -485,14 +485,14 @@ test('dashboard: 모양과 기본값', () => {
   const s = ready();
   const d = good(s.api('dashboard'));
   eq(Object.keys(d).sort(), ['checks', 'commands', 'dayKey', 'items', 'materials', 'nextDailyReset', 'nextWeeklyReset',
-    'ok', 'pc', 'serverNow', 'settings', 'weekKey']);
+    'ok', 'pc', 'prep', 'serverNow', 'settings', 'weekKey']);
   eq(d.serverNow, s.clock.now);
   eq(d.dayKey, 'D2026-12-15');
   eq(d.weekKey, 'W2026-12-14');
   eq(d.nextDailyReset, kst('2026-12-16T06:00:00'));
   eq(d.nextWeeklyReset, kst('2026-12-21T06:00:00'));
   eq(d.items.length, 9);
-  eq(Object.keys(d.items[0]).sort(), ['autoKey', 'cycle', 'desc', 'id', 'kind', 'order', 'title']);
+  eq(Object.keys(d.items[0]).sort(), ['autoKey', 'cycle', 'desc', 'id', 'kind', 'order', 'title', 'town', 'trades']);
   eq(d.items.map((i) => [i.cycle, i.order]), [['매일', 0], ['매일', 1], ['매일', 2], ['매일', 3], ['매일', 4], ['매일', 5],
     ['매주', 0], ['매주', 1], ['매주', 2]]);
   eq(typeof d.items[0].order, 'number');
@@ -500,7 +500,7 @@ test('dashboard: 모양과 기본값', () => {
   eq(d.commands, []);
   eq(d.materials, null);
   eq(d.pc, { lastReport: null, gameRunning: null, connector: '알 수 없음', currentCmdId: '', progress: '', lastRollCall: null,
-    lastRollCallOk: null, popupMinutes: null, runnerStart: null, lastError: '' });
+    lastRollCallOk: null, popupMinutes: null, runnerStart: null, lastError: '', manualCook: [] });
   eq(d.settings, {
     remoteName: 'Chrome 원격 데스크톱', remoteUrl: 'https://remotedesktop.google.com/access', rollCallAlertHour: 22,
     popupLimitMin: 55, tracyHideLimit: 10, tracyHideLogs: 1, tracyFineLimit: 10, tracyFineLogs: 10, malcolmQty: 30,
@@ -550,9 +550,9 @@ test('dashboard: 현재 기간 체크만, PC상태·재료 읽기', () => {
   const d2 = good(s.api('dashboard'));
   eq(d2.pc, { lastReport: kst('2026-12-15T11:59:30'), gameRunning: true, connector: '로그아웃', currentCmdId: '',
     progress: '경갑 제작 12/30', lastRollCall: null, lastRollCallOk: kst('2026-12-15T11:00:00'), popupMinutes: 12,
-    runnerStart: null, lastError: '팝업 확인 필요' });
+    runnerStart: null, lastError: '팝업 확인 필요', manualCook: [] });
   eq(d2.materials, { at: kst('2026-12-15T11:30:00'), dayKey: 'D2026-12-15', logs: 120, hide: 7, fineHide: 3, fineHidePlus: 1,
-    gold: 123456, bagWeight: 850, bagMax: 1000, alteringDone: 2 });
+    gold: 123456, bagWeight: 850, bagMax: 1000, alteringDone: 2, bagItems: null });
   s.writeDirect('PC상태', pcRow('게임실행'), { '값': 'FALSE' });
   s.writeDirect('PC상태', pcRow('커넥터상태'), { '값': '이상한 값' });
   const d3 = good(s.api('dashboard'));
@@ -1441,6 +1441,130 @@ test('점호 판정: 일부만 읽혔을 때·시계가 틀린 PC·삭제된 항
   const r3 = good(s2.api('runnerResult', { id: 'cmd-none-3', status: '실패', result: '실패', rollCall: { at: kst('2026-12-15T12:00:00') } }));
   eq(r3.applied.ok, false);
   eq(s2.rows('PC상태').find((x) => x['키'] === '마지막점호성공')['값'], '2026-12-15 12:00:00');
+});
+
+test('itemSave: 마을·교환 정보 저장, 형식 검사, 트레이시·말콤·코너는 교환 칸을 비움', () => {
+  const s = ready();
+  const trades = [
+    { options: [[{ name: '가든 샐러드', qty: 4 }]], gold: 0, times: 1 },
+    { options: [[{ name: '사과 주스', qty: 1 }], [{ name: '연금술 부스러기', qty: 3 }]], gold: 0, times: 2 },
+    { options: [], gold: 35000, times: 7 },
+    { options: [], gold: null, times: 1 },
+  ];
+  const it = good(s.api('itemSave', { item: { title: '델렌', desc: '', cycle: '매주', kind: '직접', autoKey: '', town: ' 이멘마하 ', trades } })).item;
+  const got = byTitle(s, '델렌');
+  eq(got.town, '이멘마하');
+  eq(good(s.api('itemSave', { item: { title: '마을 없음', desc: '', cycle: '매일', kind: '직접', autoKey: '' } })).item.town, '', '새 항목은 빈칸');
+  eq(got.trades, trades);
+  eq(s.rows('항목').find((r) => r['id'] === it.id)['마을'], '이멘마하');
+  // 마을·교환을 안 보내면(예전 화면) 그대로 둠
+  good(s.api('itemSave', { item: { id: it.id, title: '델렌 고침', desc: '', cycle: '매주', kind: '직접', autoKey: '' } }));
+  eq([byTitle(s, '델렌 고침').town, byTitle(s, '델렌 고침').trades], ['이멘마하', trades]);
+  // 고치면서 교환을 빼면 칸이 빔
+  good(s.api('itemSave', { item: { id: it.id, title: '델렌', desc: '', cycle: '매주', kind: '직접', autoKey: '', town: '이멘마하', trades: [] } }));
+  eq(byTitle(s, '델렌').trades, []);
+  eq(s.rows('항목').find((r) => r['id'] === it.id)['교환'], '');
+  // 형식 검사
+  const bad = (t, m) => err(s.api('itemSave', { item: { title: 'x', desc: '', cycle: '매일', kind: '직접', autoKey: '', trades: t } }), 'bad_request', m);
+  bad('문자', '배열 아님');
+  bad([{ options: [[{ name: '', qty: 1 }]] }], '이름 빔');
+  bad([{ options: [[{ name: 'a', qty: 0 }]] }], '개수 0');
+  bad([{ options: [[{ name: 'a', qty: 1.5 }]] }], '소수');
+  bad([{ options: [], gold: 0 }], '재료도 골드도 없음');
+  bad([{ options: [[{ name: 'a', qty: 1 }]], times: 0 }], '횟수 0');
+  bad(Array.from({ length: 11 }, () => ({ options: [], gold: 1 })), '10줄 넘음');
+  err(s.api('itemSave', { item: { title: 'x', desc: '', cycle: '매일', kind: '직접', autoKey: '', town: 'x'.repeat(21) } }), 'bad_request', '마을 20자');
+  // 시트에서 교환 칸을 잘못 고쳤으면 빈 목록
+  s.writeDirect('항목', s.rows('항목').findIndex((r) => r['id'] === it.id) + 2, { '교환': '{깨짐' });
+  eq(byTitle(s, '델렌').trades, []);
+  // 트레이시(자동키 barter:)는 교환 칸을 저장하지 않음(설정 값을 씀)
+  const tracy = byTitle(s, '트레이시 · 생가죽 교환');
+  good(s.api('itemSave', { item: { id: tracy.id, title: tracy.title, desc: tracy.desc, cycle: '매일', kind: '자동', autoKey: tracy.autoKey, town: '두갈드아일', trades } }));
+  eq(byTitle(s, '트레이시 · 생가죽 교환').trades, []);
+  eq(byTitle(s, '트레이시 · 생가죽 교환').town, '두갈드아일');
+});
+
+test('prep: 필요 / 가방 / 부족, 항목별 준비됨·부족, 골드, 남은 횟수', () => {
+  const s = ready();
+  const save = (title, cycle, trades) => good(s.api('itemSave', { item: { title, desc: '', cycle, kind: '직접', autoKey: '', town: '', trades } })).item;
+  const alvin = save('앨빈', '매주', [{ options: [[{ name: '야채볶음', qty: 2 }]], gold: 0, times: 1 }]);
+  const lassar = save('라사', '매일', [{ options: [[{ name: '사과 주스', qty: 1 }], [{ name: '연금술 부스러기', qty: 3 }]], gold: 0, times: 1 }]);
+  const fergus = save('퍼거스', '매일', [{ options: [[{ name: '강철괴', qty: 2 }]], gold: 0, times: 4 }]);
+  const agnes = save('아그네스', '매주', [{ options: [], gold: 61500, times: 1 }]);
+  const kilian = save('킬리안', '매주', [{ options: [], gold: null, times: 1 }]);
+  // 아직 가방을 못 읽음: 필요 수만, 준비됨은 모름(null)
+  let d = good(s.api('dashboard'));
+  eq(d.prep.rows.find((r) => r.name === '야채볶음'), { name: '야채볶음', need: 2, bag: null, short: null, manualCook: false });
+  eq(d.prep.items[alvin.id].ready, null);
+  // 트레이시: 통나무 1×10 + 10×10 = 110 (매일이 먼저)
+  eq(d.prep.rows.map((r) => [r.name, r.need]), [['통나무', 110], ['사과 주스', 1], ['강철괴', 8], ['야채볶음', 2]]);
+  eq(d.prep.names, ['통나무', '사과 주스', '연금술 부스러기', '강철괴', '야채볶음']);
+  // 말콤 7500 + 코너 18000 + 아그네스 61500, 킬리안은 가격 모름
+  eq(d.prep.gold, { need: 87000, have: null, unknown: 1 });
+
+  // 점호: 가방(창고 뺀 것) 개수
+  const bagItems = { '통나무': 2, '연금술 부스러기': 33745, '강철괴': 2, '야채볶음': 5 };
+  result(s, addCmd(s, 'cmd-roll-01', '점호') && sync(s, true).command.id, rc(kst('2026-12-15T11:00:00'), BASE, { bagItems }));
+  eq(s.rows('재료').at(-1)['가방목록'], JSON.stringify(bagItems));
+  d = good(s.api('dashboard'));
+  eq(d.materials.bagItems, bagItems);
+  const row = (n) => d.prep.rows.find((r) => r.name === n);
+  eq(row('통나무'), { name: '통나무', need: 110, bag: 2, short: 108, manualCook: false });
+  eq(row('강철괴').short, 6);
+  ok(!row('사과 주스'), '부스러기로 되는 라사는 부스러기를 씀');
+  eq(row('연금술 부스러기'), { name: '연금술 부스러기', need: 3, bag: 33745, short: 0, manualCook: false });
+  eq(d.prep.items[lassar.id], { ready: true, short: [], goldShort: 0, goldUnknown: false });
+  eq(d.prep.items[fergus.id], { ready: false, short: [{ name: '강철괴', qty: 6 }], goldShort: 0, goldUnknown: false });
+  eq(d.prep.items[alvin.id].ready, true);
+  eq(d.prep.items[agnes.id], { ready: true, short: [], goldShort: 0, goldUnknown: false }, '골드 4,883,084 있음');
+  eq(d.prep.items[kilian.id].ready, null, '가격 모름');
+  eq(d.prep.gold.have, 4883084);
+  const tracy = byTitle(s, '트레이시 · 생가죽 교환');
+  eq(d.prep.items[tracy.id].short, [{ name: '통나무', qty: 8 }], '가방 2개는 먼저 온 생가죽 교환에');
+
+  // 완료한 항목은 빠짐, 트레이시는 자동 진행도만큼 줄어듦
+  good(s.api('check', { itemId: alvin.id, periodKey: 'W2026-12-14', op: 'done' }));
+  const fineT = byTitle(s, '트레이시 · 상급 생가죽 교환');
+  const ckIdx = s.rows('체크').findIndex((x) => x['항목id'] === fineT.id && x['기간키'] === 'D2026-12-15');
+  ok(ckIdx >= 0, '점호가 쓴 트레이시 줄');
+  s.writeDirect('체크', ckIdx + 2, { '자동상태': '안 함', '자동진행도': '4/10' });
+  d = good(s.api('dashboard'));
+  ok(!d.prep.items[alvin.id], '완료한 앨빈은 없음');
+  ok(!d.prep.rows.some((r) => r.name === '야채볶음'));
+  eq(d.prep.rows.find((r) => r.name === '통나무').need, 10 + 60);
+
+  // 직접 요리 표시: 실행기가 보낸 목록
+  sync(s, false, { manualCook: ['야채볶음', '강철괴'] });
+  d = good(s.api('dashboard'));
+  eq(d.pc.manualCook, ['야채볶음', '강철괴']);
+  eq(d.prep.rows.find((r) => r.name === '강철괴').manualCook, true);
+  sync(s, false, {});
+  eq(good(s.api('dashboard')).pc.manualCook, ['야채볶음', '강철괴'], '안 보내면 그대로');
+  sync(s, false, { manualCook: [] });
+  eq(good(s.api('dashboard')).pc.manualCook, []);
+});
+
+test('runnerSync: 점호·노동·교환 준비에 준비물을 주고, 퇴근은 대기 중 교환 준비를 취소', () => {
+  const s = ready();
+  good(s.api('itemSave', { item: { title: '앨빈', desc: '', cycle: '매주', kind: '직접', autoKey: '', town: '두갈드아일', trades: [{ options: [[{ name: '야채볶음', qty: 2 }]], gold: 0, times: 1 }] } }));
+  addCmd(s, 'cmd-roll-01', '점호');
+  let r = sync(s, true);
+  eq(r.prep.names, ['통나무', '야채볶음']);
+  eq(r.prep.need, [{ name: '통나무', need: 110 }, { name: '야채볶음', need: 2 }]);
+  result(s, 'cmd-roll-01', null);
+  addCmd(s, 'cmd-collect-1', '수거');
+  eq(sync(s, true).prep, null, '수거엔 안 줌');
+  result(s, 'cmd-collect-1', null);
+  addCmd(s, 'cmd-prep-01', '준비');
+  r = sync(s, true);
+  eq(r.command.kind, '준비');
+  ok(r.prep && r.prep.need.length === 2);
+  ok(Array.isArray(r.memos), '교환 준비에도 메모');
+  eq(sync(s, true, {}, { holding: ['cmd-prep-01'] }).prep.names.length, 2, '붙잡은 동안에도 줌');
+  // 대기 중인 교환 준비는 퇴근이 취소
+  addCmd(s, 'cmd-prep-02', '준비');
+  addCmd(s, 'cmd-stop-01', '퇴근');
+  eq(cmdRow(s, 'cmd-prep-02')['상태'], '취소');
 });
 
 // ---------------------------------------------------------------------------

@@ -19,7 +19,9 @@ import type {
   Kind,
   Materials,
   PcState,
+  Prep,
   Settings,
+  Trade,
 } from './types';
 
 /** 배포 빌드에 이 파일이 섞였는지 찾을 때 쓰는 표식 */
@@ -55,8 +57,21 @@ const items: StoredItem[] = [
   kind: kind as Kind,
   autoKey: autoKey as string,
   order: idx < 6 ? idx : idx - 6,
+  town: '',
+  trades: [] as Trade[],
   deletedAt: null,
 }));
+
+// 교환 항목 예시(마을별 묶음·곳간 표 시험용)
+const tr = (name: string, qty: number, times = 1): Trade => ({ options: [[{ name, qty }]], gold: 0, times });
+items.push(
+  { id: 'i10', cycle: '매일', title: '라사 · 고급 연금술 재연소 촉매', desc: '사과 주스 1개 또는 연금술 부스러기 3개 · 게임에서 확인 필요', kind: '직접', autoKey: '', order: 6, town: '', trades: [{ options: [[{ name: '사과 주스', qty: 1 }], [{ name: '연금술 부스러기', qty: 3 }]], gold: 0, times: 1 }], deletedAt: null },
+  { id: 'i11', cycle: '매주', title: '앨빈 · 상급 목재 교환', desc: '야채볶음 2개 → 상급 목재 8개', kind: '직접', autoKey: '', order: 3, town: '두갈드아일', trades: [tr('야채볶음', 2)], deletedAt: null },
+  { id: 'i12', cycle: '매주', title: '아그네스 · 산뜻 버섯 진액 구매', desc: '30개 · 개당 2,050골드', kind: '직접', autoKey: '', order: 4, town: '이멘마하', trades: [{ options: [], gold: 61500, times: 1 }], deletedAt: null },
+  { id: 'i13', cycle: '매주', title: '델렌 · 교환·구매', desc: '가든 샐러드 4개 → 특급 목재 2개 외', kind: '직접', autoKey: '', order: 5, town: '이멘마하', trades: [tr('가든 샐러드', 4), tr('호박 수프', 8), { options: [], gold: 35000, times: 7 }], deletedAt: null },
+);
+items[1].town = '두갈드아일';
+items[2].town = '두갈드아일';
 
 /** 체크: '항목id|기간키' → 상태 */
 const checks = new Map<string, CheckState>();
@@ -87,6 +102,7 @@ const pc: PcState = {
   popupMinutes: 38,
   runnerStart: t0 - 180 * MIN,
   lastError: '',
+  manualCook: ['호박 수프'],
 };
 
 const commands: Command[] = [
@@ -139,6 +155,7 @@ const materials: NonNullable<Materials> = {
   bagWeight: 89,
   bagMax: 100,
   alteringDone: 2,
+  bagItems: { 통나무: 40, '연금술 부스러기': 33745, 야채볶음: 2, '가든 샐러드': 1 },
 };
 
 let settings: Settings = {
@@ -178,6 +195,39 @@ function liveItems(): Item[] {
     .map(({ deletedAt: _d, ...rest }) => rest);
 }
 
+/** 서버 Needs.js computePrep_를 줄인 것(개발 화면 확인용) */
+function mockPrep(list: Item[], map: Record<string, CheckState>): Prep {
+  const bag = materials.bagItems ?? {};
+  const need = new Map<string, number>();
+  const prep: Prep = { rows: [], gold: { need: 0, have: materials.gold, unknown: 0 }, items: {}, names: [] };
+  for (const it of list) {
+    const st = map[it.id]?.manual?.status ?? map[it.id]?.auto?.status;
+    const trades: Trade[] =
+      it.autoKey === 'barter:tracy_hide' ? [tr(settings.nameLogs, settings.tracyHideLogs, settings.tracyHideLimit)]
+        : it.autoKey === 'barter:tracy_fine' ? [tr(settings.nameLogs, settings.tracyFineLogs, settings.tracyFineLimit)]
+          : it.trades;
+    if (!trades.length || st === '완료') continue;
+    const short: { name: string; qty: number }[] = [];
+    for (const t of trades) {
+      if (t.gold) prep.gold.need += t.gold * t.times;
+      if (t.gold === null) prep.gold.unknown++;
+      const o = t.options.find((op) => op.every((i) => (bag[i.name] ?? 0) >= i.qty * t.times)) ?? t.options[0];
+      for (const i of o ?? []) {
+        const q = i.qty * t.times;
+        need.set(i.name, (need.get(i.name) ?? 0) + q);
+        if ((bag[i.name] ?? 0) < q) short.push({ name: i.name, qty: q - (bag[i.name] ?? 0) });
+      }
+    }
+    prep.items[it.id] = { ready: short.length === 0, short, goldShort: 0, goldUnknown: false };
+  }
+  prep.rows = [...need].map(([name, n]) => {
+    const b = bag[name] ?? 0;
+    return { name, need: n, bag: b, short: Math.max(0, n - b), manualCook: pc.manualCook.includes(name) };
+  });
+  prep.names = prep.rows.map((r) => r.name);
+  return prep;
+}
+
 function dashboard(): Res {
   const now = Date.now();
   const d = dayKey(now);
@@ -200,6 +250,7 @@ function dashboard(): Res {
     commands: commands.slice(-30),
     materials,
     settings,
+    prep: mockPrep(list, map),
   };
   return { ok: true, ...clone(out) };
 }
@@ -243,7 +294,10 @@ function itemSave(req: Req): Res {
   if (!title || (cycle !== '매일' && cycle !== '매주') || (kind !== '자동' && kind !== '직접')) {
     return fail('bad_request', '항목 형식이 맞지 않아요');
   }
-  const fields = { title, desc: str(src.desc).trim(), cycle, kind, autoKey: kind === '자동' ? str(src.autoKey) : '' };
+  const fields = {
+    title, desc: str(src.desc).trim(), cycle, kind, autoKey: kind === '자동' ? str(src.autoKey) : '',
+    town: str(src.town).trim(), trades: Array.isArray(src.trades) ? (src.trades as Trade[]) : [],
+  };
   const id = str(src.id);
   if (id) {
     const it = items.find((i) => i.id === id && i.deletedAt == null);
@@ -288,7 +342,7 @@ function itemReorder(req: Req): Res {
   return { ok: true };
 }
 
-const KINDS: CmdKind[] = ['점호', '노동', '퇴근', '수거', '채집', '자유'];
+const KINDS: CmdKind[] = ['점호', '노동', '퇴근', '수거', '채집', '자유', '준비'];
 const SOURCES: CmdSource[] = ['버튼', '명령창', '자동'];
 
 /** 개발 중 상태 시험: 명령창에 '테스트:결근' 등을 보내면 PC 상태가 바뀐다 */

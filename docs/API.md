@@ -34,7 +34,7 @@
 | 구분 Kind | `자동` `직접` |
 | 체크 상태 CheckStatus | `완료` `검수 필요` `안 함` |
 | 명령 상태 CmdStatus | `대기` `진행` `완료` `실패` `취소` |
-| 명령 종류 CmdKind | `점호` `노동` `퇴근` `수거` `채집` `자유` |
+| 명령 종류 CmdKind | `점호` `노동` `퇴근` `수거` `채집` `자유` `준비`(교환 준비) |
 | 명령 출처 CmdSource | `버튼` `명령창` `자동` |
 | 커넥터 상태 Connector | `정상` `팝업` `끊김` `로그아웃` `알 수 없음` |
 
@@ -44,7 +44,12 @@
 ## 3. 자료 모양 (types.ts와 같음)
 
 ```ts
-Item = { id: string; title: string; desc: string; cycle: Cycle; kind: Kind; autoKey: string; order: number }
+Item = { id: string; title: string; desc: string; cycle: Cycle; kind: Kind; autoKey: string; order: number;
+         town: string;                            // NPC가 있는 마을(빈칸 가능). 화면은 마을별로 묶음
+         trades: Trade[] }                        // 교환·구매 정보(트레이시·말콤·코너는 빈 목록: 설정 값으로 계산)
+Trade = { options: { name: string; qty: number }[][];   // 대신 낼 수 있는 재료 묶음('또는'), 비어 있으면 골드만
+          gold: number|null;                     // 1회 골드(0 없음, null 가격 모름)
+          times: number }                        // 기간(하루·한 주)당 횟수
 CheckState = {
   auto?:   { status: CheckStatus; progress: string; memo: string; at: number }   // 자동 확인 결과. progress 예 '5/7'
   manual?: { status: CheckStatus; at: number }                                    // 손노동(직접) 표시
@@ -55,12 +60,14 @@ PcState = {
   currentCmdId: string; progress: string;          // 예 '경갑 제작 12/30'
   lastRollCall: number|null; lastRollCallOk: number|null;   // 마지막 점호 시도 / 마지막 성공
   popupMinutes: number|null;                        // 감독관 확인까지 추정(분)
-  runnerStart: number|null; lastError: string
+  runnerStart: number|null; lastError: string;
+  manualCook: string[]                              // 커넥터로 못 만드는 요리(곳간에 '직접 요리 필요')
 }
 Command = { id: string; text: string; kind: CmdKind; source: CmdSource; status: CmdStatus;
             result: string; progress: string; createdAt: number; startedAt: number|null; endedAt: number|null }
 Materials = { at: number; dayKey: string; logs: number; hide: number; fineHide: number; fineHidePlus: number;
-              gold: number; bagWeight: number; bagMax: number; alteringDone: number } | null
+              gold: number; bagWeight: number; bagMax: number; alteringDone: number;
+              bagItems: { [이름]: 가방 개수 } | null } | null   // 교환 준비물의 가방(창고 뺀) 개수. 못 읽었으면 null
 Settings = {
   remoteName: string; remoteUrl: string;            // 원격 화면 앱 이름·링크 (https만)
   rollCallAlertHour: number;                        // '아직 점호 안 했어요' 시작 시각(기본 22)
@@ -78,9 +85,25 @@ Dashboard = {
   items: Item[];                         // 삭제 안 된 것, cycle별 order 오름차순
   checks: { [itemId: string]: CheckState };   // 각 항목의 '현재 기간' 체크만 (매일→dayKey, 매주→weekKey)
   pc: PcState; commands: Command[];      // 최근 30개, createdAt 오름차순
-  materials: Materials; settings: Settings
+  materials: Materials; settings: Settings;
+  prep: Prep                             // 교환 준비물(Needs.js)
+}
+Prep = {
+  rows: { name, need, bag: number|null, short: number|null, manualCook: boolean }[];  // 필요 / 가방 / 부족
+  gold: { need: number; have: number|null; unknown: number };   // 골드 구매 합계, 가진 골드, 가격 모름 건수
+  items: { [itemId]: { ready: boolean|null; short: { name, qty }[]; goldShort: number; goldUnknown: boolean } };
+  names: string[]                        // 점호·노동이 가방 개수를 읽을 이름
 }
 ```
+
+### 교환 준비물 계산 (apps-script/Needs.js)
+
+- 필요 수 = 1회 재료 수 × 이번 기간에 남은 횟수. 남은 횟수: 완료면 0, 트레이시는 자동 진행도 'n/한도'만큼 뺌(직접 표시가 있으면 전체), 그 밖은 전체.
+- 트레이시 = 통나무(설정 이름) × 설정 개수 × 한도, 말콤·코너 = 설정 골드 1회.
+- 가방(inventory) 개수만 센다. 창고는 없는 셈.
+- 여러 항목이 같은 재료를 쓰면 화면 순서(매일→매주, 순서)대로 가방 수량을 나눠 항목별 준비됨/부족을 정한다.
+- '또는'이 있으면 남은 가방 수량으로 다 되는 첫 묶음, 없으면 첫 묶음.
+- 준비됨(ready): 재료·골드가 다 있으면 true, 하나라도 모자라면 false, 가방을 아직 못 읽었거나 가격 모름이 섞이면 null.
 
 ### 자동키 (autoKey)
 
@@ -100,7 +123,7 @@ Dashboard = {
 |---|---|---|---|
 | `dashboard` | – | `Dashboard` 필드 전부 | 읽기만 |
 | `check` | `itemId`, `periodKey`, `op` | `{ check: CheckState }` | 아래 표 |
-| `itemSave` | `item: { id?, title, desc, cycle, kind, autoKey }` | `{ item }` | id 없으면 새로 만듦(그 주기 맨 끝). 있으면 고침: 주기가 같으면 순서 유지, 주기가 바뀌면 새 주기 맨 끝 |
+| `itemSave` | `item: { id?, title, desc, cycle, kind, autoKey, town?, trades? }` | `{ item }` | id 없으면 새로 만듦(그 주기 맨 끝). 있으면 고침: 주기가 같으면 순서 유지, 주기가 바뀌면 새 주기 맨 끝 |
 | `itemDelete` | `id` | `{}` | 삭제됨 칸에 시각 기록(되돌리기 가능) |
 | `itemRestore` | `id` | `{ item }` | 삭제됨 칸 비움 |
 | `itemReorder` | `cycle`, `ids: string[]` | `{}` | ids 순서대로 order 0,1,2… 다시 매김. 목록에 없는 항목은 뒤로 |
@@ -126,15 +149,19 @@ Dashboard = {
 
 | action | 인자 | 결과 | 동작 |
 |---|---|---|---|
-| `runnerSync` | `runnerId`, `startedAt`, `claim`, `holding?: string[]`, `status: { gameRunning, connector, currentCmdId, progress, popupMinutes, lastError }` | `{ command: Command\|null, settings, serverNow, stopWaiting, memos: string[]\|null }` | PC상태 탭에 상태 기록(마지막보고=서버 시각). `claim=true`(실행기가 다음 지시를 받을 수 있음)면 남아 있던 `진행` 지시는 `실패`로 닫고(단 `holding`에 있는 id = 실행기가 이어서 하는 노동은 그대로), `대기` 중 다음 지시를 `진행`으로 바꿔 돌려준다. `stopWaiting`: `퇴근`이 `대기` 중인지(실행 중인 작업을 멈추라는 신호). `memos`: 돌려준 지시가 `노동`·`자유`면 메모 탭에서 사용 칸이 빈 최근 메모 40개 |
+| `runnerSync` | `runnerId`, `startedAt`, `claim`, `holding?: string[]`, `status: { gameRunning, connector, currentCmdId, progress, popupMinutes, lastError, manualCook? }` | `{ command: Command\|null, settings, serverNow, stopWaiting, memos: string[]\|null, prep: { names, need: {name, need}[] }\|null }` | PC상태 탭에 상태 기록(마지막보고=서버 시각). `claim=true`(실행기가 다음 지시를 받을 수 있음)면 남아 있던 `진행` 지시는 `실패`로 닫고(단 `holding`에 있는 id = 실행기가 이어서 하는 노동은 그대로), `대기` 중 다음 지시를 `진행`으로 바꿔 돌려준다. `stopWaiting`: `퇴근`이 `대기` 중인지(실행 중인 작업을 멈추라는 신호). `memos`: 돌려준 지시가 `노동`·`준비`·`자유`면 메모 탭에서 사용 칸이 빈 최근 메모 40개. `prep`: 돌려준 지시가 `점호`·`노동`·`준비`이거나 `holding`이 있으면 교환 준비물 이름·필요 수. `manualCook`(보냈을 때만)은 PC상태 `직접요리`에 씀 |
 | `runnerProgress` | `id`, `progress`(60자) | `{ command }` | 진행 중인 지시와 PC상태의 진행도 |
 | `runnerResult` | `id`, `status`(`완료`\|`실패`), `result`(500자), `rollCall?` | `{ command, applied }` | `진행`인 지시만 끝냄. 점호 자료가 있으면 지시가 없어도 반영(아래). 마지막점호(시도)·마지막점호성공(읽은 시각) 기록 |
 | `runnerEnqueueAuto` | `id` | `{ command, added }` | 출처 `자동` 점호 넣기. 점호가 `대기`·`진행` 중이면 안 넣음(실행기가 1시간마다·05:40) |
 | `runnerWork` | `id`, `kind`, `startedAt`, `endedAt`, `before`, `after` (`{ items: {이름: 개수}, gold }`) | `{ recorded, delta }` | 실행기가 한 채집·가공·제작의 재료 차이(after−before)를 기준값 탭 `작업` 줄로 남김. 한쪽이라도 못 읽었거나 차이가 0이면 안 남김. 판정에서 이 차이를 뺀다 |
 | `runnerMemo` | `id`, `memos: string[]`(10개, 각 200자) | `{ added }` | 노동·명령창 중 Claude가 쓴 `메모:` 줄을 메모 탭에 쌓음(같은 내용은 한 번). 사용 칸은 사용자가 CLAUDE.md에 합친 뒤 날짜를 적는 칸 |
 
-- 지시 순서: 퇴근 > 점호 > 수거·채집·자유 > 노동, 같은 순위면 먼저 들어온 것.
-- 노동은 짧은 묶음으로 계속 돌고(실행기가 `holding`으로 붙잡음), 묶음 사이에 다른 지시를 먼저 한다. 퇴근이 오면 채집 중이면 바로 `stop_action`, 제작·가공은 지금 실행 중인 명령 1건이 끝나면 멈춘다.
+- 지시 순서: 퇴근 > 점호 > 수거·채집·자유 > 노동·준비, 같은 순위면 먼저 들어온 것. 퇴근은 `대기` 중인 노동·채집·준비를 취소한다.
+- 노동·교환 준비는 짧은 묶음으로 계속 돌고(실행기가 `holding`으로 붙잡음), 묶음 사이에 다른 지시를 먼저 한다. 퇴근이 오면 채집 중이면 바로 `stop_action`, 제작·가공은 지금 실행 중인 명령 1건이 끝나면 멈춘다.
+- 노동 순서: ① 미션에 필요한 작업 ② 생활 스킬 레벨업(같은 스킬이면 교환용을 먼저) ③ 교환 준비물 부족분. 교환 준비(`준비`)는 ③만 하고, 부족분이 없으면 끝난다.
+- 교환용 몫(필요 수)은 레벨업·다른 제작에 쓰지 않는다. 요리·가공 재료는 커넥터의 레시피 조회로 확인하고, 커넥터로 못 만드는 요리는 `직접요리`로 알린다. 농어는 자동 낚시('대기: N분'으로 쉼).
+- 감독관 팝업까지 10분 안 남으면 새 묶음을 열지 않고 쉰다. 가방 무게는 미리 따지지 않고, 게임이 overweight로 막을 때만 멈춘다.
+- 노동·교환 준비가 끝나면 결과에 `준비한 것: 야채볶음 2, 통나무 40 · 가방 92%` 한 줄(가방에서 늘어난 교환 준비물).
 
 ### 점호 자료 rollCall (실행기가 커넥터 결과를 그대로 옮긴 것)
 
@@ -144,7 +171,8 @@ RollCall = {
   daily:  { title, cur, goal, done }[] | null;  // get_daily_missions
   weekly: { title, cur, goal, done }[] | null;  // get_weekly_missions
   growth: { target, dayType: 'Daily'|'Weekly', unlocked, done: boolean|null, remaining: number|null }[] | null;
-  items:  { [표시이름]: 개수 } | null;            // get_items(설정의 게임 표시 이름으로 검색), 가방+창고 합계
+  items:  { [표시이름]: 개수 } | null;            // get_items(설정의 게임 표시 이름 + 교환 준비물 이름으로 검색), 가방+창고 합계
+  bagItems: { [표시이름]: 개수 } | null;          // 같은 검색 결과에서 가방(inventory)만
   gold: number | null; bag: { cur, max } | null; alteringDone: number | null;
 }
 ```
@@ -154,7 +182,7 @@ RollCall = {
 - 자동 칸만 쓴다(직접 칸은 그대로). 같은 기간에 자동이 이미 `완료`면 내리지 않는다. 기간키는 `at` 기준.
 - 미션: 완료 수/전체, 전부 완료면 `완료`. 메모에 남은 미션 4개까지.
 - 성장 가이드: `growth:abyss`=어비스, `growth:raid`=레이드(주기에 맞는 DayType). 완료면 `완료`, 아니면 진행도 `남은 N회`. 목록에 없거나 잠겨 있으면 건드리지 않음.
-- 재료 탭에 한 줄 기록(설정의 표시 이름으로 고른 통나무·생가죽·상급 생가죽·상급 생가죽+, 골드, 가방, 가공완료).
+- 재료 탭에 한 줄 기록(설정의 표시 이름으로 고른 통나무·생가죽·상급 생가죽·상급 생가죽+, 골드, 가방, 가공완료, 가방목록=bagItems JSON).
 - 물물교환·상점: 오늘 기준값과의 차이 − 실행기 작업분(기준값 탭 `작업` 줄)으로 계산.
   - 기준값: 기준값 탭에 오늘(`하루`, 기간키) 줄이 있으면 그것. 없으면 직전 게임일의 마지막 재료 기록(초기화 30분 전 안쪽이면 `05:40 기록`, 아니면 `어제 마지막 확인`)을 골라 기준값 탭에 남긴다. 없으면 네 항목 모두 `검수 필요`.
   - 트레이시 상급: 상급 생가죽 +b → b/한도. 줄었거나 한도를 넘으면 `검수 필요`.
@@ -167,11 +195,11 @@ RollCall = {
 
 | 탭 | 머리글 |
 |---|---|
-| 항목 | id, 제목, 설명, 주기, 구분, 자동키, 순서, 삭제됨 |
+| 항목 | id, 제목, 설명, 주기, 구분, 자동키, 순서, 삭제됨, 마을, 교환(Trade[] JSON) |
 | 체크 | 항목id, 기간키, 자동상태, 자동진행도, 자동메모, 자동시각, 직접상태, 직접시각 |
-| PC상태 | 키, 값 (키: 마지막보고, 게임실행, 커넥터상태, 현재작업id, 진행도, 마지막점호, 마지막점호성공, 감독관확인까지분, 실행기시작, 실행기id, 마지막오류) |
+| PC상태 | 키, 값 (키: 마지막보고, 게임실행, 커넥터상태, 현재작업id, 진행도, 마지막점호, 마지막점호성공, 감독관확인까지분, 실행기시작, 실행기id, 마지막오류, 직접요리) |
 | 명령 | id, 내용, 종류, 출처, 상태, 결과, 진행도, 만든시각, 시작시각, 끝난시각 |
-| 재료 | 시각, 게임일, 통나무, 생가죽, 상급 생가죽, 상급 생가죽+, 골드, 가방무게, 가방최대, 가공완료, 명령id, 읽은시각 |
+| 재료 | 시각, 게임일, 통나무, 생가죽, 상급 생가죽, 상급 생가죽+, 골드, 가방무게, 가방최대, 가공완료, 명령id, 읽은시각, 가방목록 |
 | 기준값 | 기준종류, 기간키, 종류, 시각, 통나무, 생가죽, 상급 생가죽, 상급 생가죽+, 골드, 명령id, 시작시각, 끝시각 |
 | 설정 | 키, 값, 설명 |
 | 메모 | 시각, 명령id, 내용, 사용 |

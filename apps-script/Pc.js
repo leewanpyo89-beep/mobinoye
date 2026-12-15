@@ -2,7 +2,7 @@
 // 값은 실행기(2단계)가 쓴다. 여기서는 읽어서 화면용 모양으로만 바꾼다.
 
 var PC_KEYS_ = ['마지막보고', '게임실행', '커넥터상태', '현재작업id', '진행도', '마지막점호',
-  '마지막점호성공', '감독관확인까지분', '실행기시작', '실행기id', '마지막오류'];
+  '마지막점호성공', '감독관확인까지분', '실행기시작', '실행기id', '마지막오류', '직접요리'];
 var CONNECTORS_ = ['정상', '팝업', '끊김', '로그아웃', '알 수 없음'];
 
 /** PC상태 탭 → { 키: 값 글자 } */
@@ -36,7 +36,8 @@ function readPc_() {
     lastRollCallOk: parseKst_(pcText_(m, '마지막점호성공').trim()),
     popupMinutes: popup,
     runnerStart: parseKst_(pcText_(m, '실행기시작').trim()),
-    lastError: pcText_(m, '마지막오류')
+    lastError: pcText_(m, '마지막오류'),
+    manualCook: pcText_(m, '직접요리').split(',').map(function (x) { return x.trim(); }).filter(Boolean)
   };
 }
 
@@ -78,6 +79,24 @@ function latestMaterials_() {
     gold: n('골드'),
     bagWeight: n('가방무게'),
     bagMax: n('가방최대'),
-    alteringDone: n('가공완료')
+    alteringDone: n('가공완료'),
+    bagItems: bagItemsFromText_(get_(t, best, '가방목록'))
   };
+}
+
+/** 재료 탭 '가방목록' 글자({ 이름: 가방 개수 }) → 객체 (비었거나 틀리면 null = 아직 못 읽음) */
+function bagItemsFromText_(text) {
+  var s = String(text || '').trim();
+  if (!s) return null;
+  try {
+    var v = JSON.parse(s);
+    if (!isPlainObject_(v)) return null;
+    var out = {};
+    for (var k in v) {
+      if (hasOwn_(v, k) && typeof v[k] === 'number' && isFinite(v[k])) out[k] = v[k];
+    }
+    return out;
+  } catch (e) {
+    return null;
+  }
 }

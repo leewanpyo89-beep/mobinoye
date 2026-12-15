@@ -3,6 +3,7 @@
 function dashboard_() {
   var now = now_();
   var items = listItems_();
+  var mat = latestMaterials_();
   return {
     serverNow: now,
     dayKey: dayKey_(now),
@@ -13,7 +14,8 @@ function dashboard_() {
     checks: currentChecks_(items, now),
     pc: readPc_(),
     commands: recentCommands_(),
-    materials: latestMaterials_(),
-    settings: readSettings_()
+    materials: mat,
+    settings: readSettings_(),
+    prep: currentPrep_(items, now, mat)
   };
 }

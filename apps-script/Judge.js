@@ -72,6 +72,7 @@ function cleanRollCall_(rc, now) {
     weekly: rcMissions_(rc.weekly),
     growth: rcGrowth_(rc.growth),
     items: rcItems_(rc.items),
+    bagItems: rcItems_(rc.bagItems),
     gold: rcNum_(rc.gold),
     bagCur: bag ? rcNum_(bag.cur) : null,
     bagMax: bag ? rcNum_(bag.max) : null,
@@ -103,7 +104,8 @@ function applyRollCall_(raw, cmdId, now) {
 
   if (rc.items || rc.gold !== null || rc.bagCur !== null || rc.alteringDone !== null) {
     var mt = openTable_(TAB_MATERIALS_, true);
-    var row = { '시각': kstText_(rc.at), '게임일': dayKey, '가방무게': rc.bagCur, '가방최대': rc.bagMax, '가공완료': rc.alteringDone, '명령id': cmdId, '읽은시각': kstText_(now) };
+    var row = { '시각': kstText_(rc.at), '게임일': dayKey, '가방무게': rc.bagCur, '가방최대': rc.bagMax, '가공완료': rc.alteringDone, '명령id': cmdId, '읽은시각': kstText_(now),
+      '가방목록': rc.bagItems ? JSON.stringify(rc.bagItems) : '' };
     MAT_FIELDS_.forEach(function (f) { row[f.h] = mat[f.k]; });
     appendRows_(mt, [row]);
   }

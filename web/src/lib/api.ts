@@ -1,5 +1,6 @@
 // 서버(Apps Script 웹앱) 통신. 약속은 docs/API.md.
 import { syncClock } from './clock';
+import { normalizeDashboard } from './trades';
 import type { Conn } from './storage';
 import type {
   ApiErrorCode,
@@ -13,6 +14,7 @@ import type {
   Item,
   Kind,
   Settings,
+  Trade,
 } from './types';
 
 const TIMEOUT_MS = 30_000;
@@ -110,7 +112,7 @@ export async function fetchDashboard(conn: Conn): Promise<Dashboard> {
   const res = await post<Dashboard & { ok: true }>(conn, 'dashboard');
   syncClock(res.serverNow, sentAt, Date.now());
   const { ok: _ok, ...data } = res;
-  return data;
+  return normalizeDashboard(data);
 }
 
 export function checkItem(conn: Conn, itemId: string, periodKey: string, op: CheckOp) {
@@ -124,6 +126,8 @@ export interface ItemDraft {
   cycle: Cycle;
   kind: Kind;
   autoKey: string;
+  town: string;
+  trades: Trade[];
 }
 
 export function saveItem(conn: Conn, item: ItemDraft) {

@@ -1,5 +1,6 @@
 // localStorage 도우미. 내비서와 같은 주소(github.io)를 쓰므로 키는 모두 'mobinoye.' 접두사.
 // 전체 지우기(clear)는 쓰지 않는다. 이 앱의 키만 하나씩 지운다.
+import { normalizeDashboard } from './trades';
 import type { Dashboard } from './types';
 
 const PREFIX = 'mobinoye.';
@@ -11,6 +12,9 @@ export const KEYS = {
   doneDismissed: 'doneDismissed',
   hiddenCmd: 'hiddenCmd',
   clockOffset: 'clockOffset',
+  collapseDaily: 'collapse.daily',
+  collapseWeekly: 'collapse.weekly',
+  collapseStore: 'collapse.store',
 } as const;
 
 type KeyName = (typeof KEYS)[keyof typeof KEYS];
@@ -83,7 +87,7 @@ export function loadCache(): CachedDashboard | null {
     if (!parsed || typeof parsed.savedAt !== 'number' || !parsed.data || !Array.isArray(parsed.data.items)) {
       return null;
     }
-    return parsed;
+    return { ...parsed, data: normalizeDashboard(parsed.data) };
   } catch {
     return null;
   }

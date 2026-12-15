@@ -2,7 +2,8 @@
 // - 30초마다 서버에 상태를 보고하고(runnerSync), 놀고 있으면 지시를 하나 가져와 실행한다.
 // - 커넥터는 반드시 헤드리스 Claude Code가 부른다. 실행기는 커넥터 CLI를 직접 부르지 않는다.
 // - 지시: 점호(haiku) · 수거·채집·퇴근(haiku) · 노동·명령창(sonnet). 모델은 앱 설정.
-// - 노동은 짧은 묶음으로 계속 돌리고, 묶음 사이에 다른 지시를 먼저 한다(퇴근 > 점호 > 수거·채집·명령창 > 노동).
+// - 노동·교환 준비는 짧은 묶음으로 계속 돌리고, 묶음 사이에 다른 지시를 먼저 한다(퇴근 > 점호 > 수거·채집·명령창 > 노동).
+// - 노동 순서: 미션 → 생활 스킬 레벨업 → 교환 준비물 부족분. 교환 준비는 부족분만. 팝업이 가까우면 새 묶음을 안 연다.
 // - 퇴근: 채집 중이면 바로 stop_action, 제작·가공은 지금 1건이 끝나면 멈춤. 대기 중 노동·채집은 서버가 취소.
 // - 게임이 켜져 있고 일이 없으면 1시간마다, 그리고 매일 05:40에 점호를 자동으로 넣는다.
 // 사용법: node runner/index.mjs          (계속 실행)
@@ -15,10 +16,10 @@ import { log, pruneLogs, setSecrets } from './lib/log.mjs';
 import { makeApi } from './lib/api.mjs';
 import { startClaude } from './lib/claude.mjs';
 import { showToast, toastForConnector, toastForResult } from './lib/toast.mjs';
-import { buildRollCall, rollCallCommands, rollCallPrompt } from './lib/rollcall.mjs';
+import { buildRollCall, prepNames, rollCallCommands, rollCallPrompt } from './lib/rollcall.mjs';
 import {
   EXECUTE_RE, POLICY, STOP_COMMANDS, STOP_PROMPT, collectPrompt, connectorFromCalls, freePrompt, gatherPrompt, laborPrompt,
-  parseSnapshot, rulesSystem, snapshotCommands, snapshotPrompt, summaryOf, tagLines,
+  parseSnapshot, prepRows, preparedText, rulesSystem, snapshotCommands, snapshotPrompt, summaryOf, tagLines,
 } from './lib/jobs.mjs';
 
 const ONCE = process.argv.includes('--once');
@@ -27,6 +28,8 @@ const STARTED_AT = Date.now();
 const MIN = 60_000;
 const IDLE_RESET_MS = 20 * MIN; // 커넥터를 20분 넘게 안 쓰면 감독관 시간 다시 셈(추정)
 const LABOR_MAX_BATCHES = 40;
+const POPUP_GUARD_MIN = 10; // 감독관 팝업까지 이보다 적게 남으면 새 묶음을 안 연다
+const WAIT_MAX_MIN = 15; // Claude가 '대기: N'으로 쉬라고 할 수 있는 최대(자동 낚시 등)
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -41,6 +44,7 @@ const state = {
   lastAutoAt: 0,
   last0540Day: '',
   toasts: {}, // 알림 키 → 마지막으로 띄운 시각(같은 알림은 3시간에 한 번)
+  manualCook: [], // 커넥터로 못 만드는 요리(곳간에 '직접 요리 필요')
 };
 const live = { lastError: '', currentCmdId: '', progress: '' };
 
@@ -176,7 +180,8 @@ function kstNow() {
 
 let api;
 let lastSettings = {};
-let labor = null; // { cmd, batch, history, memos, idle, stop }
+let labor = null; // { cmd, mode, batch, history, memos, idle, stop, first, last, waitUntil }
+let lastPrep = null; // 서버가 준 교환 준비물 { names, need }
 let current = null; // { kind, cmdId, handle, stopping }
 
 async function sync(claim, gameRunning) {
@@ -192,9 +197,11 @@ async function sync(claim, gameRunning) {
       progress: live.progress,
       popupMinutes: popupMinutes(lastSettings),
       lastError: live.lastError,
+      manualCook: Array.isArray(state.manualCook) ? state.manualCook : [],
     },
   });
   if (res.settings) lastSettings = res.settings;
+  if (res.prep) lastPrep = res.prep;
   return res;
 }
 
@@ -239,7 +246,7 @@ function sendProgress(cmdId, text) {
 /** 퇴근 신호: 채집 중이면 바로 stop_action, 그 밖에는 지금 명령이 끝나면 멈춤 */
 function requestStop() {
   if (!current || current.stopping) return;
-  if (!['노동', '채집', '자유'].includes(current.kind)) return;
+  if (!['노동', '준비', '채집', '자유'].includes(current.kind)) return;
   current.stopping = true;
   stopRequested = true;
   if (labor) labor.stop = true;
@@ -265,13 +272,16 @@ let lastStop = { at: 0, out: '' };
 
 /** 퇴근으로 멈춘 작업의 '뒤 재료 읽기'는 퇴근 결과를 먼저 보낸 다음에 한다(퇴근이 빨리 끝나 보이게) */
 let deferredWork = null;
-async function finishWork(cmdId, kind, before, settings) {
-  if (!before) return;
+/** 작업 뒤 재료를 읽어 차이를 남긴다. 읽은 재료를 돌려줌(퇴근으로 미뤘으면 null) */
+async function finishWork(cmdId, kind, before, settings, extra = []) {
+  if (!before) return null;
   if (current === null && stopRequested) {
     deferredWork = { cmdId, kind, before, settings };
-    return;
+    return null;
   }
-  await recordWork(cmdId, kind, before, await snapshot(settings));
+  const after = await snapshot(settings, extra);
+  await recordWork(cmdId, kind, before, after);
+  return after;
 }
 let stopRequested = false;
 
@@ -322,8 +332,8 @@ async function runJob({ kind, cmdId, model, prompt, policy, decode = false, syst
 }
 
 /** 재료 읽기(작업 전후 차이용) */
-async function snapshot(settings) {
-  const list = snapshotCommands(settings);
+async function snapshot(settings, extra = []) {
+  const list = snapshotCommands(settings, extra);
   const h = startClaude({ model: settings.modelRollCall || 'haiku', prompt: snapshotPrompt(list), policy: { mode: 'exact', commands: list.map((x) => x.cmd) }, timeoutMs: 120_000 });
   const r = await h.done;
   countUsage(r.calls);
@@ -359,7 +369,7 @@ function noCallsReason(r) {
 async function doRollCall(cmd, settings, gameRunning) {
   const pre = preflight(gameRunning);
   if (pre) return { status: '실패', result: pre };
-  const list = rollCallCommands(settings);
+  const list = rollCallCommands(settings, prepNames(lastPrep));
   const at = Date.now();
   const r = await runJob({ kind: '점호', cmdId: cmd.id, model: settings.modelRollCall || 'haiku', prompt: rollCallPrompt(list), policy: { mode: 'exact', commands: list.map((x) => x.cmd) }, timeoutMs: 240_000 });
   if (!r.calls.length) return { status: '실패', result: '실패: ' + noCallsReason(r) };
@@ -406,10 +416,36 @@ async function endLabor(status, result) {
   const l = labor;
   labor = null;
   live.progress = '';
-  const text = `${result} · 묶음 ${l.batch}개`;
+  // 한 줄 요약: 준비한 것(가방에서 늘어난 교환 준비물) · 가방 무게
+  const prepared = preparedText(lastPrep, l.first, l.last);
+  const pct = l.last && typeof l.last.bagPct === 'number' ? ` · 가방 ${l.last.bagPct}%` : '';
+  const text = `${String(result).slice(0, 320)} · 묶음 ${l.batch}개 · 준비한 것: ${prepared || '없음'}${pct}`;
   log(`노동 끝: ${status} · ${text}`);
   notify(toastForResult(l.cmd, status, text));
   await sendResult(l.cmd.id, status, text, null);
+}
+
+/** 노동을 잠깐 쉬는 이유(자동 낚시 대기, 팝업 가까움). 쉬지 않으면 null */
+function laborHold(settings) {
+  if (!labor) return null;
+  const now = Date.now();
+  if (labor.waitUntil && now < labor.waitUntil) return `기다리는 중(${Math.ceil((labor.waitUntil - now) / MIN)}분)`;
+  const pm = popupMinutes(settings);
+  if (pm !== null && pm < POPUP_GUARD_MIN) return `팝업까지 ${pm}분: 새 묶음 안 함`;
+  return null;
+}
+
+/** Claude가 쓴 '직접요리:' / '요리가능:' 줄로 커넥터로 못 만드는 요리 목록을 고친다 */
+function updateManualCook(text) {
+  const add = tagLines(text, '직접요리').map((s) => s.slice(0, 30));
+  const ok = tagLines(text, '요리가능').map((s) => s.slice(0, 30));
+  if (!add.length && !ok.length) return;
+  const cur = new Set(Array.isArray(state.manualCook) ? state.manualCook : []);
+  for (const a of add) cur.add(a);
+  for (const o of ok) cur.delete(o);
+  state.manualCook = [...cur].slice(0, 10);
+  saveState();
+  log('  직접 요리 필요: ' + (state.manualCook.join(', ') || '없음'));
 }
 
 async function laborBatch(settings, gameRunning) {
@@ -417,19 +453,32 @@ async function laborBatch(settings, gameRunning) {
   if (pre) return endLabor('실패', pre);
   if (state.connector === '팝업') return endLabor('실패', '실패: 팝업 확인 필요');
   if (state.connector === '로그아웃') return endLabor('실패', '실패: 로그아웃: 원격 화면에서 로그인 필요');
+  const prepOnly = labor.mode === '준비';
+  const extra = prepNames(lastPrep);
+  live.currentCmdId = labor.cmd.id;
+  const before = await snapshot(settings, extra);
+  if (!labor) return; // 그사이 퇴근
+  if (!labor.first) labor.first = before;
+  if (before) labor.last = before;
+  const rows = prepRows(lastPrep, before && before.bag);
+  if (prepOnly && rows && rows.every((x) => x.short === 0)) {
+    live.currentCmdId = '';
+    return endLabor('완료', rows.length ? '완료: 교환 준비 끝(부족한 게 없어요)' : '완료: 이번 기간에 준비할 교환 재료가 없어요');
+  }
   labor.batch++;
   const n = labor.batch;
-  log(`노동 묶음 ${n} 시작`);
-  live.currentCmdId = labor.cmd.id;
-  const before = await snapshot(settings);
+  log(`${prepOnly ? '교환 준비' : '노동'} 묶음 ${n} 시작`);
   const r = await runJob({
-    kind: '노동', cmdId: labor.cmd.id, model: settings.modelLabor || 'sonnet', prompt: laborPrompt(n, labor.history),
+    kind: labor.mode, cmdId: labor.cmd.id, model: settings.modelLabor || 'sonnet',
+    prompt: laborPrompt(n, labor.history, { mode: labor.mode, rows, manualCook: state.manualCook || [] }),
     policy: POLICY.노동, decode: true, system: rulesSystem(labor.memos), timeoutMs: 40 * MIN,
   });
+  updateManualCook(r.text);
   const execs = r.calls.filter((c) => !c.denied && EXECUTE_RE.test(' ' + c.command)).length;
-  if (execs) await finishWork(labor.cmd.id, '노동', before, settings);
+  const after = execs ? await finishWork(labor.cmd.id, labor.mode, before, settings, extra) : null;
   live.currentCmdId = '';
   if (!labor) return; // 그사이 끝남
+  if (after) labor.last = after;
   const conn = connectorFromCalls(r.calls, gameRunning !== false);
   setConnector(conn.connector);
   const sum = summaryOf(r.text) || '(요약 없음)';
@@ -440,7 +489,16 @@ async function laborBatch(settings, gameRunning) {
   const blocked = tagLines(r.text, '막힘');
   if (blocked.length) return endLabor('실패', '실패: ' + blocked[blocked.length - 1]);
   if (!r.calls.length) return endLabor('실패', '실패: ' + noCallsReason(r));
-  labor.idle = execs ? 0 : labor.idle + 1;
+  // '대기: N' = 자동 낚시처럼 게임이 혼자 하는 일을 기다림(묶음을 빈 것으로 세지 않음)
+  const wait = tagLines(r.text, '대기').map((s) => parseInt(s, 10)).filter((x) => x > 0);
+  if (wait.length) {
+    const m = Math.min(WAIT_MAX_MIN, wait[wait.length - 1]);
+    labor.waitUntil = Date.now() + m * MIN;
+    labor.idle = 0;
+    log(`  ${m}분 기다렸다가 다음 묶음`);
+  } else {
+    labor.idle = execs ? 0 : labor.idle + 1;
+  }
   if (labor.idle >= 2) return endLabor('완료', '완료: 더 할 수 있는 작업이 없어요. ' + sum);
   if (labor.batch >= LABOR_MAX_BATCHES) return endLabor('완료', `완료: 묶음 ${LABOR_MAX_BATCHES}개를 마쳐서 쉬어요. ` + sum);
 }
@@ -468,10 +526,16 @@ async function execute(cmd, settings, memos, gameRunning) {
   live.progress = '';
   log(`지시 시작: ${cmd.kind} (${cmd.source}) ${cmd.id}`);
 
-  if (cmd.kind === '노동') {
+  if (cmd.kind === '노동' || cmd.kind === '준비') {
     live.currentCmdId = '';
     if (labor) {
-      await sendResult(cmd.id, '완료', '이미 노동 중이에요. 이어서 하는 중이에요.');
+      if (cmd.kind === '노동' && labor.mode === '준비') {
+        labor.mode = '노동';
+        labor.idle = 0;
+        await sendResult(cmd.id, '완료', '교환 준비 중이던 걸 노동으로 이어서 해요(노동도 교환 준비를 같이 해요).');
+      } else {
+        await sendResult(cmd.id, '완료', labor.mode === '노동' ? '이미 노동 중이에요. 노동이 교환 준비도 같이 해요.' : '이미 교환 준비 중이에요.');
+      }
       return;
     }
     const pre = preflight(gameRunning);
@@ -479,8 +543,8 @@ async function execute(cmd, settings, memos, gameRunning) {
       await sendResult(cmd.id, '실패', pre);
       return;
     }
-    labor = { cmd, batch: 0, history: [], memos: Array.isArray(memos) ? memos.slice() : [], idle: 0, stop: false };
-    log('노동 시작: 묶음으로 계속 돌려요(퇴근할 때까지)');
+    labor = { cmd, mode: cmd.kind, batch: 0, history: [], memos: Array.isArray(memos) ? memos.slice() : [], idle: 0, stop: false, first: null, last: null, waitUntil: 0 };
+    log(cmd.kind === '노동' ? '노동 시작: 묶음으로 계속 돌려요(퇴근할 때까지)' : '교환 준비 시작: 부족분을 다 채우거나 퇴근할 때까지');
     return;
   }
 
@@ -551,6 +615,12 @@ async function tick() {
     await recordWork(w.cmdId, w.kind, w.before, await snapshot(w.settings));
   }
   if (labor) {
+    const hold = laborHold(res.settings || lastSettings);
+    if (hold) {
+      if (live.progress !== hold) log('노동 쉼: ' + hold);
+      live.progress = hold;
+      return false;
+    }
     await laborBatch(res.settings || {}, game);
     return true;
   }
@@ -579,7 +649,7 @@ async function main() {
   for (;;) {
     let worked = false;
     try {
-      let go = !!labor || Date.now() - lastFull >= SYNC_MS;
+      let go = (!!labor && !laborHold(lastSettings)) || Date.now() - lastFull >= SYNC_MS;
       if (!go) go = (await api('runnerPoll', {})).waiting === true;
       if (go) {
         lastFull = Date.now();

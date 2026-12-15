@@ -17,6 +17,7 @@ const MAX_TEXT = 500;
 const QUICK: { label: string; kind: CmdKind }[] = [
   { label: '점호', kind: '점호' },
   { label: '노동 시작', kind: '노동' },
+  { label: '교환 준비', kind: '준비' },
   { label: '통나무 100개 캐와', kind: '채집' },
   { label: '가공품 수거', kind: '수거' },
   { label: '퇴근', kind: '퇴근' },

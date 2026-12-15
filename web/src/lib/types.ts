@@ -5,7 +5,7 @@ export type { Cycle };
 export type Kind = '자동' | '직접';
 export type CheckStatus = '완료' | '검수 필요' | '안 함';
 export type CmdStatus = '대기' | '진행' | '완료' | '실패' | '취소';
-export type CmdKind = '점호' | '노동' | '퇴근' | '수거' | '채집' | '자유';
+export type CmdKind = '점호' | '노동' | '퇴근' | '수거' | '채집' | '자유' | '준비';
 export type CmdSource = '버튼' | '명령창' | '자동';
 export type Connector = '정상' | '팝업' | '끊김' | '로그아웃' | '알 수 없음';
 export type CheckOp = 'done' | 'undo' | 'approve' | 'reject';
@@ -18,6 +18,48 @@ export interface Item {
   kind: Kind;
   autoKey: string;
   order: number;
+  /** NPC가 있는 마을 (빈칸이면 마을 없음) */
+  town: string;
+  /** 교환·구매 정보 (트레이시·말콤·코너는 서버가 설정 값으로 계산하므로 빈 목록) */
+  trades: Trade[];
+}
+
+export interface TradeInput {
+  name: string;
+  qty: number;
+}
+
+/** 교환 한 줄: options = 대신 낼 수 있는 재료 묶음('또는'), gold = 1회 골드(0 없음, null 가격 모름), times = 기간당 횟수 */
+export interface Trade {
+  options: TradeInput[][];
+  gold: number | null;
+  times: number;
+}
+
+export interface PrepRow {
+  name: string;
+  need: number;
+  /** 가방 개수 (아직 못 읽었으면 null) */
+  bag: number | null;
+  short: number | null;
+  /** 커넥터로 못 만드는 요리 */
+  manualCook: boolean;
+}
+
+export interface PrepItem {
+  /** true 준비됨, false 부족, null 모름(가방 못 읽음·가격 모름) */
+  ready: boolean | null;
+  short: TradeInput[];
+  goldShort: number;
+  goldUnknown: boolean;
+}
+
+/** 교환 준비물: 이번 기간에 남은 교환을 다 하는 데 필요한 수 (가방만 셈) */
+export interface Prep {
+  rows: PrepRow[];
+  gold: { need: number; have: number | null; unknown: number };
+  items: Record<string, PrepItem>;
+  names: string[];
 }
 
 export interface CheckState {
@@ -36,6 +78,8 @@ export interface PcState {
   popupMinutes: number | null;
   runnerStart: number | null;
   lastError: string;
+  /** 커넥터로 못 만드는 요리 (노동 중 확인) */
+  manualCook: string[];
 }
 
 export interface Command {
@@ -62,6 +106,8 @@ export type Materials = {
   bagWeight: number;
   bagMax: number;
   alteringDone: number;
+  /** 가방(창고 뺀 것)에 있는 교환 준비물 개수 (못 읽었으면 null) */
+  bagItems: Record<string, number> | null;
 } | null;
 
 export interface Settings {
@@ -100,6 +146,7 @@ export interface Dashboard {
   commands: Command[];
   materials: Materials;
   settings: Settings;
+  prep: Prep;
 }
 
 export type ApiErrorCode =

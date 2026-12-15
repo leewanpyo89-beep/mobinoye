@@ -3,7 +3,7 @@
 // - 끝난시각(없으면 만든시각)이 7일 지난 줄은 하루 한 번 지운다(command 처리 때 확인).
 // - 퇴근을 넣으면 대기 중인 노동·채집은 취소된다.
 
-var CMD_KINDS_ = ['점호', '노동', '퇴근', '수거', '채집', '자유'];
+var CMD_KINDS_ = ['점호', '노동', '퇴근', '수거', '채집', '자유', '준비'];
 var CMD_SOURCES_ = ['버튼', '명령창', '자동'];
 var CMD_STATUSES_ = ['대기', '진행', '완료', '실패', '취소'];
 var CMD_DEDUPE_KINDS_ = ['점호', '수거'];
@@ -83,7 +83,7 @@ function commandAction_(b) {
     for (var j = 0; j < t.rows.length; j++) {
       var w = t.rows[j];
       var wk = get_(t, w, '종류').trim();
-      if ((wk === '노동' || wk === '채집') && get_(t, w, '상태').trim() === '대기' && get_(t, w, 'id').trim()) {
+      if ((wk === '노동' || wk === '채집' || wk === '준비') && get_(t, w, '상태').trim() === '대기' && get_(t, w, 'id').trim()) {
         set_(t, w, { '상태': '취소', '결과': '퇴근으로 취소됐어요.', '끝난시각': kstText_(now) });
         writeRow_(t, w);
       }
