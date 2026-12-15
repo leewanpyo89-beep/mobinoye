@@ -14,6 +14,7 @@ import { BASE_DIR, CLAUDE_EXE, CLI_WIN, GAME_EXE, HEARTBEAT_MS, LAST_RESPONSE, L
 import { log, pruneLogs, setSecrets } from './lib/log.mjs';
 import { makeApi } from './lib/api.mjs';
 import { startClaude } from './lib/claude.mjs';
+import { showToast, toastForConnector, toastForResult } from './lib/toast.mjs';
 import { buildRollCall, rollCallCommands, rollCallPrompt } from './lib/rollcall.mjs';
 import {
   EXECUTE_RE, POLICY, STOP_COMMANDS, STOP_PROMPT, collectPrompt, connectorFromCalls, freePrompt, gatherPrompt, laborPrompt,
@@ -39,6 +40,7 @@ const state = {
   lastRollCallAt: 0,
   lastAutoAt: 0,
   last0540Day: '',
+  toasts: {}, // 알림 키 → 마지막으로 띄운 시각(같은 알림은 3시간에 한 번)
 };
 const live = { lastError: '', currentCmdId: '', progress: '' };
 
@@ -57,8 +59,23 @@ function saveState() {
   }
 }
 
+/** 게임 PC에 Windows 알림 (같은 키는 t.repeatMs 안에 한 번) */
+function notify(t) {
+  if (!t) return;
+  const now = Date.now();
+  if (!state.toasts || typeof state.toasts !== 'object') state.toasts = {};
+  for (const [k, v] of Object.entries(state.toasts)) if (!v || typeof v !== 'object' || now >= v.until) delete state.toasts[k];
+  if (state.toasts[t.key]) return;
+  state.toasts[t.key] = { until: now + (t.repeatMs || 0) };
+  saveState();
+  showToast(t.title, t.body, 'mbny').then((r) => {
+    if (!r.ok) log('Windows 알림 실패: ' + r.error);
+  });
+}
+
 function setConnector(c) {
   if (!c) return;
+  notify(toastForConnector(state.connector, c));
   if (state.connector === '팝업' && c === '정상') state.usageMs = 0; // 팝업을 확인하고 다시 쓰기 시작
   state.connector = c;
   state.connectorAt = Date.now();
@@ -366,6 +383,7 @@ async function endLabor(status, result) {
   live.progress = '';
   const text = `${result} · 묶음 ${l.batch}개`;
   log(`노동 끝: ${status} · ${text}`);
+  notify(toastForResult(l.cmd, status, text));
   await sendResult(l.cmd.id, status, text, null);
 }
 
@@ -448,7 +466,9 @@ async function execute(cmd, settings, memos, gameRunning) {
     out = { status: '실패', result: '실패: 실행기 오류 ' + String(e && e.message).slice(0, 120) };
     log('지시 실행 중 예외: ' + (e && e.stack ? e.stack : e));
   }
-  live.lastError = out.status === '실패' ? out.result.replace(/^실패:\s*/, '').slice(0, 200) : '';
+  // 명령창 거절은 PC 오류가 아니므로 마지막오류에 안 남김
+  live.lastError = out.status === '실패' && !/^거절/.test(out.result) ? out.result.replace(/^실패:\s*/, '').slice(0, 200) : '';
+  notify(toastForResult(cmd, out.status, out.result));
   const res = await sendResult(cmd.id, out.status, out.result, out.rollCall);
   live.currentCmdId = '';
   live.progress = '';

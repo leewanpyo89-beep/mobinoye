@@ -10,6 +10,7 @@ import { itemQueries, rollCallCommands, buildRollCall, isPopup } from '../runner
 import { CLI } from '../runner/lib/config.mjs';
 import { POLICY, STOP_COMMANDS, connectorFromCalls, parseSnapshot, snapshotCommands, summaryOf, tagLines } from '../runner/lib/jobs.mjs';
 import { decide } from '../runner/guard.cjs';
+import { toastForConnector, toastForResult } from '../runner/lib/toast.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 let n = 0;
@@ -169,5 +170,17 @@ const snapCalls = [
 eq(parseSnapshot(snapList, snapCalls), { items: { 생가죽: 3, '상급 생가죽': 13, 통나무: 50 }, gold: 1234 });
 eq(parseSnapshot(snapList, snapCalls.slice(0, 2)), null, '하나라도 못 읽으면 null');
 eq(parseSnapshot(snapList, [snapCalls[0], { ...snapCalls[1], exitCode: 1 }, snapCalls[2]]), null);
+
+// 게임 PC Windows 알림 규칙
+eq(toastForConnector('정상', '팝업').title, '감독관 등장: 팝업 확인 필요');
+eq(toastForConnector('팝업', '팝업'), null, '같은 상태면 안 알림');
+eq(toastForConnector('팝업', '정상'), null);
+eq(toastForConnector('알 수 없음', '로그아웃').key, 'conn-로그아웃');
+eq(toastForResult({ id: 'a', kind: '수거' }, '완료', '완료: 받음'), null, '완료는 안 알림');
+eq(toastForResult({ id: 'a', kind: '수거' }, '실패', '실패: 게임이 꺼져 있어요.').title, '가공품 수거 실패');
+eq(toastForResult({ id: 'a', kind: '채집', text: '통나무 100개 캐와' }, '실패', '실패: 막힘').title, '통나무 100개 캐와 실패');
+eq(toastForResult({ id: 'a', kind: '자유' }, '실패', '거절: 마비노기와 상관없는 요청이에요.'), null, '거절은 안 알림');
+eq(toastForResult({ id: 'a', kind: '점호' }, '실패', '실패: 팝업 확인 필요'), null, '연결 상태 알림과 겹치면 안 알림');
+eq(toastForResult({ id: 'L1', kind: '노동' }, '완료', '완료: 더 할 게 없어요 · 묶음 3개'), { title: '노동 끝', body: '완료: 더 할 게 없어요 · 묶음 3개', key: 'labor-L1', repeatMs: 3 * 3_600_000 });
 
 console.log(`실행기 테스트: 확인 ${n}개 모두 통과`);

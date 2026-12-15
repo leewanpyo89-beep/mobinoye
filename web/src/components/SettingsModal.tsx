@@ -77,7 +77,7 @@ function NotifySetting() {
         ? '브라우저에서 막혀 있어요. 주소창 왼쪽 자물쇠 → 알림 → 허용으로 바꿔 주세요.'
         : perm === 'unsupported'
           ? '이 브라우저는 알림을 지원하지 않아요.'
-          : '앱이 열려 있을 때 결근·로그아웃·감독관 팝업·지시 실패를 Windows 알림으로 알려요.';
+          : '앱이 열려 있을 때 결근·로그아웃·감독관 팝업·지시 실패를 이 기기 알림으로 알려요. 게임 PC는 실행기가 따로 알림을 띄워서 켤 필요 없어요.';
   return (
     <div className="space-y-2">
       <p className="text-[12.5px] text-[#8A8F98]">{desc}</p>

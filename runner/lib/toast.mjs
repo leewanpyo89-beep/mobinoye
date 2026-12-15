@@ -1,0 +1,90 @@
+// 게임 PC에 Windows 알림 띄우기 (브라우저 권한 없이, 실행기가 직접)
+// - Windows PowerShell의 WinRT 알림 API를 쓴다. 따로 설치할 것 없음.
+// - 알림 글은 환경변수로 넘기고 XML 글자 노드로만 넣는다(스크립트·XML에 끼워 넣지 않음).
+// - 실패해도 실행기는 계속 돈다(기록만).
+import { spawn } from 'node:child_process';
+
+const PS = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
+/** Windows PowerShell의 앱 id (등록 없이 알림을 띄울 수 있음, 알림에 'Windows PowerShell'로 보임) */
+export const TOAST_APP_ID = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe';
+
+const SCRIPT = [
+  "$ErrorActionPreference = 'Stop'",
+  "$ProgressPreference = 'SilentlyContinue'",
+  'try {',
+  '[void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]',
+  '[void][Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]',
+  '$x = New-Object Windows.Data.Xml.Dom.XmlDocument',
+  `$x.LoadXml('<toast><visual><binding template="ToastGeneric"><text/><text/></binding></visual></toast>')`,
+  "$t = $x.GetElementsByTagName('text')",
+  // $t[0]은 목록을 훑다가 오류가 나므로 Item()으로 꺼낸 뒤 고친다
+  '$a = $t.Item(0); $b = $t.Item(1)',
+  '[void]$a.AppendChild($x.CreateTextNode($env:MBNY_TOAST_TITLE))',
+  '[void]$b.AppendChild($x.CreateTextNode($env:MBNY_TOAST_BODY))',
+  '$n = New-Object Windows.UI.Notifications.ToastNotification $x',
+  '$n.Tag = $env:MBNY_TOAST_TAG',
+  '$n.Group = "mobinoye"',
+  `[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('${TOAST_APP_ID}').Show($n)`,
+  '} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }',
+].join('\n');
+
+const ENCODED = Buffer.from(SCRIPT, 'utf16le').toString('base64');
+
+/** 알림 하나. 돌려줌: Promise<{ ok, error }> */
+export function showToast(title, body, tag = 'mobinoye') {
+  return new Promise((resolve) => {
+    const env = {};
+    for (const [k, v] of Object.entries(process.env)) if (!/^(MOBINOYE|CLAUDE|ANTHROPIC)/i.test(k)) env[k] = v;
+    env.MBNY_TOAST_TITLE = String(title).slice(0, 80);
+    env.MBNY_TOAST_BODY = String(body).slice(0, 200);
+    env.MBNY_TOAST_TAG = String(tag).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 60) || 'mobinoye';
+    let err = '';
+    let p;
+    try {
+      p = spawn(PS, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', ENCODED], { env, windowsHide: true });
+    } catch (e) {
+      resolve({ ok: false, error: String(e && e.message) });
+      return;
+    }
+    const timer = setTimeout(() => p.kill(), 20_000);
+    p.stderr.setEncoding('utf8');
+    p.stderr.on('data', (d) => {
+      if (err.length < 500) err += d;
+    });
+    p.on('error', (e) => (err += String(e && e.message)));
+    p.on('close', (code) => {
+      clearTimeout(timer);
+      resolve({ ok: code === 0, error: code === 0 ? '' : err.trim().slice(0, 300) || 'code ' + code });
+    });
+  });
+}
+
+const CONNECTOR_TOAST = {
+  팝업: ['감독관 등장: 팝업 확인 필요', '게임 화면의 확인 팝업을 눌러 주세요.'],
+  로그아웃: ['로그아웃: 원격 화면에서 로그인 필요', '다시 로그인할 때까지 자동 점호는 쉬어요.'],
+  끊김: ['커넥터 끊김', '게임이 켜져 있는지, [환경설정 > 게임]의 AI 커넥터가 켜져 있는지 확인해 주세요.'],
+};
+
+/** 연결 상태가 바뀔 때 알림 { title, body, key } (알릴 게 없으면 null) */
+export function toastForConnector(prev, next) {
+  if (prev === next || !CONNECTOR_TOAST[next]) return null;
+  const [title, body] = CONNECTOR_TOAST[next];
+  return { title, body, key: 'conn-' + next, repeatMs: 10 * 60_000 }; // 상태가 바뀔 때만 오므로 짧게
+}
+
+const KIND_LABEL = { 점호: '점호', 노동: '노동', 퇴근: '퇴근', 수거: '가공품 수거', 채집: '채집', 자유: '명령창' };
+
+/**
+ * 지시 결과 알림 { title, body, key } 또는 null
+ * - 실패만 알림. 거절(마비노기와 상관없는 명령창)은 안 알림.
+ * - 팝업·로그아웃·끊김은 연결 상태 알림이 따로 뜨므로 안 알림.
+ * - 노동은 끝날 때 완료든 실패든 알림.
+ */
+export function toastForResult(cmd, status, result) {
+  const text = String(result || '').replace(/^실패:\s*/, '').trim();
+  const label = cmd.kind === '채집' && cmd.text ? String(cmd.text).slice(0, 30) : KIND_LABEL[cmd.kind] || cmd.kind;
+  if (cmd.kind === '노동') return { title: status === '완료' ? '노동 끝' : '노동 멈춤', body: text || status, key: 'labor-' + cmd.id, repeatMs: 3 * 3_600_000 };
+  if (status !== '실패' || /^거절/.test(text)) return null;
+  if (/팝업 확인 필요|로그아웃|AI 커넥터/.test(text)) return null;
+  return { title: label + ' 실패', body: text || '실패', key: 'fail-' + text, repeatMs: 3 * 3_600_000 }; // 자동 점호가 같은 이유로 계속 실패해도 3시간에 한 번
+}
