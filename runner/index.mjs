@@ -58,7 +58,7 @@ const state = {
   blocked: {}, // 막힌 일: 키 → { until, name, reason } (몇 시간 쉬고 다시)
   gatherList: null, // 채집 목록 { at, items }
   skills: null, // 마지막으로 읽은 생활 스킬
-  defaultsSaved: false, // 기본 재료·후반 재료·레벨업 표 기본값을 한 번 넣었는지
+  defaults: {}, // 기본값을 넣은 설정 키(laborBase·laborLate·laborLevel): 한 번 넣은 뒤 사용자가 비우면 그대로 둠
 };
 const live = { lastError: '', currentCmdId: '', progress: '', planNow: '', planNext: '' };
 
@@ -545,10 +545,18 @@ async function ensureRecipes(settings, need, read, cmdId, kind) {
   }
   const patch = {};
   if (added.length) patch.laborRecipes = recipes.slice(0, 80);
-  if (!state.defaultsSaved) {
-    if (!(Array.isArray(settings.laborLate) && settings.laborLate.length)) patch.laborLate = defaultLate(read);
-    if (!(Array.isArray(settings.laborBase) && settings.laborBase.length)) patch.laborBase = defaultBase(recipes);
-    if (!(Array.isArray(settings.laborLevel) && settings.laborLevel.length)) patch.laborLevel = DEFAULT_LEVEL;
+  // 기본값: 비어 있고, 아직 넣은 적 없고, 넣을 게 있을 때만(키마다)
+  if (!state.defaults || typeof state.defaults !== 'object') state.defaults = {};
+  const fill = { laborLate: () => defaultLate(read), laborBase: () => defaultBase(recipes), laborLevel: () => DEFAULT_LEVEL };
+  for (const [k, make] of Object.entries(fill)) {
+    const cur = settings[k];
+    if (Array.isArray(cur) && cur.length) {
+      state.defaults[k] = true;
+      continue;
+    }
+    if (state.defaults[k]) continue;
+    const v = make();
+    if (v.length) patch[k] = v;
   }
   let out = settings;
   if (Object.keys(patch).length) {
@@ -561,10 +569,7 @@ async function ensureRecipes(settings, need, read, cmdId, kind) {
       out = { ...settings, ...patch };
     }
   }
-  if (!state.defaultsSaved) {
-    state.defaultsSaved = true;
-    saveState();
-  }
+  for (const k of Object.keys(fill)) if (patch[k] && out[k] && out[k].length) state.defaults[k] = true;
   // 커넥터로 못 만드는 교환 요리 → 곳간에 '직접 요리 필요'
   const manual = (out.laborRecipes || []).filter((r) => r && r.how === '직접' && need.some((n) => n.name === r.name)).map((r) => r.name);
   state.manualCook = manual.slice(0, 10);
@@ -600,7 +605,10 @@ async function doPlanPreview(cmd, settings, gameRunning) {
   const plan = makePlan(read, s2, need, '노동');
   const bl = blockedNow();
   const bag = typeof read.bagPct === 'number' ? ` · 가방 ${read.bagPct}%` : '';
-  return { status: '완료', result: `노동 계획: ${planText(plan, 10)}${bl.length ? ' · 막힌 일: ' + bl.join(', ') : ''}${bag}` };
+  const extra = [];
+  if (plan.manual.length) extra.push('직접 요리 필요: ' + plan.manual.join(', '));
+  if (plan.unknown.length) extra.push('만드는 법 모름: ' + plan.unknown.join(', '));
+  return { status: '완료', result: `노동 계획: ${planText(plan, 8)}${bl.length ? ' · 막힌 일: ' + bl.join(', ') : ''}${extra.length ? ' · ' + extra.join(' · ') : ''}${bag}` };
 }
 
 async function laborBatch(settings, gameRunning) {

@@ -26,6 +26,7 @@ const LATE_METALS = ['특수강괴', '은합금괴', '운철괴', '백금강괴'
 /** 쓰는 양을 모르는 가공이 교환용 재료를 쓸 수도 있을 때, 가방에 교환 필요 수보다 이만큼 더 있어야 넣는다 */
 export const RESERVE_MARGIN = 30;
 const MAX_CRAFT_COUNT = 20;
+const MAX_ALTER_SAME = 3; // 같은 가공은 한 목록에 최대 3번(여러 후반 재료가 같은 재료를 원해도)
 
 /** 레벨업 표 기본값 (설정에서 고칠 수 있음) */
 export const DEFAULT_LEVEL = [
@@ -84,7 +85,13 @@ export function planReadCommands({ withGather = false, craftNames = [], useNames
 }
 
 export function readPrompt(list) {
-  return ['아래 커넥터 명령을 위에서부터 하나씩 Bash로 그대로 실행하세요. 글자를 바꾸지 말고, 결과는 해석하지 말고, 다 끝나면 "끝"만 답하세요.', '', ...list.map((x) => x.cmd)].join('\n');
+  return [
+    '아래 커넥터 명령을 위에서부터 하나씩 Bash로 그대로 실행하세요.',
+    '- Bash 한 번에 명령 한 줄만 넣으세요(여러 줄을 한 번에 넣으면 거절돼요). 글자를 바꾸지 마세요.',
+    '- 결과는 해석하지 말고, 다 끝나면 "끝"만 답하세요.',
+    '',
+    ...list.map((x) => x.cmd),
+  ].join('\n');
 }
 
 function craftRecipes(v) {
@@ -322,8 +329,13 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
   // 같은 재료는 두 묶음 넘게 연달아 캐지 않는다
   const tooOften = (n) => gatherLog.length >= 2 && gatherLog.slice(-2).every((g) => Array.isArray(g) && g.includes(n));
 
+  const alterCount = new Map();
   const push = (line) => {
-    if (line.kind !== 'alter' && seen.has(line.key)) return false;
+    if (line.kind === 'alter') {
+      const c = alterCount.get(line.key) || 0;
+      if (c >= MAX_ALTER_SAME) return false;
+      alterCount.set(line.key, c + 1);
+    } else if (seen.has(line.key)) return false;
     seen.add(line.key);
     lines.push({ ...line, seq: seq++ });
     return true;
@@ -567,6 +579,7 @@ export function execLines(lines, { maxLong = 2, maxAlter = 6 } = {}) {
 export function execPrompt(lines) {
   return [
     '[모비노예 노동 실행] 아래 커넥터 명령을 위에서부터 하나씩 Bash로 글자 그대로 실행하세요.',
+    '- Bash 한 번에 명령 한 줄만 넣으세요(여러 줄을 한 번에 넣으면 거절돼요).',
     '- 무엇을 할지 판단하지 말고, 명령을 바꾸거나 더하지 마세요. 결과가 실패여도 다음 줄로 넘어가세요.',
     '- 결과는 해석하지 말고, 다 끝나면 "끝"만 답하세요.',
     '',
@@ -616,8 +629,15 @@ export function matchCalls(lines, calls) {
 /** 미리보기 글: '① 상급 옷감 가공 넣기 / ③ 야채볶음 2개 요리 ...' (최대 n줄) */
 export function planText(plan, n = 10) {
   const mark = ['', '①', '②', '③', '④', '⑤', '⑥'];
-  const ls = plan.lines.slice(0, n).map((l) => `${mark[l.step] || ''} ${l.text}`.trim());
-  const more = plan.lines.length > n ? ` 외 ${plan.lines.length - n}줄` : '';
+  const groups = [];
+  for (const l of plan.lines) {
+    const t = `${mark[l.step] || ''} ${l.text}`.trim();
+    const last = groups[groups.length - 1];
+    if (last && last.t === t) last.n++;
+    else groups.push({ t, n: 1 });
+  }
+  const ls = groups.slice(0, n).map((g) => (g.n > 1 ? `${g.t} ×${g.n}` : g.t));
+  const more = groups.length > n ? ` 외 ${groups.length - n}줄` : '';
   return ls.length ? ls.join(' / ') + more : '할 일이 없어요';
 }
 

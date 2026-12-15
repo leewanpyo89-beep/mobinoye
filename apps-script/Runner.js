@@ -128,9 +128,10 @@ function runnerSync_(b) {
   var flag = waitingFlag_(t);
   var stopWaiting = flag === 'stop';
   runnerFlagPut_(flag);
-  // 점호·노동·교환 준비에는 교환 준비물(이름·필요 수)을 같이 준다(점호는 가방 개수를 읽을 이름, 노동은 준비 목표)
+  // 점호·노동·교환 준비·명령창에는 교환 준비물(이름·필요 수)을 같이 준다
+  // (점호는 가방 개수를 읽을 이름, 노동은 준비 목표, 명령창은 '노동 계획' 미리보기)
   var prep = null;
-  if ((command && (command.kind === '점호' || command.kind === '노동' || command.kind === '준비')) || holding.length) {
+  if ((command && (command.kind === '점호' || command.kind === '노동' || command.kind === '준비' || command.kind === '자유')) || holding.length) {
     var p = currentPrep_(null, now);
     prep = { names: p.names, need: p.rows.map(function (r) { return { name: r.name, need: r.need }; }) };
   }

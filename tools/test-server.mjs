@@ -1619,6 +1619,9 @@ test('runnerSync: 점호·노동·교환 준비에 준비물을 주고, 퇴근�
   addCmd(s, 'cmd-collect-1', '수거');
   eq(sync(s, true).prep, null, '수거엔 안 줌');
   result(s, 'cmd-collect-1', null);
+  addCmd(s, 'cmd-free-001', '자유', '노동 계획 보여줘');
+  eq(sync(s, true).prep.need.length, 2, '명령창(노동 계획 미리보기)엔 줌');
+  result(s, 'cmd-free-001', null);
   addCmd(s, 'cmd-prep-01', '준비');
   r = sync(s, true);
   eq(r.command.kind, '준비');

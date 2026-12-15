@@ -357,6 +357,11 @@ ok(execPrompt(ex).includes(ex[0].cmd));
 ok(execPrompt(ex).includes('판단하지 말고'));
 ok(planText(plan).startsWith('① 목재 가공 시설 가공품 받기'));
 eq(planText({ lines: [] }), '할 일이 없어요');
+eq(planText({ lines: [{ step: 5, text: 'a 가공 넣기' }, { step: 5, text: 'a 가공 넣기' }, { step: 6, text: 'b 채집' }] }), '⑤ a 가공 넣기 ×2 / ⑥ b 채집', '같은 줄은 ×N');
+// 같은 가공은 여러 후반 재료가 원해도 최대 3번
+const rd4 = { ...rd2, alter: [{ name: '은합금괴', ok: true, makes: 1, reason: '', missing: [] }, { name: '특급 A', ok: false, makes: 1, reason: 'not_enough_ingredient', missing: [{ name: '은합금괴', req: 10, own: 0 }] }, { name: '특급 B', ok: false, makes: 1, reason: 'not_enough_ingredient', missing: [{ name: '은합금괴', req: 10, own: 0 }] }] };
+eq(buildPlan({ read: rd4, settings: { ...ST, laborLate: [{ name: '특급 A', target: 5 }, { name: '특급 B', target: 5 }] }, need: [], now: 1000 }).lines.filter((l) => l.key === 'alter:은합금괴').length, 3);
+ok(/한 줄만/.test(execPrompt(ex)), '한 번에 한 줄');
 
 // 결과 분류: 노동 전체 멈춤은 팝업·로그아웃·가방 가득 참(+정령의 날개)뿐
 eq(classifyCall({ exitCode: 0, stdout: '{"result":"accepted"}' }).outcome, 'ok');
