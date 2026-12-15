@@ -405,7 +405,7 @@ test('bad_request: 본문·action 형식', () => {
   err(s.api('constructor'), 'bad_request', '프로토타입 이름');
   err(s.api('__proto__'), 'bad_request', '프로토타입 이름');
   err(s.call({ token: SECRET }), 'bad_request', 'action 없음');
-  for (const a of ['runnerSync', 'runnerProgress', 'runnerResult', 'runnerEnqueueAuto']) err(s.api(a), 'bad_request', a + '(2단계)');
+  for (const a of ['runnerSync', 'runnerProgress', 'runnerResult', 'runnerEnqueueAuto']) err(s.api(a), 'bad_request', a + ' 인자 없음');
 });
 
 test('setup: 탭 8개·머리글·처음 항목 9개, 두 번 실행해도 그대로', () => {
@@ -1121,6 +1121,257 @@ test('server_error: 예외 내용·스택은 응답에 안 나감', () => {
   eq(Object.keys(res).sort(), ['error', 'message', 'ok']);
   ok(s.state.logs.some((l) => l.includes('처리 중 예외')));
   ok(s.state.logs.every((l) => !l.includes(leak)), '실행 기록에서도 긴 ID 모양은 가림');
+});
+
+// ---------------------------------------------------------------------------
+// 2단계: 실행기 요청·점호 판정
+// ---------------------------------------------------------------------------
+
+const RID = 'runner-aaaa1111';
+const st = (o = {}) => ({ gameRunning: true, connector: '정상', currentCmdId: '', progress: '', popupMinutes: null, lastError: '', ...o });
+const sync = (s, claim, status = {}, extra = {}) => good(s.api('runnerSync', { runnerId: RID, startedAt: kst('2026-12-15T08:00:00'), status: st(status), claim, ...extra }));
+const addCmd = (s, id, kind, text = '') => good(s.api('command', { id, kind, text, source: '버튼' })).command;
+const cmdRow = (s, id) => s.rows('명령').find((r) => r['id'] === id);
+const pcVal = (s, k) => s.rows('PC상태').find((r) => r['키'] === k)['값'];
+const autoOf = (s, title, key) => {
+  const it = byTitle(s, title);
+  const r = s.rows('체크').find((x) => x['항목id'] === it.id && x['기간키'] === key);
+  return r ? { status: r['자동상태'], progress: r['자동진행도'], memo: r['자동메모'] } : null;
+};
+/** 점호 자료 만들기: 재료는 { logs, hide, fine, plus, gold } */
+const rc = (at, m, extra = {}) => ({
+  at,
+  daily: [{ title: '에린에 돌아왔습니다', cur: 1, goal: 1, done: true }, { title: '오늘도 던전 한 바퀴', cur: 0, goal: 3, done: false }],
+  weekly: [{ title: '베테랑 모험가', cur: 400, goal: 400, done: true }],
+  growth: [{ target: '어비스', dayType: 'Weekly', unlocked: true, done: false, remaining: 3 },
+    { target: '레이드', dayType: 'Weekly', unlocked: true, done: true, remaining: 0 }],
+  items: m ? { '통나무': m.logs, '생가죽': m.hide, '상급 생가죽': m.fine, '상급 생가죽+': m.plus, '최상급 통나무': 18 } : null,
+  gold: m ? m.gold : null,
+  bag: { cur: 1680, max: 2070 },
+  alteringDone: 2,
+  ...extra,
+});
+const result = (s, id, rollCall, status = '완료') => good(s.api('runnerResult', { id, status, result: '점호 끝', rollCall }));
+/** 어제 마지막 기록을 재료 탭에 넣어 둔다 */
+const yesterday = (s, at, m) => s.appendDirect('재료', { '시각': at, '게임일': 'D2026-12-14', '통나무': String(m.logs), '생가죽': String(m.hide),
+  '상급 생가죽': String(m.fine), '상급 생가죽+': String(m.plus), '골드': String(m.gold) });
+const BASE = { logs: 500, hide: 0, fine: 11, plus: 20, gold: 4883084 };
+
+test('runnerSync: 상태 기록, 놀 때만 다음 지시를 순서대로 가져감', () => {
+  const s = ready();
+  let r = sync(s, true);
+  eq(r.command, null);
+  eq(r.settings.modelRollCall, 'haiku');
+  eq(pcVal(s, '마지막보고'), '2026-12-15 12:00:00');
+  eq(pcVal(s, '게임실행'), 'true');
+  eq(pcVal(s, '커넥터상태'), '정상');
+  eq(pcVal(s, '실행기id'), RID);
+  eq(pcVal(s, '실행기시작'), '2026-12-15 08:00:00');
+
+  addCmd(s, 'cmd-labor-1', '노동', '경갑 30개');
+  s.clock.now += 1000;
+  addCmd(s, 'cmd-roll-01', '점호');
+  s.clock.now += 1000;
+  addCmd(s, 'cmd-free-01', '자유', '통나무 100개 캐와');
+  s.clock.now += 1000;
+  addCmd(s, 'cmd-home-01', '퇴근');
+  // 바쁠 때(claim=false)는 안 가져감
+  eq(sync(s, false, { currentCmdId: 'cmd-xxxx-1', progress: '경갑 3/30' }).command, null);
+  eq(pcVal(s, '현재작업id'), 'cmd-xxxx-1');
+  eq(pcVal(s, '진행도'), '경갑 3/30');
+  const order = [];
+  for (let i = 0; i < 4; i++) {
+    const c = sync(s, true).command;
+    order.push(c.kind);
+    eq(c.status, '진행');
+    eq(pcVal(s, '현재작업id'), c.id);
+    good(s.api('runnerResult', { id: c.id, status: '실패', result: '아직 준비 중이에요' }));
+    eq(pcVal(s, '현재작업id'), '');
+  }
+  eq(order, ['퇴근', '점호', '자유', '노동']);
+  eq(sync(s, true).command, null);
+  eq(cmdRow(s, 'cmd-roll-01')['상태'], '실패');
+  eq(cmdRow(s, 'cmd-roll-01')['결과'], '아직 준비 중이에요');
+  ok(cmdRow(s, 'cmd-roll-01')['끝난시각']);
+});
+
+test('runnerSync: 결과 없이 다시 놀면 진행 중이던 지시는 실패 처리, 형식 검사', () => {
+  const s = ready();
+  addCmd(s, 'cmd-roll-01', '점호');
+  eq(sync(s, true).command.id, 'cmd-roll-01');
+  eq(sync(s, true).command, null);
+  eq(cmdRow(s, 'cmd-roll-01')['상태'], '실패');
+  ok(cmdRow(s, 'cmd-roll-01')['결과'].includes('결과를 보내지 못했어요'));
+  // 늦게 온 결과는 상태를 안 바꿈
+  good(s.api('runnerResult', { id: 'cmd-roll-01', status: '완료', result: '늦음' }));
+  eq(cmdRow(s, 'cmd-roll-01')['상태'], '실패');
+  err(s.api('runnerSync', { runnerId: 'x y', status: st(), claim: true }), 'bad_request');
+  err(s.api('runnerSync', { status: st(), claim: true }), 'bad_request');
+  err(s.api('runnerResult', { id: 'cmd-roll-01', status: '대기' }), 'bad_request');
+  err(s.api('runnerResult', { id: 'cmd-roll-01', status: '완료', rollCall: 'x' }), 'bad_request');
+  // 이상한 상태 값은 알 수 없음으로, 긴 글은 잘라서
+  sync(s, false, { connector: '해킹', gameRunning: 'yes', lastError: 'e'.repeat(500), progress: 'p'.repeat(200) });
+  eq(pcVal(s, '커넥터상태'), '알 수 없음');
+  eq(pcVal(s, '게임실행'), '');
+  eq(pcVal(s, '마지막오류').length, 200);
+  eq(pcVal(s, '진행도').length, 60);
+});
+
+test('runnerProgress / runnerEnqueueAuto', () => {
+  const s = ready();
+  addCmd(s, 'cmd-roll-01', '점호');
+  const c = sync(s, true).command;
+  good(s.api('runnerProgress', { id: c.id, progress: '읽는 중 3/8' }));
+  eq(cmdRow(s, c.id)['진행도'], '읽는 중 3/8');
+  eq(pcVal(s, '진행도'), '읽는 중 3/8');
+  // 점호가 진행 중이면 자동 점호는 안 넣음
+  eq(good(s.api('runnerEnqueueAuto', { id: 'auto-0001' })).added, false);
+  result(s, c.id, null);
+  const a = good(s.api('runnerEnqueueAuto', { id: 'auto-0002' }));
+  eq(a.added, true);
+  eq(a.command.source, '자동');
+  eq(a.command.kind, '점호');
+  eq(good(s.api('runnerEnqueueAuto', { id: 'auto-0003' })).added, false);
+  eq(good(s.api('runnerEnqueueAuto', { id: 'auto-0002' })).command.id, 'auto-0002');
+});
+
+test('점호: 재료 기록·미션·성장 가이드, 직접 표시는 그대로', () => {
+  const s = ready();
+  yesterday(s, '2026-12-15 05:40:10', BASE);
+  // 사람이 '안 함'으로 직접 표시해 둔 항목
+  good(s.api('check', { itemId: byTitle(s, '레이드').id, periodKey: 'W2026-12-14', op: 'reject' }));
+  addCmd(s, 'cmd-roll-01', '점호');
+  const c = sync(s, true).command;
+  const r = result(s, c.id, rc(kst('2026-12-15T11:59:40'), { ...BASE }));
+  eq(r.applied.ok, true);
+  eq(r.applied.baseline, '05:40 기록');
+  eq(r.command.status, '완료');
+  eq(pcVal(s, '마지막점호성공'), '2026-12-15 11:59:40');
+  eq(pcVal(s, '마지막점호'), '2026-12-15 12:00:00');
+  const mats = s.rows('재료');
+  const last = mats[mats.length - 1];
+  eq([last['시각'], last['게임일'], last['통나무'], last['상급 생가죽+'], last['골드'], last['가방무게'], last['가공완료'], last['명령id']],
+    ['2026-12-15 11:59:40', 'D2026-12-15', '500', '20', '4883084', '1680', '2', 'cmd-roll-01']);
+  eq(autoOf(s, '일일 미션', 'D2026-12-15'), { status: '안 함', progress: '1/2', memo: '남은 미션: 오늘도 던전 한 바퀴 0/3' });
+  eq(autoOf(s, '주간 미션', 'W2026-12-14'), { status: '완료', progress: '1/1', memo: '' });
+  eq(autoOf(s, '어비스', 'W2026-12-14'), { status: '안 함', progress: '남은 3회', memo: '' });
+  eq(autoOf(s, '레이드', 'W2026-12-14').status, '완료');
+  const d = good(s.api('dashboard'));
+  const raid = d.checks[byTitle(s, '레이드').id];
+  eq(raid.manual.status, '안 함', '직접 표시는 자동이 못 바꿈');
+  eq(raid.auto.status, '완료');
+  eq(d.materials.logs, 500);
+  eq(d.pc.lastRollCallOk, kst('2026-12-15T11:59:40'));
+  // 아무것도 안 바뀌었으면 교환·구매는 '안 함' 0/한도
+  eq(autoOf(s, '트레이시 · 생가죽 교환', 'D2026-12-15').progress, '0/10');
+  eq(autoOf(s, '말콤 · 생가죽 구매', 'D2026-12-15').status, '안 함');
+  // 기준값 탭에 오늘 기준이 남음
+  const b = s.rows('기준값');
+  eq(b.length, 1);
+  eq([b[0]['기준종류'], b[0]['기간키'], b[0]['종류'], b[0]['통나무']], ['하루', 'D2026-12-15', '05:40 기록', '500']);
+});
+
+test('점호 판정: 다 하면 완료, 일부는 진행도, 한도 초과·이상한 차이는 검수 필요', () => {
+  const day = (m, opts = {}) => {
+    const s = ready();
+    yesterday(s, opts.baseAt || '2026-12-14 23:10:00', BASE);
+    if (opts.manual) good(s.api('check', { itemId: byTitle(s, opts.manual).id, periodKey: 'D2026-12-15', op: 'done' }));
+    const r = good(s.api('runnerResult', { id: 'cmd-none-1', status: '완료', result: '', rollCall: rc(kst('2026-12-15T11:00:00'), m) }));
+    const g = (t) => autoOf(s, t, 'D2026-12-15');
+    return { s, r, hide: g('트레이시 · 생가죽 교환'), fine: g('트레이시 · 상급 생가죽 교환'), mal: g('말콤 · 생가죽 구매'), con: g('코너 · 상급 생가죽+ 구매') };
+  };
+  // 전부 다 함: 통나무 −(10×1 + 10×10)=−110, 생가죽 +10+30, 상급 +10, 상급+ +30, 골드 −25,500
+  let x = day({ logs: 390, hide: 40, fine: 21, plus: 50, gold: BASE.gold - 25500 });
+  eq(x.r.applied.baseline, '어제 마지막 확인');
+  eq([x.hide.status, x.hide.progress], ['완료', '10/10']);
+  eq([x.fine.status, x.fine.progress], ['완료', '10/10']);
+  eq([x.mal.status, x.mal.progress], ['완료', '30/30']);
+  eq([x.con.status, x.con.progress], ['완료', '30/30']);
+  ok(x.mal.memo.includes('어제 마지막 확인'), x.mal.memo);
+  // 골드가 허용 오차(5,000) 안에서 달라도 완료, 넘으면 검수 필요
+  eq(day({ logs: 390, hide: 40, fine: 21, plus: 50, gold: BASE.gold - 25500 + 4000 }).mal.status, '완료');
+  x = day({ logs: 390, hide: 40, fine: 21, plus: 50, gold: BASE.gold + 60000 });
+  eq([x.mal.status, x.con.status], ['검수 필요', '검수 필요']);
+  ok(x.mal.memo.includes('골드'), x.mal.memo);
+  eq(x.hide.status, '완료', '골드는 트레이시와 무관');
+  // 일부만: 트레이시 생가죽 4회, 상급 2회
+  x = day({ logs: 500 - 4 - 20, hide: 4, fine: 13, plus: 20, gold: BASE.gold });
+  eq([x.hide.status, x.hide.progress], ['안 함', '4/10']);
+  eq([x.fine.status, x.fine.progress], ['안 함', '2/10']);
+  eq([x.mal.status, x.con.status], ['안 함', '안 함']);
+  // 통나무가 늘었으면(채집) 트레이시 생가죽·말콤은 검수 필요, 상급은 그대로 계산
+  x = day({ logs: 600, hide: 0, fine: 13, plus: 20, gold: BASE.gold });
+  eq(x.hide.status, '검수 필요');
+  ok(x.hide.memo.includes('늘었어요'), x.hide.memo);
+  eq(x.mal.status, '검수 필요');
+  eq([x.fine.status, x.fine.progress], ['안 함', '2/10']);
+  // 한도 초과
+  x = day({ logs: 500 - 15, hide: 15, fine: 11, plus: 20, gold: BASE.gold });
+  eq(x.hide.status, '검수 필요');
+  x = day({ logs: 500 - 120, hide: 0, fine: 23, plus: 20, gold: BASE.gold });
+  eq(x.fine.status, '검수 필요');
+  // 상급 생가죽이 줄었으면 상급·생가죽·말콤 모두 검수 필요
+  x = day({ logs: 500, hide: 0, fine: 5, plus: 20, gold: BASE.gold });
+  eq([x.fine.status, x.hide.status, x.mal.status], ['검수 필요', '검수 필요', '검수 필요']);
+  eq(x.con.status, '안 함');
+  // 생가죽 차이가 30이 아니면 말콤 검수 필요, 상급+가 30이 아니면 코너 검수 필요
+  x = day({ logs: 500, hide: 12, fine: 11, plus: 25, gold: BASE.gold });
+  eq([x.mal.status, x.con.status], ['검수 필요', '검수 필요']);
+  // 직접 완료 표시는 자동 결과와 상관없이 그대로
+  x = day({ logs: 600, hide: 0, fine: 11, plus: 20, gold: BASE.gold }, { manual: '트레이시 · 생가죽 교환' });
+  const d = good(x.s.api('dashboard'));
+  const it = byTitle(x.s, '트레이시 · 생가죽 교환');
+  eq(d.checks[it.id].manual.status, '완료');
+  eq(d.checks[it.id].auto.status, '검수 필요');
+});
+
+test('점호 판정: 기준값 고정·없을 때·완료는 안 내림·작업분 빼기·다음 날', () => {
+  const s = ready();
+  // 어제 기록이 없으면 검수 필요
+  good(s.api('runnerResult', { id: 'cmd-none-1', status: '완료', result: '', rollCall: rc(kst('2026-12-15T07:00:00'), BASE) }));
+  const hide1 = autoOf(s, '트레이시 · 생가죽 교환', 'D2026-12-15');
+  eq(hide1.status, '검수 필요');
+  ok(hide1.memo.includes('어제'), hide1.memo);
+  eq(s.rows('기준값').length, 0);
+
+  // 다음 게임일: 오늘(12-15) 기록 두 개 중 마지막(05:50)이 기준 → 05:40 기록
+  s.appendDirect('재료', { '시각': '2026-12-16 05:50:00', '게임일': 'D2026-12-15', '통나무': '300', '생가죽': '0', '상급 생가죽': '0', '상급 생가죽+': '0', '골드': '1000000' });
+  s.clock.now = kst('2026-12-16T09:00:00');
+  good(s.api('runnerResult', { id: 'cmd-none-2', status: '완료', result: '', rollCall: rc(kst('2026-12-16T08:59:00'), { logs: 290, hide: 10, fine: 0, plus: 0, gold: 1000000 }) }));
+  eq(autoOf(s, '트레이시 · 생가죽 교환', 'D2026-12-16'), { status: '완료', progress: '10/10', memo: '통나무 −10 (기준: 05:40 기록 05:50)' });
+  // 오늘 기준이 정해진 뒤에 어제 기록이 늦게 들어와도 기준은 그대로
+  s.appendDirect('재료', { '시각': '2026-12-16 05:59:00', '게임일': 'D2026-12-15', '통나무': '1', '생가죽': '0', '상급 생가죽': '0', '상급 생가죽+': '0', '골드': '0' });
+  // 완료 뒤 채집으로 통나무가 늘어도 완료는 그대로
+  s.clock.now = kst('2026-12-16T10:00:00');
+  good(s.api('runnerResult', { id: 'cmd-none-3', status: '완료', result: '', rollCall: rc(kst('2026-12-16T10:00:00'), { logs: 400, hide: 10, fine: 0, plus: 0, gold: 1000000 }) }));
+  eq(autoOf(s, '트레이시 · 생가죽 교환', 'D2026-12-16').status, '완료');
+  // 실행기 작업분(기준값 '작업' 줄)은 빼고 계산: 통나무 +100은 실행기가 캔 것
+  s.appendDirect('기준값', { '기준종류': '작업', '기간키': 'D2026-12-16', '종류': '채집', '통나무': '110', '생가죽': '0', '상급 생가죽': '0', '상급 생가죽+': '0', '골드': '0' });
+  good(s.api('runnerResult', { id: 'cmd-none-4', status: '완료', result: '', rollCall: rc(kst('2026-12-16T10:00:00'), { logs: 400, hide: 10, fine: 1, plus: 0, gold: 1000000 }) }));
+  eq(autoOf(s, '트레이시 · 상급 생가죽 교환', 'D2026-12-16'), { status: '안 함', progress: '1/10', memo: '상급 생가죽 +1 (기준: 05:40 기록 05:50)' });
+  eq(s.rows('기준값').filter((r) => r['기준종류'] === '하루').length, 1);
+});
+
+test('점호 판정: 일부만 읽혔을 때·시계가 틀린 PC·삭제된 항목', () => {
+  const s = ready();
+  yesterday(s, '2026-12-14 23:00:00', BASE);
+  // 아이템을 못 읽었으면 교환·구매는 그대로 두고 미션만 반영
+  const r = good(s.api('runnerResult', { id: 'cmd-none-1', status: '완료', result: '', rollCall: rc(kst('2026-12-15T11:00:00'), null) }));
+  eq(r.applied.ok, true);
+  eq(autoOf(s, '트레이시 · 생가죽 교환', 'D2026-12-15'), null);
+  eq(autoOf(s, '일일 미션', 'D2026-12-15').progress, '1/2');
+  // 미션 목록이 비면 건너뜀, PC 시계가 2시간 틀리면 서버 시각
+  const s2 = ready();
+  good(s2.api('itemDelete', { id: byTitle(s2, '어비스').id }));
+  good(s2.api('runnerResult', { id: 'cmd-none-2', status: '완료', result: '', rollCall: rc(kst('2026-12-15T09:00:00'), null, { daily: [], weekly: 'x' }) }));
+  eq(s2.rows('체크').filter((x) => x['기간키'] === 'D2026-12-15').length, 0);
+  const raid = s2.rows('체크').find((x) => x['항목id'] === byTitle(s2, '레이드').id);
+  eq(raid['자동시각'], '2026-12-15 12:00:00');
+  ok(!s2.rows('체크').some((x) => x['자동상태'] && x['기간키'] === 'W2026-12-14' && x['자동진행도'] === '남은 3회'), '삭제된 어비스는 안 씀');
+  // 하나도 못 읽었으면 ok=false, 마지막점호성공은 그대로
+  const r3 = good(s2.api('runnerResult', { id: 'cmd-none-3', status: '실패', result: '실패', rollCall: { at: kst('2026-12-15T12:00:00') } }));
+  eq(r3.applied.ok, false);
+  eq(s2.rows('PC상태').find((x) => x['키'] === '마지막점호성공')['값'], '2026-12-15 12:00:00');
 });
 
 // ---------------------------------------------------------------------------

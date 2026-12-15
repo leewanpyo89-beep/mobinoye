@@ -10,6 +10,7 @@
 
 ## 규칙
 - 기간 계산은 `web/src/lib/period.ts`와 `apps-script/Period.js`가 같아야 한다. 바꾸면 `node tools/test-period.mjs`.
+- 서버를 고치면 `node tools/test-server.mjs`, 실행기를 고치면 `node tools/test-runner.mjs`.
 - API를 바꾸면 `docs/API.md`, `web/src/lib/types.ts`, `apps-script/`를 함께 고친다.
 - 화면에 서버·게임·Claude 글을 넣을 때는 텍스트로만(innerHTML 계열 금지). localStorage 키는 `mobinoye.` 접두사.
 - 비밀값(토큰, 웹앱 주소·배포 ID, 시트 ID, scriptId)은 코드·커밋·채팅·로그에 쓰지 않는다. PC는 사용자 환경변수(MOBINOYE_URL, MOBINOYE_TOKEN), 서버는 스크립트 속성(SECRET_TOKEN).

@@ -122,9 +122,44 @@ Dashboard = {
 - `periodKey`는 화면이 보고 있던 기간키. 현재 기간이거나 초기화 뒤 10분 안의 직전 기간만 받는다(아니면 `stale_period`).
 - 자동 확인(2단계 실행기)은 auto 칸만 쓰고 manual은 절대 건드리지 않는다. 같은 기간에 auto가 이미 `완료`면 내리지 않는다.
 
-## 5. 실행기용 action (2단계에서 구현)
+## 5. 실행기용 action (집 PC runner/)
 
-`runnerSync`, `runnerProgress`, `runnerResult`, `runnerEnqueueAuto` — 2단계 문서에서 정한다.
+| action | 인자 | 결과 | 동작 |
+|---|---|---|---|
+| `runnerSync` | `runnerId`, `startedAt`, `claim`, `status: { gameRunning, connector, currentCmdId, progress, popupMinutes, lastError }` | `{ command: Command\|null, settings, serverNow }` | PC상태 탭에 상태 기록(마지막보고=서버 시각). `claim=true`(실행기가 놀고 있음)면 남아 있던 `진행` 지시는 `실패`로 닫고, `대기` 중 다음 지시를 `진행`으로 바꿔 돌려준다 |
+| `runnerProgress` | `id`, `progress`(60자) | `{ command }` | 진행 중인 지시와 PC상태의 진행도 |
+| `runnerResult` | `id`, `status`(`완료`\|`실패`), `result`(500자), `rollCall?` | `{ command, applied }` | `진행`인 지시만 끝냄. 점호 자료가 있으면 지시가 없어도 반영(아래). 마지막점호(시도)·마지막점호성공(읽은 시각) 기록 |
+| `runnerEnqueueAuto` | `id` | `{ command, added }` | 출처 `자동` 점호 넣기. 점호가 `대기`·`진행` 중이면 안 넣음(3단계에서 1시간마다·05:40) |
+
+- 지시 순서: 퇴근 > 점호 > 수거·채집·자유 > 노동, 같은 순위면 먼저 들어온 것.
+- 2단계 실행기는 점호만 실행한다. 다른 종류는 `실패: 아직 준비 중이에요(3단계에서 돼요).`
+
+### 점호 자료 rollCall (실행기가 커넥터 결과를 그대로 옮긴 것)
+
+```ts
+RollCall = {
+  at: number;                                   // 읽기 시작 시각(PC). 서버 시각과 30분 넘게 다르면 서버 시각을 씀
+  daily:  { title, cur, goal, done }[] | null;  // get_daily_missions
+  weekly: { title, cur, goal, done }[] | null;  // get_weekly_missions
+  growth: { target, dayType: 'Daily'|'Weekly', unlocked, done: boolean|null, remaining: number|null }[] | null;
+  items:  { [표시이름]: 개수 } | null;            // get_items(설정의 게임 표시 이름으로 검색), 가방+창고 합계
+  gold: number | null; bag: { cur, max } | null; alteringDone: number | null;
+}
+```
+
+### 판정 (apps-script/Judge.js)
+
+- 자동 칸만 쓴다(직접 칸은 그대로). 같은 기간에 자동이 이미 `완료`면 내리지 않는다. 기간키는 `at` 기준.
+- 미션: 완료 수/전체, 전부 완료면 `완료`. 메모에 남은 미션 4개까지.
+- 성장 가이드: `growth:abyss`=어비스, `growth:raid`=레이드(주기에 맞는 DayType). 완료면 `완료`, 아니면 진행도 `남은 N회`. 목록에 없거나 잠겨 있으면 건드리지 않음.
+- 재료 탭에 한 줄 기록(설정의 표시 이름으로 고른 통나무·생가죽·상급 생가죽·상급 생가죽+, 골드, 가방, 가공완료).
+- 물물교환·상점: 오늘 기준값과의 차이 − 실행기 작업분(기준값 탭 `작업` 줄)으로 계산.
+  - 기준값: 기준값 탭에 오늘(`하루`, 기간키) 줄이 있으면 그것. 없으면 직전 게임일의 마지막 재료 기록(초기화 30분 전 안쪽이면 `05:40 기록`, 아니면 `어제 마지막 확인`)을 골라 기준값 탭에 남긴다. 없으면 네 항목 모두 `검수 필요`.
+  - 트레이시 상급: 상급 생가죽 +b → b/한도. 줄었거나 한도를 넘으면 `검수 필요`.
+  - 트레이시 생가죽: 통나무 −(a×통나무개수 + b×상급 통나무개수) → a/한도. 통나무가 늘었거나, 단위가 안 맞거나, 한도를 넘으면 `검수 필요`.
+  - 말콤: 생가죽 차이 − a = 0이면 `안 함`, 설정 개수(30)면 구매, 그 밖은 `검수 필요`. 코너: 상급 생가죽+ 차이로 같은 방식.
+  - 산 것으로 보이면 골드 검산: 차이가 −(말콤 골드·코너 골드 합) ± 허용 오차 안이면 `완료`, 아니면 `검수 필요`.
+  - 메모 끝에 `(기준: 종류 HH:MM)`.
 
 ## 6. 시트 탭 (머리글 이름으로 열을 찾는다. 모든 칸은 글자 형식 '@')
 

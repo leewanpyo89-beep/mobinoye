@@ -34,6 +34,14 @@
   - 확인: `powercfg /query SCHEME_CURRENT SUB_BUTTONS LIDACTION` (AC 값 0 = 아무것도 안 함), `powercfg /query SCHEME_CURRENT SUB_SLEEP STANDBYIDLE` (AC 0 = 안 함)
   - 바꾸기(사용자 허락 후): `powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0`, `powercfg /change standby-timeout-ac 0`, `powercfg /setactive SCHEME_CURRENT`
 
+### 2단계 구현 메모 (2026-12-15)
+
+- 헤드리스 시험: 허용 규칙(--allowedTools) 없이 감시 훅의 '허용'만으로 실행됨 → 훅이 망가지면 dontAsk가 전부 거절(실패 시 닫힘). ls·cat·';' 붙인 명령·stop_action 모두 거절 확인.
+- 점호는 Claude가 커넥터 명령 9개를 그대로 실행하고, 실행기가 스트림의 원문 결과를 JSON.parse로 읽는다(\uXXXX 문제 없음 → Read 도구 불필요). haiku 약 18초.
+- 한글 이해가 필요한 노동·명령창(3단계)은 PostToolUse 훅으로 \uXXXX를 풀어 덧붙이는 방식이 시험에서 동작함.
+- 작업 스케줄러: `tools/install-runner.cmd`(로그인 시 + 5분마다 확인, conhost --headless로 창 없이). 기록은 `%LOCALAPPDATA%\Mobinoye\logs`(30일 지난 것만 지움).
+- 마비노기 CLAUDE.md 한 줄 합치기는 실행기가 그 파일을 Claude에 넘기는 3단계(노동·명령창)에서 한다.
+
 ## 3단계 (버튼·명령창·1시간 자동 점호·알림) — 사용자가 직접 할 일
 
 - 크롬 원격 데스크톱: 집 PC에 호스트 설치·원격 액세스 켜기(PIN 설정), 폰에 'Chrome 원격 데스크톱' 앱 설치 후 같은 구글 계정으로 접속 확인.

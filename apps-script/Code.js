@@ -76,16 +76,12 @@ function actions_() {
     commandCancel: { write: true, run: function (b) { return commandCancel_(b); } },
     settingsSave: { write: true, run: function (b) { return settingsSave_(b); } },
     pairStart: { write: true, run: function () { return pairStart_(); } },
-    // TODO(2단계): 실행기용 action. docs/API.md 5장이 정해지면 구현한다. 지금은 bad_request.
-    runnerSync: { write: false, run: function () { return runnerNotYet_(); } },
-    runnerProgress: { write: false, run: function () { return runnerNotYet_(); } },
-    runnerResult: { write: false, run: function () { return runnerNotYet_(); } },
-    runnerEnqueueAuto: { write: false, run: function () { return runnerNotYet_(); } }
+    // 실행기(runner/)용 (docs/API.md 5장)
+    runnerSync: { write: true, run: function (b) { return runnerSync_(b); } },
+    runnerProgress: { write: true, run: function (b) { return runnerProgress_(b); } },
+    runnerResult: { write: true, run: function (b) { return runnerResult_(b); } },
+    runnerEnqueueAuto: { write: true, run: function (b) { return runnerEnqueueAuto_(b); } }
   };
-}
-
-function runnerNotYet_() {
-  throw badRequest_('실행기 요청은 아직 준비 중이에요(2단계).');
 }
 
 // ---------- 응답 ----------
