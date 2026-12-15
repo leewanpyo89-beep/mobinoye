@@ -1,0 +1,418 @@
+// 개발용 가짜 서버 (메모리 상태, 지연 300ms).
+// api.ts에서 import.meta.env.DEV이고 서버 주소가 'mock'일 때만 동적으로 불러온다 → 배포 빌드에는 들어가지 않는다.
+// 토큰이 'bad'면 forbidden을 돌려준다(연결 화면 시험용).
+import {
+  dayKey,
+  isAcceptablePeriodKey,
+  nextDailyReset,
+  nextWeeklyReset,
+  weekKey,
+} from './period';
+import type {
+  CheckState,
+  CmdKind,
+  CmdSource,
+  Command,
+  Cycle,
+  Dashboard,
+  Item,
+  Kind,
+  Materials,
+  PcState,
+  Settings,
+} from './types';
+
+/** 배포 빌드에 이 파일이 섞였는지 찾을 때 쓰는 표식 */
+export const MOCK_MARKER = 'MOBINOYE_DEV_MOCK_SERVER_7f3a';
+
+const DELAY_MS = 300;
+const MIN = 60_000;
+
+type Req = Record<string, unknown>;
+type Res = Record<string, unknown>;
+
+interface StoredItem extends Item {
+  deletedAt: number | null;
+}
+
+const t0 = Date.now();
+
+const items: StoredItem[] = [
+  ['i1', '매일', '일일 미션', '미션 진행도 · 자동', '자동', 'mission:daily'],
+  ['i2', '매일', '트레이시 · 생가죽 교환', '통나무 1개씩 하루 10회', '자동', 'barter:tracy_hide'],
+  ['i3', '매일', '트레이시 · 상급 생가죽 교환', '통나무 10개씩 하루 10회', '자동', 'barter:tracy_fine'],
+  ['i4', '매일', '말콤 · 생가죽 구매', '상점 · 30개', '자동', 'shop:malcolm_hide'],
+  ['i5', '매일', '코너 · 상급 생가죽+ 구매', '상점 · 30개', '자동', 'shop:connor_fineplus'],
+  ['i6', '매일', '아르바이트', '커넥터로 못 읽어요', '직접', ''],
+  ['i7', '매주', '주간 미션', '미션 진행도 · 자동', '자동', 'mission:weekly'],
+  ['i8', '매주', '어비스', '성장 가이드', '자동', 'growth:abyss'],
+  ['i9', '매주', '레이드', '성장 가이드', '자동', 'growth:raid'],
+].map(([id, cycle, title, desc, kind, autoKey], idx) => ({
+  id: id as string,
+  cycle: cycle as Cycle,
+  title: title as string,
+  desc: desc as string,
+  kind: kind as Kind,
+  autoKey: autoKey as string,
+  order: idx < 6 ? idx : idx - 6,
+  deletedAt: null,
+}));
+
+/** 체크: '항목id|기간키' → 상태 */
+const checks = new Map<string, CheckState>();
+const ck = (itemId: string, key: string) => `${itemId}|${key}`;
+
+{
+  const d = dayKey(t0);
+  const w = weekKey(t0);
+  const at = t0 - 25 * MIN;
+  checks.set(ck('i1', d), { auto: { status: '안 함', progress: '5/7', memo: '', at } });
+  checks.set(ck('i2', d), { auto: { status: '완료', progress: '10/10', memo: '', at } });
+  checks.set(ck('i3', d), { auto: { status: '완료', progress: '10/10', memo: '', at } });
+  checks.set(ck('i4', d), {
+    auto: { status: '검수 필요', progress: '', memo: '골드 변화가 애매해요 (−7,200 / 예상 −7,500)', at },
+  });
+  checks.set(ck('i7', w), { auto: { status: '안 함', progress: '12/20', memo: '', at } });
+  checks.set(ck('i8', w), { auto: { status: '완료', progress: '', memo: '', at } });
+}
+
+const pc: PcState = {
+  lastReport: t0 - 40_000,
+  gameRunning: true,
+  connector: '정상',
+  currentCmdId: 'mock-c3',
+  progress: '경갑 제작 12/30',
+  lastRollCall: t0 - 25 * MIN,
+  lastRollCallOk: t0 - 25 * MIN,
+  popupMinutes: 38,
+  runnerStart: t0 - 180 * MIN,
+  lastError: '',
+};
+
+const commands: Command[] = [
+  {
+    id: 'mock-c1',
+    text: '점호',
+    kind: '점호',
+    source: '자동',
+    status: '완료',
+    result: '점호 끝. 트레이시 교환 2건은 완료, 말콤 구매는 골드 변화가 애매해서 검수 필요로 뒀어요.',
+    progress: '',
+    createdAt: t0 - 26 * MIN,
+    startedAt: t0 - 26 * MIN,
+    endedAt: t0 - 25 * MIN,
+  },
+  {
+    id: 'mock-c2',
+    text: '가공품 수거',
+    kind: '수거',
+    source: '버튼',
+    status: '실패',
+    result: '실패: 팝업 확인 필요',
+    progress: '',
+    createdAt: t0 - 20 * MIN,
+    startedAt: t0 - 20 * MIN,
+    endedAt: t0 - 19 * MIN,
+  },
+  {
+    id: 'mock-c3',
+    text: '노동 시작',
+    kind: '노동',
+    source: '버튼',
+    status: '진행',
+    result: '',
+    progress: '경갑 제작 12/30',
+    createdAt: t0 - 8 * MIN,
+    startedAt: t0 - 7 * MIN,
+    endedAt: null,
+  },
+];
+
+const materials: NonNullable<Materials> = {
+  at: t0 - 25 * MIN,
+  dayKey: dayKey(t0),
+  logs: 342,
+  hide: 18,
+  fineHide: 4,
+  fineHidePlus: 2,
+  gold: 1_234_567,
+  bagWeight: 89,
+  bagMax: 100,
+  alteringDone: 2,
+};
+
+let settings: Settings = {
+  remoteName: 'Chrome 원격 데스크톱',
+  remoteUrl: 'https://remotedesktop.google.com/access',
+  rollCallAlertHour: 22,
+  popupLimitMin: 55,
+  tracyHideLimit: 10,
+  tracyHideLogs: 1,
+  tracyFineLimit: 10,
+  tracyFineLogs: 10,
+  malcolmQty: 30,
+  malcolmGold: 7500,
+  connorQty: 30,
+  connorGold: 18000,
+  goldTolerance: 5000,
+  nameLogs: '통나무',
+  nameHide: '생가죽',
+  nameFineHide: '상급 생가죽',
+  nameFineHidePlus: '상급 생가죽+',
+  modelRollCall: '',
+  modelCollect: '',
+  modelLabor: '',
+  modelChat: '',
+};
+
+let pair: { code: string; expiresAt: number } | null = null;
+
+const fail = (error: string, message: string): Res => ({ ok: false, error, message });
+const str = (v: unknown) => (typeof v === 'string' ? v : '');
+const clone = <T>(v: T): T => structuredClone(v);
+
+function liveItems(): Item[] {
+  return items
+    .filter((i) => i.deletedAt == null)
+    .sort((a, b) => (a.cycle === b.cycle ? a.order - b.order : a.cycle === '매일' ? -1 : 1))
+    .map(({ deletedAt: _d, ...rest }) => rest);
+}
+
+function dashboard(): Res {
+  const now = Date.now();
+  const d = dayKey(now);
+  const w = weekKey(now);
+  const list = liveItems();
+  const map: Record<string, CheckState> = {};
+  for (const it of list) {
+    const c = checks.get(ck(it.id, it.cycle === '매주' ? w : d));
+    if (c) map[it.id] = c;
+  }
+  const out: Dashboard = {
+    serverNow: now,
+    dayKey: d,
+    weekKey: w,
+    nextDailyReset: nextDailyReset(now),
+    nextWeeklyReset: nextWeeklyReset(now),
+    items: list,
+    checks: map,
+    pc,
+    commands: commands.slice(-30),
+    materials,
+    settings,
+  };
+  return { ok: true, ...clone(out) };
+}
+
+function doCheck(req: Req): Res {
+  const item = items.find((i) => i.id === req.itemId && i.deletedAt == null);
+  if (!item) return fail('not_found', '항목을 찾지 못했어요');
+  const key = str(req.periodKey);
+  const now = Date.now();
+  if (!isAcceptablePeriodKey(item.cycle, key, now)) return fail('stale_period', '기간이 바뀌었어요');
+  const cur: CheckState = clone(checks.get(ck(item.id, key)) ?? {});
+  switch (req.op) {
+    case 'done':
+    case 'approve':
+      cur.manual = { status: '완료', at: now };
+      break;
+    case 'reject':
+      cur.manual = { status: '안 함', at: now };
+      break;
+    case 'undo':
+      if (cur.auto?.status === '완료') cur.manual = { status: '안 함', at: now };
+      else delete cur.manual;
+      break;
+    default:
+      return fail('bad_request', 'op가 맞지 않아요');
+  }
+  checks.set(ck(item.id, key), cur);
+  return { ok: true, check: clone(cur) };
+}
+
+function endOrder(cycle: Cycle): number {
+  const same = items.filter((i) => i.cycle === cycle && i.deletedAt == null);
+  return same.length ? Math.max(...same.map((i) => i.order)) + 1 : 0;
+}
+
+function itemSave(req: Req): Res {
+  const src = (req.item ?? {}) as Record<string, unknown>;
+  const title = str(src.title).trim();
+  const cycle = src.cycle as Cycle;
+  const kind = src.kind as Kind;
+  if (!title || (cycle !== '매일' && cycle !== '매주') || (kind !== '자동' && kind !== '직접')) {
+    return fail('bad_request', '항목 형식이 맞지 않아요');
+  }
+  const fields = { title, desc: str(src.desc).trim(), cycle, kind, autoKey: kind === '자동' ? str(src.autoKey) : '' };
+  const id = str(src.id);
+  if (id) {
+    const it = items.find((i) => i.id === id && i.deletedAt == null);
+    if (!it) return fail('not_found', '항목을 찾지 못했어요');
+    const moved = it.cycle !== cycle;
+    Object.assign(it, fields);
+    if (moved) it.order = endOrder(cycle);
+    const { deletedAt: _d, ...rest } = it;
+    return { ok: true, item: clone(rest) };
+  }
+  const created: StoredItem = { id: 'i' + crypto.randomUUID().slice(0, 8), ...fields, order: endOrder(cycle), deletedAt: null };
+  items.push(created);
+  const { deletedAt: _d, ...rest } = created;
+  return { ok: true, item: clone(rest) };
+}
+
+function itemDelete(req: Req): Res {
+  const it = items.find((i) => i.id === req.id && i.deletedAt == null);
+  if (!it) return fail('not_found', '항목을 찾지 못했어요');
+  it.deletedAt = Date.now();
+  return { ok: true };
+}
+
+function itemRestore(req: Req): Res {
+  const it = items.find((i) => i.id === req.id);
+  if (!it) return fail('not_found', '항목을 찾지 못했어요');
+  it.deletedAt = null;
+  const { deletedAt: _d, ...rest } = it;
+  return { ok: true, item: clone(rest) };
+}
+
+function itemReorder(req: Req): Res {
+  const cycle = req.cycle as Cycle;
+  const ids = Array.isArray(req.ids) ? req.ids.map(String) : null;
+  if ((cycle !== '매일' && cycle !== '매주') || !ids) return fail('bad_request', '순서 형식이 맞지 않아요');
+  const same = items.filter((i) => i.cycle === cycle && i.deletedAt == null).sort((a, b) => a.order - b.order);
+  const ordered = [
+    ...ids.map((id) => same.find((i) => i.id === id)).filter((i): i is StoredItem => !!i),
+    ...same.filter((i) => !ids.includes(i.id)),
+  ];
+  ordered.forEach((it, n) => (it.order = n));
+  return { ok: true };
+}
+
+const KINDS: CmdKind[] = ['점호', '노동', '퇴근', '수거', '채집', '자유'];
+const SOURCES: CmdSource[] = ['버튼', '명령창', '자동'];
+
+/** 개발 중 상태 시험: 명령창에 '테스트:결근' 등을 보내면 PC 상태가 바뀐다 */
+function devScenario(text: string): boolean {
+  const now = Date.now();
+  switch (text) {
+    case '테스트:결근':
+      pc.lastReport = now - 10 * MIN;
+      return true;
+    case '테스트:로그아웃':
+      Object.assign(pc, { lastReport: now, connector: '로그아웃' });
+      return true;
+    case '테스트:팝업':
+      Object.assign(pc, { lastReport: now, connector: '팝업' });
+      return true;
+    case '테스트:정상':
+      Object.assign(pc, { lastReport: now, connector: '정상', gameRunning: true });
+      return true;
+    default:
+      return false;
+  }
+}
+
+function command(req: Req): Res {
+  const id = str(req.id);
+  const kind = req.kind as CmdKind;
+  const source = req.source as CmdSource;
+  const text = str(req.text).trim();
+  if (!id || !KINDS.includes(kind) || !SOURCES.includes(source) || !text || text.length > 500) {
+    return fail('bad_request', '지시 형식이 맞지 않아요');
+  }
+  const same = commands.find((c) => c.id === id);
+  if (same) return { ok: true, command: clone(same) };
+  if (kind === '점호' || kind === '수거') {
+    const waiting = commands.find((c) => c.kind === kind && c.status === '대기');
+    if (waiting) return { ok: true, command: clone(waiting) };
+  }
+  const isDev = devScenario(text);
+  const cmd: Command = {
+    id,
+    text,
+    kind,
+    source,
+    status: isDev ? '완료' : '대기',
+    result: isDev ? '가짜 서버 상태를 바꿨어요.' : '',
+    progress: '',
+    createdAt: Date.now(),
+    startedAt: null,
+    endedAt: isDev ? Date.now() : null,
+  };
+  commands.push(cmd);
+  return { ok: true, command: clone(cmd) };
+}
+
+function commandCancel(req: Req): Res {
+  const cmd = commands.find((c) => c.id === req.id);
+  if (!cmd) return fail('not_found', '지시를 찾지 못했어요');
+  if (cmd.status === '대기') {
+    cmd.status = '취소';
+    cmd.endedAt = Date.now();
+  }
+  return { ok: true, command: clone(cmd) };
+}
+
+function settingsSave(req: Req): Res {
+  const patch = (req.settings ?? {}) as Record<string, unknown>;
+  const next: Record<string, unknown> = { ...settings };
+  for (const [k, v] of Object.entries(patch)) {
+    if (!(k in settings)) continue;
+    if (typeof settings[k as keyof Settings] === 'number') {
+      const n = Number(v);
+      if (!Number.isFinite(n)) return fail('bad_request', `${k} 값이 숫자가 아니에요`);
+      next[k] = n;
+    } else {
+      next[k] = String(v ?? '');
+    }
+  }
+  if (typeof next.remoteUrl === 'string' && next.remoteUrl && !next.remoteUrl.startsWith('https://')) {
+    return fail('bad_request', '원격 화면 링크는 https://로 시작해야 해요');
+  }
+  settings = next as unknown as Settings;
+  return { ok: true, settings: clone(settings) };
+}
+
+function pairStart(): Res {
+  const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const code = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => abc[b % abc.length]).join('');
+  pair = { code, expiresAt: Date.now() + 5 * MIN };
+  return { ok: true, ...pair };
+}
+
+function pairClaim(req: Req): Res {
+  const ok = pair && pair.code === str(req.code) && pair.expiresAt > Date.now();
+  pair = null;
+  if (!ok) return fail('forbidden', '연결 코드가 맞지 않아요');
+  return { ok: true, token: 'dev' };
+}
+
+export async function mockRequest(req: Req): Promise<Res> {
+  await new Promise((r) => setTimeout(r, DELAY_MS));
+  if (req.action === 'pairClaim') return pairClaim(req);
+  if (req.token === 'bad') return fail('forbidden', '토큰이 맞지 않아요');
+  switch (req.action) {
+    case 'dashboard':
+      return dashboard();
+    case 'check':
+      return doCheck(req);
+    case 'itemSave':
+      return itemSave(req);
+    case 'itemDelete':
+      return itemDelete(req);
+    case 'itemRestore':
+      return itemRestore(req);
+    case 'itemReorder':
+      return itemReorder(req);
+    case 'command':
+      return command(req);
+    case 'commandCancel':
+      return commandCancel(req);
+    case 'settingsSave':
+      return settingsSave(req);
+    case 'pairStart':
+      return pairStart();
+    default:
+      return fail('bad_request', `모르는 action: ${String(req.action)} (${MOCK_MARKER})`);
+  }
+}

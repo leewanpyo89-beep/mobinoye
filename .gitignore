@@ -1,0 +1,13 @@
+# 의존성·빌드 결과
+node_modules/
+web/dist/
+web/dev-dist/
+
+# 비밀값·개인 정보가 든 파일 (공개 저장소에 올리지 않음)
+apps-script/.clasp.json
+apps-script/.deploy-id
+.clasprc.json
+runner/config*.json
+.env
+.env.*
+*.log

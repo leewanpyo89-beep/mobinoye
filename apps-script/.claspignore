@@ -1,0 +1,4 @@
+# clasp로 올릴 파일: 서버 코드(.js)와 appsscript.json만
+**/**
+!*.js
+!appsscript.json

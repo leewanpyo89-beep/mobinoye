@@ -1,0 +1,178 @@
+// 서버 자료에서 화면 상태를 계산하는 도우미 (그리기와 분리)
+import { kstHHMM, kstWall, nextDailyReset, nextWeeklyReset, periodKey } from './period';
+import {
+  effectiveStatus,
+  type CheckState,
+  type CmdKind,
+  type CmdStatus,
+  type Command,
+  type Cycle,
+  type Dashboard,
+  type Item,
+  type PcState,
+} from './types';
+
+/** 실행기 응답이 이보다 오래되면 결근 */
+export const ABSENT_MS = 3 * 60_000;
+
+export type Tone = 'red' | 'amber' | 'green' | 'gray';
+
+export const TONE_BG: Record<Tone, string> = {
+  red: 'bg-[#EF4444]',
+  amber: 'bg-[#F59E0B]',
+  green: 'bg-[#34D399]',
+  gray: 'bg-[#5C616B]',
+};
+
+export function isAbsent(pc: PcState, now: number): boolean {
+  return pc.lastReport == null || now - pc.lastReport > ABSENT_MS;
+}
+
+/** 집 PC 상태 문구와 점 색 */
+export function pcStatus(pc: PcState, now: number): { label: string; tone: Tone } {
+  if (isAbsent(pc, now)) return { label: '결근', tone: 'red' };
+  if (pc.gameRunning === false) return { label: '게임 꺼짐', tone: 'amber' };
+  if (pc.connector === '로그아웃') return { label: '로그아웃', tone: 'amber' };
+  if (pc.connector === '팝업') return { label: '감독관 대기', tone: 'amber' };
+  if (pc.connector === '끊김') return { label: '커넥터 끊김', tone: 'amber' };
+  return { label: '출근 중', tone: 'green' };
+}
+
+const KIND_LABEL: Record<CmdKind, string> = {
+  점호: '점호',
+  노동: '노동',
+  퇴근: '퇴근',
+  수거: '가공품 수거',
+  채집: '채집',
+  자유: '지시',
+};
+
+/** 명령을 짧게 부르는 이름 (자유·채집은 내용 그대로) */
+export function cmdLabel(cmd: Command): string {
+  if ((cmd.kind === '자유' || cmd.kind === '채집') && cmd.text.trim()) return cmd.text.trim();
+  return KIND_LABEL[cmd.kind] ?? cmd.text;
+}
+
+export const STATUS_TEXT: Record<CmdStatus, string> = {
+  대기: '대기 중',
+  진행: '진행 중',
+  완료: '완료',
+  실패: '실패',
+  취소: '취소',
+};
+
+export const STATUS_COLOR: Record<CmdStatus, string> = {
+  대기: 'text-[#F59E0B]',
+  진행: 'text-[#EDEDEF]',
+  완료: 'text-[#34D399]',
+  실패: 'text-[#EF4444]',
+  취소: 'text-[#5C616B]',
+};
+
+/** 'N/M' 진행도 읽기 */
+export function parseProgress(text: string | null | undefined): { done: number; total: number; pct: number } | null {
+  const m = /(\d+)\s*\/\s*(\d+)/.exec(text ?? '');
+  if (!m) return null;
+  const done = Number(m[1]);
+  const total = Number(m[2]);
+  if (!total) return null;
+  return { done, total, pct: Math.max(0, Math.min(100, Math.round((done / total) * 100))) };
+}
+
+/** 진행 중인 명령 (pc.currentCmdId가 가리키는 것을 먼저) */
+export function runningCommand(d: Dashboard): Command | null {
+  const running = d.commands.filter((c) => c.status === '진행');
+  if (!running.length) return null;
+  return running.find((c) => c.id === d.pc.currentCmdId) ?? running[running.length - 1];
+}
+
+/** 대기 중인 명령들 (오래된 것부터) */
+export function waitingCommands(d: Dashboard): Command[] {
+  return d.commands.filter((c) => c.status === '대기');
+}
+
+/** 같은 게임일이면 'HH:MM', 아니면 'M/D HH:MM' (한국시간) */
+export function whenLabel(ms: number | null | undefined, now: number): string {
+  if (ms == null || !Number.isFinite(ms)) return '–';
+  const a = kstWall(ms);
+  const b = kstWall(now);
+  const sameDay = a.year === b.year && a.month === b.month && a.date === b.date;
+  return sameDay ? kstHHMM(ms) : `${a.month}/${a.date} ${kstHHMM(ms)}`;
+}
+
+// ---------- 할 일 ----------
+
+/** 화면이 보고 있는 기간이 이미 지났는지 (초기화 뒤 아직 새로 못 받았을 때) */
+export function isPeriodOver(d: Dashboard, cycle: Cycle, now: number): boolean {
+  return now >= (cycle === '매주' ? d.nextWeeklyReset : d.nextDailyReset);
+}
+
+/** 화면에 보여줄 체크 상태 (기간이 지났으면 빈 상태) */
+export function viewCheck(d: Dashboard, item: Item, now: number): CheckState | undefined {
+  if (isPeriodOver(d, item.cycle, now)) return undefined;
+  return d.checks[item.id];
+}
+
+/** 체크 요청에 보낼 기간키 (화면이 보던 기간, 이미 지났으면 지금 기간) */
+export function periodKeyFor(d: Dashboard, cycle: Cycle, now: number): string {
+  if (isPeriodOver(d, cycle, now)) return periodKey(cycle, now);
+  return cycle === '매주' ? d.weekKey : d.dayKey;
+}
+
+/** 현재 게임일 키 (dashboard가 지났으면 계산값) */
+export function currentDayKey(d: Dashboard, now: number): string {
+  return isPeriodOver(d, '매일', now) ? periodKey('매일', now) : d.dayKey;
+}
+
+export function itemsOf(d: Dashboard, cycle: Cycle): Item[] {
+  return d.items.filter((i) => i.cycle === cycle).sort((a, b) => a.order - b.order);
+}
+
+export function isDone(d: Dashboard, item: Item, now: number): boolean {
+  return effectiveStatus(viewCheck(d, item, now)) === '완료';
+}
+
+/** 오른쪽 작은 글자 (손노동 / 자동 / 검수 필요) */
+export function sourceLabel(item: Item, c: CheckState | undefined): string {
+  if (effectiveStatus(c) === '검수 필요') return '검수 필요';
+  if (c?.manual) return '손노동';
+  if (c?.auto) return '자동';
+  return item.kind === '직접' ? '손노동' : '자동';
+}
+
+export function isMission(item: Item): boolean {
+  return item.autoKey.startsWith('mission:');
+}
+
+/** 다음 초기화 시각 (서버 값이 지났으면 계산값) */
+export function nextResetOf(d: Dashboard | null, cycle: Cycle, now: number): number {
+  if (cycle === '매주') {
+    return d && d.nextWeeklyReset > now ? d.nextWeeklyReset : nextWeeklyReset(now);
+  }
+  return d && d.nextDailyReset > now ? d.nextDailyReset : nextDailyReset(now);
+}
+
+// ---------- 알림 배너 ----------
+
+export type BannerKind = 'absent' | 'logout' | 'popup' | 'rollcall' | 'done';
+
+/** 한 번에 가장 중요한 배너 하나 */
+export function pickBanner(d: Dashboard, now: number, doneDismissedKey: string | null): BannerKind | null {
+  const pc = d.pc;
+  if (isAbsent(pc, now)) return 'absent';
+  if (pc.connector === '로그아웃') return 'logout';
+  if (pc.connector === '팝업') return 'popup';
+
+  const daily = itemsOf(d, '매일');
+  const allDone = daily.length > 0 && daily.every((i) => isDone(d, i, now));
+
+  const hour = kstWall(now).hour;
+  const alertHour = Number.isFinite(d.settings.rollCallAlertHour) ? d.settings.rollCallAlertHour : 22;
+  // 'alertHour시 ~ 다음 06시'. 0~5시로 두면 그 시각부터 같은 날 06시까지만(하루 종일 뜨지 않게).
+  const inAlertTime = alertHour >= 6 ? hour >= alertHour || hour < 6 : hour >= alertHour && hour < 6;
+  const rollCallStale = pc.lastRollCallOk == null || now - pc.lastRollCallOk > 3_600_000;
+  if (inAlertTime && !allDone && daily.length > 0 && rollCallStale) return 'rollcall';
+
+  if (allDone && doneDismissedKey !== currentDayKey(d, now)) return 'done';
+  return null;
+}

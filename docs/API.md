@@ -1,0 +1,157 @@
+# 모비노예 서버 API 약속
+
+서버는 Google Apps Script 웹앱(새 스프레드시트에 붙은 스크립트)이다. 화면(web/)과 실행기(runner/)가 이 문서를 기준으로 맞춘다.
+이 문서를 바꾸면 apps-script/와 web/src/lib/types.ts를 함께 바꾼다.
+
+## 1. 요청과 응답
+
+- `POST <웹앱 주소>` 한 가지만 쓴다. `Content-Type: text/plain;charset=utf-8` (CORS 사전 요청을 피하려고), 본문은 JSON 문자열.
+- 본문: `{ "token": "<SECRET_TOKEN>", "action": "<이름>", ...인자 }`
+- 성공: `{ "ok": true, ...결과 }`
+- 실패: `{ "ok": false, "error": "<코드>", "message": "<한국어 한 줄>" }`
+
+| error | 뜻 | 화면 처리 |
+|---|---|---|
+| `forbidden` | 토큰 불일치 | 연결 화면을 다시 띄움 |
+| `no_token_config` | 서버 스크립트 속성 SECRET_TOKEN이 비어 있음(모든 요청 거절) | "서버에 토큰 설정이 없어요" |
+| `bad_request` | 인자 형식 오류 | 토스트 |
+| `not_found` | 해당 id 없음 | 토스트 + 새로고침 |
+| `stale_period` | 지난 기간에 체크하려 함 | 새로고침 |
+| `busy` | 잠금 대기 10초 초과 | 잠시 뒤 다시 |
+| `rate_limited` | 폰 연결 코드 시도 너무 많음 | 토스트 |
+| `server_error` | 그 밖의 예외 | 토스트 |
+
+- `doGet`은 데이터 없이 `모비노예 서버가 켜져 있어요` 글자만 돌려준다(배포 확인용).
+- 쓰기 요청은 `LockService.getScriptLock()`을 10초 기다리고, 못 잡으면 `busy`.
+- 토큰 비교는 길이와 상관없이 끝까지 비교한다(시간차 공격 방지).
+- 응답과 오류 메시지에 토큰, 시트 ID, 배포 ID를 넣지 않는다.
+
+## 2. 값 사전 (시트·API 공통, 한국어 그대로 쓴다)
+
+| 이름 | 값 |
+|---|---|
+| 주기 Cycle | `매일` `매주` |
+| 구분 Kind | `자동` `직접` |
+| 체크 상태 CheckStatus | `완료` `검수 필요` `안 함` |
+| 명령 상태 CmdStatus | `대기` `진행` `완료` `실패` `취소` |
+| 명령 종류 CmdKind | `점호` `노동` `퇴근` `수거` `채집` `자유` |
+| 명령 출처 CmdSource | `버튼` `명령창` `자동` |
+| 커넥터 상태 Connector | `정상` `팝업` `끊김` `로그아웃` `알 수 없음` |
+
+- 시각은 API에서 항상 epoch 밀리초 숫자(없으면 `null`). 시트에는 `yyyy-MM-dd HH:mm:ss`(한국시간) 글자로 쓴다.
+- 기간키: 매일 `D2026-12-15`, 매주 `W2026-12-14` (계산은 Period.js / period.ts, 06:00 한국시간 기준).
+
+## 3. 자료 모양 (types.ts와 같음)
+
+```ts
+Item = { id: string; title: string; desc: string; cycle: Cycle; kind: Kind; autoKey: string; order: number }
+CheckState = {
+  auto?:   { status: CheckStatus; progress: string; memo: string; at: number }   // 자동 확인 결과. progress 예 '5/7'
+  manual?: { status: CheckStatus; at: number }                                    // 손노동(직접) 표시
+}
+// 보이는 상태 = manual?.status ?? auto?.status ?? '안 함'
+PcState = {
+  lastReport: number|null; gameRunning: boolean|null; connector: Connector;
+  currentCmdId: string; progress: string;          // 예 '경갑 제작 12/30'
+  lastRollCall: number|null; lastRollCallOk: number|null;   // 마지막 점호 시도 / 마지막 성공
+  popupMinutes: number|null;                        // 감독관 확인까지 추정(분)
+  runnerStart: number|null; lastError: string
+}
+Command = { id: string; text: string; kind: CmdKind; source: CmdSource; status: CmdStatus;
+            result: string; progress: string; createdAt: number; startedAt: number|null; endedAt: number|null }
+Materials = { at: number; dayKey: string; logs: number; hide: number; fineHide: number; fineHidePlus: number;
+              gold: number; bagWeight: number; bagMax: number; alteringDone: number } | null
+Settings = {
+  remoteName: string; remoteUrl: string;            // 원격 화면 앱 이름·링크 (https만)
+  rollCallAlertHour: number;                        // '아직 점호 안 했어요' 시작 시각(기본 22)
+  popupLimitMin: number;                            // 감독관 팝업 추정 한도(기본 55)
+  tracyHideLimit: number; tracyHideLogs: number;    // 트레이시 생가죽 교환: 하루 10회, 통나무 1개씩
+  tracyFineLimit: number; tracyFineLogs: number;    // 트레이시 상급 생가죽 교환: 하루 10회, 통나무 10개씩
+  malcolmQty: number; malcolmGold: number;          // 말콤 생가죽 30개, 7,500골드
+  connorQty: number; connorGold: number;            // 코너 상급 생가죽+ 30개, 18,000골드
+  goldTolerance: number;                            // 골드 검산 허용 오차(기본 5,000)
+  nameLogs: string; nameHide: string; nameFineHide: string; nameFineHidePlus: string;  // 게임 표시 이름
+  modelRollCall: string; modelCollect: string; modelLabor: string; modelChat: string   // 실행기가 쓸 모델
+}
+Dashboard = {
+  serverNow: number; dayKey: string; weekKey: string; nextDailyReset: number; nextWeeklyReset: number;
+  items: Item[];                         // 삭제 안 된 것, cycle별 order 오름차순
+  checks: { [itemId: string]: CheckState };   // 각 항목의 '현재 기간' 체크만 (매일→dayKey, 매주→weekKey)
+  pc: PcState; commands: Command[];      // 최근 30개, createdAt 오름차순
+  materials: Materials; settings: Settings
+}
+```
+
+### 자동키 (autoKey)
+
+| 자동키 | 뜻 |
+|---|---|
+| `mission:daily` / `mission:weekly` | 일일·주간 미션 진행도 (progress에 '완료 수/전체') |
+| `barter:tracy_hide` | 트레이시 생가죽 교환 |
+| `barter:tracy_fine` | 트레이시 상급 생가죽 교환 |
+| `shop:malcolm_hide` | 말콤 생가죽 구매 |
+| `shop:connor_fineplus` | 코너 상급 생가죽+ 구매 |
+| `growth:abyss` / `growth:raid` | 성장 가이드(어비스·레이드). 게임 Target 이름과의 매핑은 2단계에서 확정 |
+| `''` | 자동 확인 없음 (손노동 항목) |
+
+## 4. 화면용 action
+
+| action | 인자 | 결과 | 동작 |
+|---|---|---|---|
+| `dashboard` | – | `Dashboard` 필드 전부 | 읽기만 |
+| `check` | `itemId`, `periodKey`, `op` | `{ check: CheckState }` | 아래 표 |
+| `itemSave` | `item: { id?, title, desc, cycle, kind, autoKey }` | `{ item }` | id 없으면 새로 만듦(그 주기 맨 끝). 있으면 고침: 주기가 같으면 순서 유지, 주기가 바뀌면 새 주기 맨 끝 |
+| `itemDelete` | `id` | `{}` | 삭제됨 칸에 시각 기록(되돌리기 가능) |
+| `itemRestore` | `id` | `{ item }` | 삭제됨 칸 비움 |
+| `itemReorder` | `cycle`, `ids: string[]` | `{}` | ids 순서대로 order 0,1,2… 다시 매김. 목록에 없는 항목은 뒤로 |
+| `command` | `id`(앱이 만든 uuid), `kind`, `text`, `source` | `{ command }` | 명령 탭에 `대기`로 추가. 같은 id가 있으면 그걸 돌려줌(두 번 눌러도 하나). `점호`·`수거`는 같은 종류가 `대기` 중이면 새로 만들지 않고 그걸 돌려줌. text는 500자까지 |
+| `commandCancel` | `id` | `{ command }` | `대기`일 때만 `취소`로. 아니면 그대로 돌려줌 |
+| `settingsSave` | `settings: Partial<Settings>` | `{ settings }` | 아는 키만, 숫자는 숫자로. remoteUrl은 `https://`만 허용(아니면 bad_request) |
+| `pairStart` | – | `{ code, expiresAt }` | 폰 연결용 일회용 코드(8자, 5분) 발급 |
+| `pairClaim` | `code` (**토큰 없이**) | `{ token }` | 코드가 맞으면 토큰을 주고 코드는 바로 지움. 실패가 10분에 20번 넘으면 `rate_limited` |
+
+### check의 op
+
+| op | 화면 버튼 | 결과 |
+|---|---|---|
+| `done` | 체크 / 완료로 표시 | manual = 완료 |
+| `undo` | 체크 해제 / 완료 표시 해제 | 자동 결과가 완료면 manual = 안 함, 아니면 manual을 지움(자동 결과로 돌아감) |
+| `approve` | 검수 통과 | manual = 완료 (자동 메모는 그대로 둠) |
+| `reject` | 안 했어요 | manual = 안 함 |
+
+- `periodKey`는 화면이 보고 있던 기간키. 현재 기간이거나 초기화 뒤 10분 안의 직전 기간만 받는다(아니면 `stale_period`).
+- 자동 확인(2단계 실행기)은 auto 칸만 쓰고 manual은 절대 건드리지 않는다. 같은 기간에 auto가 이미 `완료`면 내리지 않는다.
+
+## 5. 실행기용 action (2단계에서 구현)
+
+`runnerSync`, `runnerProgress`, `runnerResult`, `runnerEnqueueAuto` — 2단계 문서에서 정한다.
+
+## 6. 시트 탭 (머리글 이름으로 열을 찾는다. 모든 칸은 글자 형식 '@')
+
+| 탭 | 머리글 |
+|---|---|
+| 항목 | id, 제목, 설명, 주기, 구분, 자동키, 순서, 삭제됨 |
+| 체크 | 항목id, 기간키, 자동상태, 자동진행도, 자동메모, 자동시각, 직접상태, 직접시각 |
+| PC상태 | 키, 값 (키: 마지막보고, 게임실행, 커넥터상태, 현재작업id, 진행도, 마지막점호, 마지막점호성공, 감독관확인까지분, 실행기시작, 실행기id, 마지막오류) |
+| 명령 | id, 내용, 종류, 출처, 상태, 결과, 진행도, 만든시각, 시작시각, 끝난시각 |
+| 재료 | 시각, 게임일, 통나무, 생가죽, 상급 생가죽, 상급 생가죽+, 골드, 가방무게, 가방최대, 가공완료, 명령id, 읽은시각 |
+| 기준값 | 기준종류, 기간키, 종류, 시각, 통나무, 생가죽, 상급 생가죽, 상급 생가죽+, 골드, 명령id, 시작시각, 끝시각 |
+| 설정 | 키, 값, 설명 |
+| 메모 | 시각, 명령id, 내용, 사용 |
+
+- `setup()`은 여러 번 실행해도 된다: 없는 탭·머리글만 추가하고, 항목이 비어 있으면 처음 항목 9개를, 설정에 없는 키만 기본값으로 넣는다.
+- 명령 탭에서 끝난시각(없으면 만든시각)이 7일 지난 줄은 하루 한 번 지운다(`command` 처리 때 확인).
+
+## 7. 처음 항목 (디자인 2차안 그대로)
+
+| 주기 | 제목 | 설명 | 구분 | 자동키 |
+|---|---|---|---|---|
+| 매일 | 일일 미션 | 미션 진행도 · 자동 | 자동 | mission:daily |
+| 매일 | 트레이시 · 생가죽 교환 | 통나무 1개씩 하루 10회 | 자동 | barter:tracy_hide |
+| 매일 | 트레이시 · 상급 생가죽 교환 | 통나무 10개씩 하루 10회 | 자동 | barter:tracy_fine |
+| 매일 | 말콤 · 생가죽 구매 | 상점 · 30개 | 자동 | shop:malcolm_hide |
+| 매일 | 코너 · 상급 생가죽+ 구매 | 상점 · 30개 | 자동 | shop:connor_fineplus |
+| 매일 | 아르바이트 | 커넥터로 못 읽어요 | 직접 | (없음) |
+| 매주 | 주간 미션 | 미션 진행도 · 자동 | 자동 | mission:weekly |
+| 매주 | 어비스 | 성장 가이드 | 자동 | growth:abyss |
+| 매주 | 레이드 | 성장 가이드 | 자동 | growth:raid |

@@ -1,0 +1,376 @@
+import { Loader2, QrCode } from 'lucide-react';
+import { toDataURL } from 'qrcode';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import type { Actions } from '../hooks/useActions';
+import { useNow } from '../hooks/useNow';
+import { errorText, pairStart } from '../lib/api';
+import { maskApiUrl, maskToken } from '../lib/connect';
+import { splitRemaining } from '../lib/period';
+import type { Conn } from '../lib/storage';
+import type { Settings } from '../lib/types';
+import { ModalFrame } from './ModalFrame';
+
+const INPUT =
+  'w-full min-h-[44px] bg-[#0B0C0E] border border-[#242730] rounded px-3 text-[14px] text-[#EDEDEF] outline-none focus:border-[#4B5160]';
+const BTN_SUB =
+  'min-h-[44px] px-3 rounded bg-[#1C1E24] border border-[#2A2D35] hover:bg-[#242730] text-[13.5px] font-medium text-[#EDEDEF] flex items-center justify-center gap-2 transition-colors disabled:opacity-40';
+
+type NumKey =
+  | 'tracyHideLimit'
+  | 'tracyHideLogs'
+  | 'tracyFineLimit'
+  | 'tracyFineLogs'
+  | 'malcolmQty'
+  | 'malcolmGold'
+  | 'connorQty'
+  | 'connorGold'
+  | 'goldTolerance'
+  | 'rollCallAlertHour';
+
+const NUM_KEYS: NumKey[] = [
+  'tracyHideLimit',
+  'tracyHideLogs',
+  'tracyFineLimit',
+  'tracyFineLogs',
+  'malcolmQty',
+  'malcolmGold',
+  'connorQty',
+  'connorGold',
+  'goldTolerance',
+  'rollCallAlertHour',
+];
+
+/** 숫자 칸 한국어 이름과 최댓값 (서버 apps-script/Settings.js settingDefs_와 같게) */
+const NUM_RULE: Record<NumKey, { label: string; max: number }> = {
+  tracyHideLimit: { label: '트레이시 생가죽 하루 횟수', max: 1000 },
+  tracyHideLogs: { label: '트레이시 생가죽 통나무 개수', max: 10000 },
+  tracyFineLimit: { label: '트레이시 상급 하루 횟수', max: 1000 },
+  tracyFineLogs: { label: '트레이시 상급 통나무 개수', max: 10000 },
+  malcolmQty: { label: '말콤 생가죽 개수', max: 10000 },
+  malcolmGold: { label: '말콤 생가죽 골드', max: 1_000_000_000 },
+  connorQty: { label: '코너 상급+ 개수', max: 10000 },
+  connorGold: { label: '코너 상급+ 골드', max: 1_000_000_000 },
+  goldTolerance: { label: '골드 허용 오차', max: 1_000_000_000 },
+  rollCallAlertHour: { label: '점호 알림 시작 시각', max: 23 },
+};
+
+/** 서버 isHttpsUrl_과 같은 검사: 소문자 https://로 시작하고 공백·따옴표·꺾쇠·역슬래시가 없어야 한다 */
+const HTTPS_URL = /^https:\/\/[^\s<>"'`\\]+$/;
+
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="border-b border-[#1F2229] px-4 py-4 space-y-3">
+      <h4 className="text-[13px] font-semibold text-[#EDEDEF]">{title}</h4>
+      {children}
+    </section>
+  );
+}
+
+function NumField({
+  id,
+  label,
+  value,
+  onChange,
+  suffix,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  onChange: (v: string) => void;
+  suffix?: string;
+}) {
+  return (
+    <div className="min-w-0">
+      <label htmlFor={id} className="block text-[12.5px] text-[#8A8F98] mb-1.5">
+        {label}
+      </label>
+      <div className="relative">
+        <input
+          id={id}
+          type="number"
+          inputMode="numeric"
+          min={0}
+          step={1}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          className={`${INPUT} tabular-nums ${suffix ? 'pr-10' : ''}`}
+        />
+        {suffix && (
+          <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[12.5px] text-[#5C616B] pointer-events-none">
+            {suffix}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** 폰 연결 QR */
+function PairBlock({ conn }: { conn: Conn }) {
+  const now = useNow(1000);
+  const [busy, setBusy] = useState(false);
+  const [qr, setQr] = useState<{ img: string; expiresAt: number } | null>(null);
+  const [err, setErr] = useState('');
+
+  const make = async () => {
+    setBusy(true);
+    setErr('');
+    try {
+      const r = await pairStart(conn);
+      const link = `${location.origin}${import.meta.env.BASE_URL}#pair=${encodeURIComponent(r.code)}&u=${encodeURIComponent(conn.apiUrl)}`;
+      const img = await toDataURL(link, { margin: 2, width: 232, errorCorrectionLevel: 'M' });
+      setQr({ img, expiresAt: r.expiresAt });
+    } catch (e) {
+      setQr(null);
+      setErr(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const left = qr ? qr.expiresAt - now : 0;
+  const expired = qr != null && left <= 0;
+  const rest = splitRemaining(left);
+  const sec = Math.max(0, Math.floor(left / 1000) % 60);
+
+  return (
+    <div className="space-y-3">
+      <p className="text-[12.5px] leading-relaxed text-[#8A8F98]">
+        폰 카메라로 찍고 Chrome으로 여세요. 5분 동안 한 번만 쓸 수 있어요.
+      </p>
+      {qr && !expired && (
+        <div className="flex flex-col items-center gap-2">
+          <img src={qr.img} alt="폰 연결 QR 코드" width={232} height={232} className="rounded bg-white" />
+          <span className="text-[12.5px] text-[#8A8F98] tabular-nums">
+            남은 시간 {rest.minutes}분 {String(sec).padStart(2, '0')}초
+          </span>
+        </div>
+      )}
+      {expired && <p className="text-[12.5px] text-[#F59E0B]">QR이 만료됐어요. 다시 만들어 주세요.</p>}
+      {err && <p className="text-[12.5px] text-[#EF4444]">{err}</p>}
+      <button type="button" onClick={() => void make()} disabled={busy} className={`${BTN_SUB} w-full`}>
+        {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <QrCode className="w-4 h-4 text-[#8A8F98]" />}
+        <span>{qr && !expired ? 'QR 다시 만들기' : 'QR 만들기'}</span>
+      </button>
+    </div>
+  );
+}
+
+/** 설정 모달 */
+export function SettingsModal({
+  settings,
+  conn,
+  actions,
+  onClose,
+  onSaved,
+  onDisconnect,
+}: {
+  settings: Settings;
+  conn: Conn;
+  actions: Actions;
+  onClose: () => void;
+  onSaved: (text: string) => void;
+  onDisconnect: () => void;
+}) {
+  const [remoteName, setRemoteName] = useState(settings.remoteName);
+  const [remoteUrl, setRemoteUrl] = useState(settings.remoteUrl);
+  const [nums, setNums] = useState<Record<NumKey, string>>(() => {
+    const o = {} as Record<NumKey, string>;
+    for (const k of NUM_KEYS) o[k] = Number.isFinite(settings[k]) ? String(settings[k]) : '';
+    return o;
+  });
+  const [err, setErr] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [confirmOff, setConfirmOff] = useState(false);
+  // 모달을 열 때 값. 열려 있는 동안 새로고침으로 다른 기기 값이 들어와도, 사용자가 건드린 칸만 보낸다.
+  const [base] = useState(settings);
+  // 저장 중에 모달이 닫혔으면 응답 뒤에 다시 닫지 않는다(뒤로 가기가 한 번 더 일어나 앱 밖으로 나가지 않게)
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const setNum = (k: NumKey) => (v: string) => setNums((o) => ({ ...o, [k]: v }));
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (saving) return;
+    setErr('');
+    const patch: Partial<Settings> = {};
+    const name = remoteName.trim();
+    const url = remoteUrl.trim();
+    if (name !== base.remoteName) {
+      if (!name) {
+        setErr('앱 이름을 넣어 주세요.');
+        return;
+      }
+      patch.remoteName = name;
+    }
+    if (url !== base.remoteUrl) {
+      if (!HTTPS_URL.test(url)) {
+        setErr('원격 화면 링크는 https://(소문자)로 시작하고 공백이 없어야 해요.');
+        return;
+      }
+      patch.remoteUrl = url;
+    }
+    for (const k of NUM_KEYS) {
+      const raw = nums[k].trim();
+      const n = Number(raw);
+      const rule = NUM_RULE[k];
+      if (raw === '' || !Number.isInteger(n) || n < 0 || n > rule.max) {
+        setErr(
+          k === 'rollCallAlertHour'
+            ? '점호 알림 시작 시각은 0~23시 사이로 넣어 주세요.'
+            : `${rule.label}은(는) 0~${rule.max.toLocaleString('ko-KR')} 사이의 정수로 넣어 주세요.`,
+        );
+        return;
+      }
+      if (n !== base[k]) patch[k] = n;
+    }
+    if (Object.keys(patch).length === 0) {
+      onClose();
+      return;
+    }
+    setSaving(true);
+    const r = await actions.saveSettings(patch);
+    if (!mounted.current) {
+      // 이미 닫힌 모달: 저장 결과만 알려 준다
+      if (r) onSaved('설정을 저장했어요.');
+      return;
+    }
+    setSaving(false);
+    if (r) {
+      onSaved('설정을 저장했어요.');
+      onClose();
+    }
+  };
+
+  return (
+    <ModalFrame title="설정" onClose={onClose}>
+      <form onSubmit={(e) => void submit(e)} className="flex-1 min-h-0 flex flex-col">
+        <div className="flex-1 overflow-y-auto">
+          <Section title="원격 화면">
+            <div>
+              <label htmlFor="st-rname" className="block text-[12.5px] text-[#8A8F98] mb-1.5">
+                앱 이름
+              </label>
+              <input
+                id="st-rname"
+                type="text"
+                maxLength={40}
+                value={remoteName}
+                onChange={(e) => setRemoteName(e.target.value)}
+                placeholder="예) Chrome 원격 데스크톱"
+                className={INPUT}
+              />
+            </div>
+            <div>
+              <label htmlFor="st-rurl" className="block text-[12.5px] text-[#8A8F98] mb-1.5">
+                링크 (https://만)
+              </label>
+              <input
+                id="st-rurl"
+                type="url"
+                inputMode="url"
+                maxLength={500}
+                value={remoteUrl}
+                onChange={(e) => setRemoteUrl(e.target.value)}
+                placeholder="https://remotedesktop.google.com/access"
+                className={INPUT}
+              />
+            </div>
+          </Section>
+
+          <Section title="물물교환 · 상점">
+            <div className="grid grid-cols-2 gap-3">
+              <NumField id="st-thl" label="트레이시 생가죽 · 하루" suffix="회" value={nums.tracyHideLimit} onChange={setNum('tracyHideLimit')} />
+              <NumField id="st-thg" label="트레이시 생가죽 · 통나무" suffix="개" value={nums.tracyHideLogs} onChange={setNum('tracyHideLogs')} />
+              <NumField id="st-tfl" label="트레이시 상급 · 하루" suffix="회" value={nums.tracyFineLimit} onChange={setNum('tracyFineLimit')} />
+              <NumField id="st-tfg" label="트레이시 상급 · 통나무" suffix="개" value={nums.tracyFineLogs} onChange={setNum('tracyFineLogs')} />
+              <NumField id="st-mq" label="말콤 생가죽 · 개수" suffix="개" value={nums.malcolmQty} onChange={setNum('malcolmQty')} />
+              <NumField id="st-mg" label="말콤 생가죽 · 골드" value={nums.malcolmGold} onChange={setNum('malcolmGold')} />
+              <NumField id="st-cq" label="코너 상급+ · 개수" suffix="개" value={nums.connorQty} onChange={setNum('connorQty')} />
+              <NumField id="st-cg" label="코너 상급+ · 골드" value={nums.connorGold} onChange={setNum('connorGold')} />
+              <NumField id="st-gt" label="골드 허용 오차" value={nums.goldTolerance} onChange={setNum('goldTolerance')} />
+            </div>
+          </Section>
+
+          <Section title="점호 알림">
+            <div className="grid grid-cols-2 gap-3">
+              <NumField
+                id="st-rch"
+                label="알림 시작 시각"
+                suffix="시"
+                value={nums.rollCallAlertHour}
+                onChange={setNum('rollCallAlertHour')}
+              />
+            </div>
+            <p className="text-[12.5px] text-[#5C616B]">이 시각부터 06시까지 점호가 1시간 넘게 없으면 알려요.</p>
+          </Section>
+
+          <Section title="폰 연결">
+            <PairBlock conn={conn} />
+          </Section>
+
+          <Section title="연결 정보">
+            <dl className="text-[12.5px] space-y-1.5">
+              <div className="flex justify-between gap-3">
+                <dt className="text-[#8A8F98] flex-shrink-0">서버 주소</dt>
+                <dd className="text-[#EDEDEF] truncate">{maskApiUrl(conn.apiUrl)}</dd>
+              </div>
+              <div className="flex justify-between gap-3">
+                <dt className="text-[#8A8F98]">토큰</dt>
+                <dd className="text-[#EDEDEF] tabular-nums">{maskToken(conn.token)}</dd>
+              </div>
+            </dl>
+            {confirmOff ? (
+              <div className="space-y-2">
+                <p className="text-[12.5px] text-[#F59E0B]">이 기기에서만 연결 정보를 지워요. 다시 연결하려면 연결 코드가 필요해요.</p>
+                <div className="grid grid-cols-2 gap-2">
+                  <button type="button" onClick={() => setConfirmOff(false)} className={BTN_SUB}>
+                    그대로 두기
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onDisconnect}
+                    className="min-h-[44px] rounded bg-[#2A1517] border border-[#EF4444]/60 text-[#EF4444] text-[13.5px] font-medium"
+                  >
+                    연결 끊기
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmOff(true)}
+                className="w-full min-h-[44px] px-3 rounded bg-[#1C1E24] border border-[#2A2D35] hover:bg-[#242730] text-[13.5px] font-medium text-[#EF4444] transition-colors"
+              >
+                연결 끊기
+              </button>
+            )}
+          </Section>
+        </div>
+
+        <div className="border-t border-[#1F2229] p-3 flex-shrink-0 space-y-2">
+          {err && <p className="text-[12.5px] text-[#EF4444]">{err}</p>}
+          <div className="grid grid-cols-2 gap-2">
+            <button type="button" onClick={onClose} className={BTN_SUB}>
+              닫기
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="min-h-[44px] rounded bg-[#EDEDEF] text-[#0B0C0E] hover:bg-white text-[13.5px] font-semibold disabled:opacity-40 flex items-center justify-center gap-2"
+            >
+              {saving && <Loader2 className="w-4 h-4 animate-spin" />}
+              <span>저장</span>
+            </button>
+          </div>
+        </div>
+      </form>
+    </ModalFrame>
+  );
+}

@@ -1,0 +1,116 @@
+// 설정 (설정 탭: 키, 값, 설명)
+// - 아는 키만 받고(화이트리스트), 숫자 키는 숫자로 바꿔 범위를 검사한다.
+// - remoteUrl은 https://로 시작할 때만 받는다.
+
+/**
+ * 설정 정의: 기본값·종류·범위·설명 (docs/API.md Settings와 같아야 한다)
+ * - label: 오류 안내에 쓰는 한국어 이름(화면 토스트에 그대로 나간다. 영어 키를 쓰지 않는다)
+ * - desc: 설정 탭 '설명' 칸에 넣는 글
+ */
+function settingDefs_() {
+  return [
+    { key: 'remoteName', type: 'text', def: 'Chrome 원격 데스크톱', max: 40, label: '원격 화면 앱 이름', desc: '원격 화면 앱 이름' },
+    { key: 'remoteUrl', type: 'url', def: 'https://remotedesktop.google.com/access', max: 500, label: '원격 화면 링크', desc: '원격 화면 링크 (https://로 시작해야 함)' },
+    { key: 'rollCallAlertHour', type: 'int', def: 22, min: 0, max: 23, label: '점호 알림 시작 시각', desc: "'아직 점호 안 했어요' 알림 시작 시각(시, 0~23)" },
+    { key: 'popupLimitMin', type: 'int', def: 55, min: 1, max: 1440, label: '감독관 팝업 한도(분)', desc: '감독관 팝업 추정 한도(분)' },
+    { key: 'tracyHideLimit', type: 'int', def: 10, min: 0, max: 1000, label: '트레이시 생가죽 하루 횟수', desc: '트레이시 생가죽 교환: 하루 횟수' },
+    { key: 'tracyHideLogs', type: 'int', def: 1, min: 0, max: 10000, label: '트레이시 생가죽 통나무 개수', desc: '트레이시 생가죽 교환: 1회당 통나무 개수' },
+    { key: 'tracyFineLimit', type: 'int', def: 10, min: 0, max: 1000, label: '트레이시 상급 생가죽 하루 횟수', desc: '트레이시 상급 생가죽 교환: 하루 횟수' },
+    { key: 'tracyFineLogs', type: 'int', def: 10, min: 0, max: 10000, label: '트레이시 상급 생가죽 통나무 개수', desc: '트레이시 상급 생가죽 교환: 1회당 통나무 개수' },
+    { key: 'malcolmQty', type: 'int', def: 30, min: 0, max: 10000, label: '말콤 생가죽 개수', desc: '말콤 생가죽 구매 개수' },
+    { key: 'malcolmGold', type: 'int', def: 7500, min: 0, max: 1000000000, label: '말콤 생가죽 골드', desc: '말콤 생가죽 구매 골드' },
+    { key: 'connorQty', type: 'int', def: 30, min: 0, max: 10000, label: '코너 상급 생가죽+ 개수', desc: '코너 상급 생가죽+ 구매 개수' },
+    { key: 'connorGold', type: 'int', def: 18000, min: 0, max: 1000000000, label: '코너 상급 생가죽+ 골드', desc: '코너 상급 생가죽+ 구매 골드' },
+    { key: 'goldTolerance', type: 'int', def: 5000, min: 0, max: 1000000000, label: '골드 허용 오차', desc: '골드 검산 허용 오차' },
+    { key: 'nameLogs', type: 'text', def: '통나무', max: 30, label: '게임 표시 이름(통나무)', desc: '게임 표시 이름: 통나무' },
+    { key: 'nameHide', type: 'text', def: '생가죽', max: 30, label: '게임 표시 이름(생가죽)', desc: '게임 표시 이름: 생가죽' },
+    { key: 'nameFineHide', type: 'text', def: '상급 생가죽', max: 30, label: '게임 표시 이름(상급 생가죽)', desc: '게임 표시 이름: 상급 생가죽' },
+    { key: 'nameFineHidePlus', type: 'text', def: '상급 생가죽+', max: 30, label: '게임 표시 이름(상급 생가죽+)', desc: '게임 표시 이름: 상급 생가죽+' },
+    { key: 'modelRollCall', type: 'model', def: 'haiku', max: 64, label: '점호 모델', desc: '실행기 모델: 점호' },
+    { key: 'modelCollect', type: 'model', def: 'haiku', max: 64, label: '수거 모델', desc: '실행기 모델: 수거' },
+    { key: 'modelLabor', type: 'model', def: 'sonnet', max: 64, label: '노동 모델', desc: '실행기 모델: 노동' },
+    { key: 'modelChat', type: 'model', def: 'sonnet', max: 64, label: '명령창 모델', desc: '실행기 모델: 명령창' }
+  ];
+}
+
+/** 값 하나 검사·변환. 잘못되면 bad_request (안내 글에는 영어 키 대신 한국어 label을 쓴다) */
+function coerceSetting_(d, v) {
+  var label = d.label || d.desc;
+  if (d.type === 'int') {
+    var n = typeof v === 'number' ? v : (typeof v === 'string' && v.trim() !== '' ? Number(v.replace(/,/g, '').trim()) : NaN);
+    if (!isFinite(n)) throw badRequest_(label + ' 값은 숫자여야 해요.');
+    n = Math.round(n);
+    if (n < d.min || n > d.max) throw badRequest_(label + ' 값은 ' + d.min + '~' + d.max + ' 사이여야 해요.');
+    return n;
+  }
+  var s = textArg_(typeof v === 'number' ? String(v) : v, label, d.max, { required: true });
+  if (d.type === 'url' && !isHttpsUrl_(s)) throw badRequest_(label + '는 https://로 시작해야 해요.');
+  if (d.type === 'model' && !/^[A-Za-z0-9._\[\]-]{1,64}$/.test(s)) throw badRequest_(label + ' 이름 형식이 잘못됐어요.');
+  return s;
+}
+
+/** 'https://'(소문자)로 시작하고 공백·따옴표·꺾쇠가 없는 링크만 */
+function isHttpsUrl_(s) {
+  return /^https:\/\/[^\s<>"'`\\]+$/.test(s);
+}
+
+/** 시트에서 읽은 글자 → 값. 잘못된 값은 기본값 */
+function settingFromText_(d, text) {
+  try {
+    if (text === '' || text === null || text === undefined) return d.def;
+    return coerceSetting_(d, text);
+  } catch (e) {
+    return d.def;
+  }
+}
+
+/** 화면용 Settings: 시트에 없는 키는 기본값 */
+function readSettings_() {
+  var t = openTable_(TAB_SETTINGS_, false);
+  var rows = keyRows_(t);
+  var out = {};
+  settingDefs_().forEach(function (d) {
+    out[d.key] = hasOwn_(rows, d.key) ? settingFromText_(d, get_(t, rows[d.key], '값').trim()) : d.def;
+  });
+  return out;
+}
+
+/** settingsSave: 아는 키만, 숫자는 숫자로. 하나라도 잘못되면 아무것도 저장하지 않는다. */
+function settingsSave_(b) {
+  if (!isPlainObject_(b.settings)) throw badRequest_('설정 형식이 잘못됐어요.');
+  var input = b.settings;
+  var changes = [];
+  settingDefs_().forEach(function (d) {
+    if (hasOwn_(input, d.key) && input[d.key] !== undefined) {
+      changes.push({ d: d, value: coerceSetting_(d, input[d.key]) });
+    }
+  });
+
+  if (changes.length) {
+    var t = openTable_(TAB_SETTINGS_, true);
+    var rows = keyRows_(t);
+    var add = [];
+    changes.forEach(function (c) {
+      if (hasOwn_(rows, c.d.key)) {
+        set_(t, rows[c.d.key], { '값': c.value });
+        writeRow_(t, rows[c.d.key]);
+      } else {
+        add.push({ '키': c.d.key, '값': c.value, '설명': c.d.desc });
+      }
+    });
+    appendRows_(t, add);
+  }
+  return { settings: readSettings_() };
+}
+
+/** setup용: 설정 탭에 없는 키만 기본값으로 넣는다. 넣은 개수를 돌려준다. */
+function ensureSettingsKeys_() {
+  var t = openTable_(TAB_SETTINGS_, true);
+  var rows = keyRows_(t);
+  var add = [];
+  settingDefs_().forEach(function (d) {
+    if (!hasOwn_(rows, d.key)) add.push({ '키': d.key, '값': d.def, '설명': d.desc });
+  });
+  appendRows_(t, add);
+  return add.length;
+}

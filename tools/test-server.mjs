@@ -1,0 +1,1147 @@
+// 서버(apps-script) 오프라인 테스트
+// 가짜 SpreadsheetApp·LockService·PropertiesService·CacheService·ContentService·Utilities·Logger를 만들고
+// apps-script/*.js를 node:vm 한 공간에 올려 doPost로 끝에서 끝까지 확인한다.
+// 실행: node tools/test-server.mjs   (인터넷·Google 계정 필요 없음)
+import vm from 'node:vm';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const srcDir = path.join(root, 'apps-script');
+const srcFiles = fs.readdirSync(srcDir).filter((f) => f.endsWith('.js')).sort();
+const sources = srcFiles.map((f) => ({ file: f, code: fs.readFileSync(path.join(srcDir, f), 'utf8') }));
+
+// 한국시간 벽시계 → epoch ms
+const kst = (s) => Date.parse(s + '+09:00');
+const MIN = 60000;
+const DAY = 86400000;
+const SECRET = 'test-secret-' + 'x'.repeat(31); // 43자
+const ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+
+// ---------------------------------------------------------------------------
+// 가짜 스프레드시트
+// ---------------------------------------------------------------------------
+
+const isEmpty = (v) => v === undefined || v === null || v === '';
+const FORMULA_MARK = '#수식!';
+
+/** 글자 형식('@')이 아닌 칸에 글자를 쓰면 실제 시트가 하는 자동 변환을 흉내 낸다. */
+function autoConvert(v) {
+  if (typeof v !== 'string') return v;
+  let m;
+  if ((m = v.match(/^(\d{1,2})\/(\d{1,2})$/))) return new Date(Date.UTC(2026, +m[1] - 1, +m[2]) - 9 * 3600000);
+  if ((m = v.match(/^(\d{4})-(\d{2})-(\d{2})(?: (\d{2}):(\d{2})(?::(\d{2}))?)?$/))) {
+    return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0)) - 9 * 3600000);
+  }
+  if (/^-?\d+(\.\d+)?$/.test(v)) return Number(v);
+  if (/^(true|false)$/i.test(v)) return v.toLowerCase() === 'true';
+  return v;
+}
+
+class FakeRange {
+  constructor(sh, r, c, nr, nc) {
+    if (![r, c, nr, nc].every(Number.isInteger) || r < 1 || c < 1 || nr < 1 || nc < 1) {
+      throw new Error(`잘못된 범위 (${r},${c},${nr},${nc})`);
+    }
+    if (r + nr - 1 > sh.maxRows || c + nc - 1 > sh.maxCols) {
+      throw new Error(`범위가 시트 크기를 벗어났어요 (${sh.name} ${r},${c},${nr},${nc} / ${sh.maxRows}x${sh.maxCols})`);
+    }
+    Object.assign(this, { sh, r, c, nr, nc });
+  }
+  getNumRows() { return this.nr; }
+  getNumColumns() { return this.nc; }
+  getValues() {
+    this.sh.ss.stats.reads++;
+    const out = [];
+    for (let i = 0; i < this.nr; i++) {
+      const row = [];
+      for (let j = 0; j < this.nc; j++) {
+        const v = this.sh.vals[this.r - 1 + i][this.c - 1 + j];
+        row.push(isEmpty(v) ? '' : v instanceof Date ? new Date(v.getTime()) : v);
+      }
+      out.push(row);
+    }
+    return out;
+  }
+  getValue() { return this.getValues()[0][0]; }
+  setValues(values) {
+    if (!Array.isArray(values) || values.length !== this.nr || values.some((row) => !Array.isArray(row) || row.length !== this.nc)) {
+      throw new Error('setValues 크기가 범위와 달라요');
+    }
+    this.sh.ss.stats.writes++;
+    for (let i = 0; i < this.nr; i++) {
+      for (let j = 0; j < this.nc; j++) {
+        let v = values[i][j];
+        if (typeof v !== 'string') throw new Error(`서버는 글자만 써야 해요: ${typeof v} ${String(v)}`);
+        const f = this.sh.fmts[this.r - 1 + i][this.c - 1 + j] || '';
+        if (v.startsWith('=')) v = FORMULA_MARK + v; // 실제 시트에서는 수식이 됨
+        else if (v.startsWith("'")) v = v.slice(1); // 작은따옴표 = 글자로 두라는 표시(시트가 떼어 냄)
+        else if (f !== '@') v = autoConvert(v);
+        this.sh.vals[this.r - 1 + i][this.c - 1 + j] = v;
+      }
+    }
+    return this;
+  }
+  setValue(v) { return this.setValues([[v]]); }
+  setNumberFormat(f) {
+    for (let i = 0; i < this.nr; i++) for (let j = 0; j < this.nc; j++) this.sh.fmts[this.r - 1 + i][this.c - 1 + j] = f;
+    return this;
+  }
+}
+
+class FakeSheet {
+  constructor(ss, name, rows = 1000, cols = 26) {
+    this.ss = ss;
+    this.name = name;
+    this.maxRows = rows;
+    this.maxCols = cols;
+    this.frozen = 0;
+    this.vals = Array.from({ length: rows }, () => []);
+    this.fmts = Array.from({ length: rows }, () => []);
+  }
+  getName() { return this.name; }
+  setName(n) {
+    if (this.ss.sheets.some((s) => s !== this && s.name === n)) throw new Error('같은 이름의 시트가 있어요');
+    this.name = n;
+    return this;
+  }
+  getMaxRows() { return this.maxRows; }
+  getMaxColumns() { return this.maxCols; }
+  getLastRow() {
+    for (let r = this.maxRows - 1; r >= 0; r--) if (this.vals[r].some((v) => !isEmpty(v))) return r + 1;
+    return 0;
+  }
+  getLastColumn() {
+    let m = 0;
+    for (const row of this.vals) for (let c = row.length - 1; c >= m; c--) if (!isEmpty(row[c])) { m = c + 1; break; }
+    return m;
+  }
+  getRange(a, b, c, d) {
+    if (typeof a === 'string') {
+      const m = a.match(/^([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$/);
+      if (!m) throw new Error('A1 표기가 잘못됐어요: ' + a);
+      const col = (s) => [...s].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0);
+      const r1 = +m[2], c1 = col(m[1]);
+      const r2 = m[4] ? +m[4] : r1, c2 = m[3] ? col(m[3]) : c1;
+      return new FakeRange(this, r1, c1, r2 - r1 + 1, c2 - c1 + 1);
+    }
+    return new FakeRange(this, a, b, c ?? 1, d ?? 1);
+  }
+  insertRowsAfter(after, n) {
+    if (after < 1 || after > this.maxRows) throw new Error('insertRowsAfter 위치가 잘못됐어요');
+    this.vals.splice(after, 0, ...Array.from({ length: n }, () => []));
+    this.fmts.splice(after, 0, ...Array.from({ length: n }, () => []));
+    this.maxRows += n;
+    return this;
+  }
+  insertColumnsAfter(after, n) {
+    for (const rows of [this.vals, this.fmts]) for (const row of rows) if (row.length > after) row.splice(after, 0, ...new Array(n));
+    this.maxCols += n;
+    return this;
+  }
+  deleteRows(r, n) {
+    if (r < 1 || n < 1 || r + n - 1 > this.maxRows) throw new Error('deleteRows 범위가 잘못됐어요');
+    if (this.maxRows - n <= this.frozen) throw new Error('고정되지 않은 줄을 모두 지울 수는 없어요');
+    this.vals.splice(r - 1, n);
+    this.fmts.splice(r - 1, n);
+    this.maxRows -= n;
+    this.ss.stats.deletes++;
+    return this;
+  }
+  deleteRow(r) { return this.deleteRows(r, 1); }
+  setFrozenRows(n) { this.frozen = n; return this; }
+  getFrozenRows() { return this.frozen; }
+}
+
+class FakeSpreadsheet {
+  constructor() {
+    this.stats = { reads: 0, writes: 0, deletes: 0 };
+    this.sheets = [new FakeSheet(this, '시트1')];
+  }
+  getSheetByName(n) { return this.sheets.find((s) => s.name === n) || null; }
+  getSheets() { return this.sheets.slice(); }
+  insertSheet(name) {
+    if (typeof name !== 'string' || !name) throw new Error('시트 이름이 필요해요');
+    if (this.getSheetByName(name)) throw new Error('이미 있는 시트예요: ' + name);
+    const s = new FakeSheet(this, name);
+    this.sheets.push(s);
+    return s;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 가짜 서비스와 서버 올리기
+// ---------------------------------------------------------------------------
+
+function makeServer({ secret = SECRET, now = kst('2026-12-15T12:00:00') } = {}) {
+  const clock = { now };
+  const state = { ss: new FakeSpreadsheet(), props: new Map(), cache: new Map(), lockBusy: false, lockHeld: false, lockTries: 0, logs: [] };
+  if (secret !== null) state.props.set('SECRET_TOKEN', secret);
+
+  const MimeType = { JSON: 'application/json', TEXT: 'text/plain' };
+  const services = {
+    SpreadsheetApp: { getActiveSpreadsheet: () => state.ss, flush: () => {} },
+    LockService: {
+      getScriptLock: () => ({
+        tryLock() {
+          state.lockTries++; // 잠금을 잡으려 한 횟수(잠금 밖에서 끝나야 하는 요청 확인용)
+          if (state.lockBusy || state.lockHeld) return false;
+          state.lockHeld = true;
+          return true;
+        },
+        waitLock() { if (!this.tryLock()) throw new Error('잠금 시간 초과'); },
+        releaseLock() { state.lockHeld = false; },
+        hasLock() { return state.lockHeld; },
+      }),
+    },
+    PropertiesService: {
+      getScriptProperties: () => ({
+        getProperty: (k) => (state.props.has(k) ? state.props.get(k) : null),
+        setProperty(k, v) { state.props.set(k, String(v)); return this; },
+        deleteProperty(k) { state.props.delete(k); return this; },
+        getProperties: () => Object.fromEntries(state.props),
+      }),
+    },
+    CacheService: {
+      getScriptCache: () => ({
+        get(k) {
+          const e = state.cache.get(k);
+          if (!e) return null;
+          if (e.exp <= clock.now) { state.cache.delete(k); return null; }
+          return e.v;
+        },
+        put(k, v, ttl = 600) {
+          const sec = Math.min(Math.max(Number(ttl) || 600, 1), 21600);
+          state.cache.set(k, { v: String(v), exp: clock.now + sec * 1000 });
+        },
+        remove(k) { state.cache.delete(k); },
+      }),
+    },
+    ContentService: {
+      MimeType,
+      createTextOutput: (s) => ({
+        content: String(s),
+        mime: null,
+        setMimeType(m) { this.mime = m; return this; },
+        getContent() { return this.content; },
+        getMimeType() { return this.mime; },
+      }),
+    },
+    Utilities: {
+      getUuid: () => crypto.randomUUID(),
+      base64Encode: (s) => Buffer.from(s).toString('base64'),
+      base64EncodeWebSafe: (s) => Buffer.from(s).toString('base64url'),
+      sleep: () => {},
+    },
+    Logger: { log: (...a) => { state.logs.push(a.map(String).join(' ')); } },
+  };
+
+  const ctx = vm.createContext({ ...services });
+  for (const { file, code } of sources) vm.runInContext(code, ctx, { filename: file });
+  ctx.now_ = () => clock.now; // 시계 바꿔 끼우기
+
+  const send = (contents) => {
+    const out = ctx.doPost(contents === undefined ? {} : { postData: { contents, type: 'text/plain' } });
+    assert.equal(out.getMimeType(), MimeType.JSON, '응답은 JSON이어야 해요');
+    return JSON.parse(out.getContent());
+  };
+  const call = (body) => send(JSON.stringify(body));
+  const api = (action, args = {}) => {
+    const res = call({ token: secret, action, ...args });
+    if (action !== 'pairClaim' && secret) assert.ok(!JSON.stringify(res).includes(secret), '응답에 토큰이 들어가면 안 돼요');
+    return res;
+  };
+  const setup = () => JSON.parse(JSON.stringify(ctx.setup()));
+
+  // 시트 직접 보기·고치기(실행기·사람이 시트를 고친 상황 흉내)
+  const sheet = (name) => state.ss.getSheetByName(name);
+  const headers = (name) => {
+    const sh = sheet(name);
+    return sh.vals[0].slice(0, sh.getLastColumn()).map((v) => (isEmpty(v) ? '' : String(v)));
+  };
+  const rows = (name) => {
+    const sh = sheet(name);
+    const hs = headers(name);
+    const out = [];
+    for (let r = 2; r <= sh.getLastRow(); r++) {
+      const o = { _row: r };
+      hs.forEach((h, i) => { if (h) o[h] = sh.vals[r - 1][i]; });
+      out.push(o);
+    }
+    return out;
+  };
+  const writeDirect = (name, r, obj) => {
+    const sh = sheet(name);
+    const hs = headers(name);
+    for (const [k, v] of Object.entries(obj)) {
+      const c = hs.indexOf(k);
+      assert.ok(c >= 0, '머리글 없음 ' + k);
+      sh.fmts[r - 1][c] = '@';
+      sh.vals[r - 1][c] = v;
+    }
+  };
+  const appendDirect = (name, obj) => {
+    const r = Math.max(sheet(name).getLastRow(), 1) + 1;
+    writeDirect(name, r, obj);
+    return r;
+  };
+
+  return { ctx, state, clock, send, call, api, setup, sheet, headers, rows, writeDirect, appendDirect };
+}
+
+// ---------------------------------------------------------------------------
+// 작은 테스트 틀
+// ---------------------------------------------------------------------------
+
+const tests = [];
+let checks = 0;
+const test = (name, fn) => tests.push({ name, fn });
+const eq = (a, b, msg) => { checks++; assert.deepStrictEqual(a, b, msg || '값이 달라요'); };
+const ok = (v, msg) => { checks++; assert.ok(v, msg || '참이어야 해요'); };
+const err = (res, code, msg) => {
+  checks++;
+  assert.equal(res.ok, false, (msg || '') + ' → 실패여야 하는데 성공: ' + JSON.stringify(res).slice(0, 200));
+  assert.equal(res.error, code, (msg || '') + ' → ' + JSON.stringify(res));
+  assert.equal(typeof res.message, 'string');
+  assert.ok(res.message.length > 0, '오류 메시지는 비면 안 돼요');
+};
+const good = (res, msg) => {
+  checks++;
+  assert.equal(res.ok, true, (msg || '') + ' → ' + JSON.stringify(res).slice(0, 300));
+  return res;
+};
+
+/** setup까지 마친 서버 */
+function ready(opts) {
+  const s = makeServer(opts);
+  s.setup();
+  return s;
+}
+const itemsOf = (s) => good(s.api('dashboard')).items;
+const byTitle = (s, title) => itemsOf(s).find((i) => i.title === title);
+
+// ---------------------------------------------------------------------------
+// 테스트
+// ---------------------------------------------------------------------------
+
+test('정적 검사: 금지 API·전역 이름·문법·매니페스트', () => {
+  const all = sources.map((s) => s.code).join('\n');
+  for (const bad of ['UrlFetchApp', 'MailApp', 'GmailApp', 'ScriptApp', 'DriveApp', 'openById', 'openByUrl', 'eval(', 'new Function']) {
+    ok(!all.includes(bad), '쓰면 안 되는 것: ' + bad);
+  }
+  // ES2020 이후 문법(?. ??) 금지 — 주석·글자 밖에서만 잡히도록 간단히 검사
+  for (const { file, code } of sources) {
+    const stripped = code.replace(/\/\/.*$/gm, '').replace(/'(?:\\.|[^'\\])*'/g, "''").replace(/"(?:\\.|[^"\\])*"/g, '""');
+    ok(!/\?\.(?!\d)/.test(stripped) && !/\?\?/.test(stripped), file + ': ?. / ?? 문법');
+  }
+  // 맨 위 함수: 공개는 doGet, doPost, setup뿐, 이름 겹침 없음
+  const seen = new Map();
+  for (const { file, code } of sources) {
+    for (const m of code.matchAll(/^function\s+([A-Za-z0-9_$]+)\s*\(/gm)) {
+      ok(!seen.has(m[1]), `함수 이름 겹침: ${m[1]} (${seen.get(m[1])}, ${file})`);
+      seen.set(m[1], file);
+      if (!m[1].endsWith('_')) ok(['doGet', 'doPost', 'setup'].includes(m[1]), '공개 함수가 되면 안 됨: ' + m[1]);
+    }
+    for (const m of code.matchAll(/^(?:var|let|const)\s+([A-Za-z0-9_$]+)/gm)) {
+      ok(!seen.has('var:' + m[1]), `전역 변수 겹침: ${m[1]}`);
+      seen.set('var:' + m[1], file);
+      ok(!/^(let|const)/.test(m[0]), `맨 위에는 var만(파일 순서 문제 방지): ${m[1]}`);
+    }
+  }
+  for (const f of ['doGet', 'doPost', 'setup']) ok(seen.has(f), f + ' 있어야 함');
+  const manifest = JSON.parse(fs.readFileSync(path.join(srcDir, 'appsscript.json'), 'utf8'));
+  eq(manifest.timeZone, 'Asia/Seoul');
+  eq(manifest.runtimeVersion, 'V8');
+  eq(manifest.exceptionLogging, 'STACKDRIVER');
+  eq(manifest.webapp, { executeAs: 'USER_DEPLOYING', access: 'ANYONE_ANONYMOUS' });
+  eq(manifest.oauthScopes, ['https://www.googleapis.com/auth/spreadsheets.currentonly']);
+  // Period.js는 그대로 (Node용 내보내기 가드가 vm에서 깨지지 않음)
+  const s = makeServer();
+  eq(typeof s.ctx.dayKey_, 'function');
+  eq(s.ctx.dayKey_(kst('2026-12-15T05:59:59')), 'D2026-12-14');
+});
+
+test('doGet은 글자만', () => {
+  const s = makeServer();
+  const out = s.ctx.doGet();
+  eq(out.getContent(), '모비노예 서버가 켜져 있어요');
+  eq(out.getMimeType(), 'text/plain');
+});
+
+test('no_token_config: 스크립트 속성이 없으면 모든 요청 거절', () => {
+  const s = makeServer({ secret: null });
+  err(s.call({ token: 'x', action: 'dashboard' }), 'no_token_config');
+  err(s.call({ action: 'pairClaim', code: 'ABCDEFGH' }), 'no_token_config');
+  err(s.send('이건 JSON 아님'), 'no_token_config');
+  s.state.props.set('SECRET_TOKEN', '   ');
+  err(s.call({ token: '   ', action: 'dashboard' }), 'no_token_config', '공백뿐인 토큰');
+});
+
+test('forbidden: 토큰이 다르면 거절, 응답에 토큰 없음', () => {
+  const s = ready();
+  const cases = [SECRET.slice(0, -1) + 'y', SECRET.slice(0, 10), SECRET + 'z', '', undefined, 12345, null, ['x']];
+  for (const token of cases) {
+    const res = s.call({ token, action: 'dashboard' });
+    err(res, 'forbidden', '토큰 ' + String(token).slice(0, 5));
+    ok(!JSON.stringify(res).includes(SECRET));
+  }
+  good(s.api('dashboard'));
+  // 토큰이 틀리면 쓰기도 안 됨
+  err(s.call({ token: 'nope', action: 'command', id: 'abcdefgh-1', kind: '점호', text: '', source: '버튼' }), 'forbidden');
+  eq(s.rows('명령').length, 0);
+});
+
+test('bad_request: 본문·action 형식', () => {
+  const s = ready();
+  err(s.send(undefined), 'bad_request', 'postData 없음');
+  err(s.send(''), 'bad_request', '빈 본문');
+  err(s.send('{oops'), 'bad_request', 'JSON 아님');
+  err(s.send('[1,2]'), 'bad_request', '배열');
+  err(s.send('x'.repeat(20001)), 'bad_request', '너무 큼');
+  err(s.api('nope'), 'bad_request', '모르는 action');
+  err(s.api('constructor'), 'bad_request', '프로토타입 이름');
+  err(s.api('__proto__'), 'bad_request', '프로토타입 이름');
+  err(s.call({ token: SECRET }), 'bad_request', 'action 없음');
+  for (const a of ['runnerSync', 'runnerProgress', 'runnerResult', 'runnerEnqueueAuto']) err(s.api(a), 'bad_request', a + '(2단계)');
+});
+
+test('setup: 탭 8개·머리글·처음 항목 9개, 두 번 실행해도 그대로', () => {
+  const s = makeServer();
+  const first = s.setup();
+  eq(first.renamedFirstSheet, true);
+  eq(first.itemsSeeded, 9);
+  eq(first.settingsAdded, 21);
+  eq(first.pcKeysAdded, 11);
+  eq(first.tokenSet, true);
+  const names = s.state.ss.getSheets().map((x) => x.getName());
+  eq(names, ['항목', '체크', 'PC상태', '명령', '재료', '기준값', '설정', '메모']);
+  eq(s.headers('항목'), ['id', '제목', '설명', '주기', '구분', '자동키', '순서', '삭제됨']);
+  eq(s.headers('체크'), ['항목id', '기간키', '자동상태', '자동진행도', '자동메모', '자동시각', '직접상태', '직접시각']);
+  eq(s.headers('PC상태'), ['키', '값']);
+  eq(s.headers('명령'), ['id', '내용', '종류', '출처', '상태', '결과', '진행도', '만든시각', '시작시각', '끝난시각']);
+  eq(s.headers('재료'), ['시각', '게임일', '통나무', '생가죽', '상급 생가죽', '상급 생가죽+', '골드', '가방무게', '가방최대', '가공완료', '명령id', '읽은시각']);
+  eq(s.headers('기준값'), ['기준종류', '기간키', '종류', '시각', '통나무', '생가죽', '상급 생가죽', '상급 생가죽+', '골드', '명령id', '시작시각', '끝시각']);
+  eq(s.headers('설정'), ['키', '값', '설명']);
+  eq(s.headers('메모'), ['시각', '명령id', '내용', '사용']);
+  for (const sh of s.state.ss.getSheets()) {
+    eq(sh.getFrozenRows(), 1, sh.getName() + ' 머리글 고정');
+    eq(sh.fmts[500][3], '@', sh.getName() + ' 전체 글자 형식');
+  }
+  const items = s.rows('항목');
+  eq(items.length, 9);
+  eq(items.map((r) => r['제목']), ['일일 미션', '트레이시 · 생가죽 교환', '트레이시 · 상급 생가죽 교환', '말콤 · 생가죽 구매',
+    '코너 · 상급 생가죽+ 구매', '아르바이트', '주간 미션', '어비스', '레이드']);
+  eq(items.map((r) => r['순서']), ['0', '1', '2', '3', '4', '5', '0', '1', '2']);
+  eq(items.map((r) => r['자동키']), ['mission:daily', 'barter:tracy_hide', 'barter:tracy_fine', 'shop:malcolm_hide',
+    'shop:connor_fineplus', '', 'mission:weekly', 'growth:abyss', 'growth:raid']);
+  eq(items[5]['구분'], '직접');
+  eq(new Set(items.map((r) => r.id)).size, 9);
+  eq(s.rows('설정').length, 21);
+  ok(s.rows('설정').every((r) => r['설명']), '설정 설명');
+  eq(s.rows('설정').find((r) => r['키'] === 'popupLimitMin')['값'], '55');
+  eq(s.rows('PC상태').map((r) => r['키']), ['마지막보고', '게임실행', '커넥터상태', '현재작업id', '진행도', '마지막점호',
+    '마지막점호성공', '감독관확인까지분', '실행기시작', '실행기id', '마지막오류']);
+
+  // 두 번째 실행
+  const second = s.setup();
+  eq(second, { tabsCreated: [], renamedFirstSheet: false, itemsSeeded: 0, settingsAdded: 0, pcKeysAdded: 0, tokenSet: true });
+  eq(s.state.ss.getSheets().length, 8);
+  eq(s.rows('항목').length, 9);
+  eq(s.rows('설정').length, 21);
+  eq(s.rows('PC상태').length, 11);
+  eq(s.headers('항목').length, 8);
+
+  // 로그: 토큰은 '설정됨'만, 값은 절대 안 나옴
+  ok(s.state.logs.some((l) => l.includes('SECRET_TOKEN: 설정됨')));
+  ok(s.state.logs.every((l) => !l.includes(SECRET)));
+
+  // 사용자가 지운 키·머리글은 다시 채움, 값은 안 건드림
+  s.writeDirect('설정', 2, { '값': '7' }); // remoteName 값을 바꿔 둠
+  const pcRow = s.rows('PC상태').find((r) => r['키'] === '마지막오류')._row;
+  s.sheet('PC상태').deleteRows(pcRow, 1);
+  s.sheet('항목').vals[0][7] = ''; // '삭제됨' 머리글 지움
+  const third = s.setup();
+  eq(third.pcKeysAdded, 1);
+  eq(third.settingsAdded, 0);
+  eq(s.headers('항목').includes('삭제됨'), true);
+  eq(s.rows('설정')[0]['값'], '7');
+});
+
+test('setup: 토큰 없을 때 안내, 첫 시트에 내용이 있으면 이름을 안 바꿈', () => {
+  const s = makeServer({ secret: null });
+  s.state.ss.sheets[0].vals[0][0] = '내 메모';
+  const sum = s.setup();
+  eq(sum.renamedFirstSheet, false);
+  eq(sum.tokenSet, false);
+  eq(s.state.ss.getSheets().map((x) => x.getName())[0], '시트1');
+  eq(s.state.ss.getSheets().length, 9);
+  ok(s.state.logs.some((l) => l.includes('SECRET_TOKEN: 없음')));
+});
+
+test('dashboard: 모양과 기본값', () => {
+  const s = ready();
+  const d = good(s.api('dashboard'));
+  eq(Object.keys(d).sort(), ['checks', 'commands', 'dayKey', 'items', 'materials', 'nextDailyReset', 'nextWeeklyReset',
+    'ok', 'pc', 'serverNow', 'settings', 'weekKey']);
+  eq(d.serverNow, s.clock.now);
+  eq(d.dayKey, 'D2026-12-15');
+  eq(d.weekKey, 'W2026-12-14');
+  eq(d.nextDailyReset, kst('2026-12-16T06:00:00'));
+  eq(d.nextWeeklyReset, kst('2026-12-21T06:00:00'));
+  eq(d.items.length, 9);
+  eq(Object.keys(d.items[0]).sort(), ['autoKey', 'cycle', 'desc', 'id', 'kind', 'order', 'title']);
+  eq(d.items.map((i) => [i.cycle, i.order]), [['매일', 0], ['매일', 1], ['매일', 2], ['매일', 3], ['매일', 4], ['매일', 5],
+    ['매주', 0], ['매주', 1], ['매주', 2]]);
+  eq(typeof d.items[0].order, 'number');
+  eq(d.checks, {});
+  eq(d.commands, []);
+  eq(d.materials, null);
+  eq(d.pc, { lastReport: null, gameRunning: null, connector: '알 수 없음', currentCmdId: '', progress: '', lastRollCall: null,
+    lastRollCallOk: null, popupMinutes: null, runnerStart: null, lastError: '' });
+  eq(d.settings, {
+    remoteName: 'Chrome 원격 데스크톱', remoteUrl: 'https://remotedesktop.google.com/access', rollCallAlertHour: 22,
+    popupLimitMin: 55, tracyHideLimit: 10, tracyHideLogs: 1, tracyFineLimit: 10, tracyFineLogs: 10, malcolmQty: 30,
+    malcolmGold: 7500, connorQty: 30, connorGold: 18000, goldTolerance: 5000, nameLogs: '통나무', nameHide: '생가죽',
+    nameFineHide: '상급 생가죽', nameFineHidePlus: '상급 생가죽+', modelRollCall: 'haiku', modelCollect: 'haiku',
+    modelLabor: 'sonnet', modelChat: 'sonnet',
+  });
+});
+
+test('dashboard: setup 전 빈 시트에서도 동작', () => {
+  const s = makeServer();
+  const d = good(s.api('dashboard'));
+  eq(d.items, []);
+  eq(d.settings.popupLimitMin, 55);
+  eq(d.pc.connector, '알 수 없음');
+  eq(s.state.ss.getSheets().length, 1, '읽기는 탭을 만들지 않음');
+});
+
+test('dashboard: 현재 기간 체크만, PC상태·재료 읽기', () => {
+  const s = ready();
+  const items = itemsOf(s);
+  const [a, b] = items;
+  const weekly = items.find((i) => i.cycle === '매주');
+  s.appendDirect('체크', { '항목id': a.id, '기간키': 'D2026-12-14', '직접상태': '완료', '직접시각': '2026-12-14 10:00:00' });
+  s.appendDirect('체크', { '항목id': b.id, '기간키': 'D2026-12-15', '자동상태': '검수 필요', '자동진행도': '3/5', '자동메모': '골드가 안 맞아요', '자동시각': '2026-12-15 11:00:00' });
+  s.appendDirect('체크', { '항목id': weekly.id, '기간키': 'W2026-12-14', '직접상태': '완료', '직접시각': '2026-12-15 09:00:00' });
+  s.appendDirect('체크', { '항목id': items[7].id, '기간키': 'W2026-12-07', '직접상태': '완료', '직접시각': '2026-12-10 09:00:00' });
+  s.appendDirect('체크', { '항목id': items[2].id, '기간키': 'D2026-12-15' }); // 빈 상태 줄은 빠짐
+  const d = good(s.api('dashboard'));
+  eq(Object.keys(d.checks).sort(), [b.id, weekly.id].sort());
+  eq(d.checks[b.id], { auto: { status: '검수 필요', progress: '3/5', memo: '골드가 안 맞아요', at: kst('2026-12-15T11:00:00') } });
+  eq(d.checks[weekly.id], { manual: { status: '완료', at: kst('2026-12-15T09:00:00') } });
+
+  const pcRow = (k) => s.rows('PC상태').find((r) => r['키'] === k)._row;
+  s.writeDirect('PC상태', pcRow('마지막보고'), { '값': '2026-12-15 11:59:30' });
+  s.writeDirect('PC상태', pcRow('게임실행'), { '값': 'true' });
+  s.writeDirect('PC상태', pcRow('커넥터상태'), { '값': '로그아웃' });
+  s.writeDirect('PC상태', pcRow('진행도'), { '값': '경갑 제작 12/30' });
+  s.writeDirect('PC상태', pcRow('감독관확인까지분'), { '값': '12' });
+  s.writeDirect('PC상태', pcRow('마지막점호성공'), { '값': '2026-12-15 11:00:00' });
+  s.writeDirect('PC상태', pcRow('실행기id'), { '값': '비공개' });
+  s.writeDirect('PC상태', pcRow('마지막오류'), { '값': '팝업 확인 필요' });
+  s.appendDirect('재료', { '시각': '2026-12-15 10:00:00', '게임일': 'D2026-12-15', '통나무': '50', '골드': '1,000' });
+  s.appendDirect('재료', { '시각': '2026-12-15 11:30:00', '게임일': 'D2026-12-15', '통나무': '120', '생가죽': '7', '상급 생가죽': '3',
+    '상급 생가죽+': '1', '골드': '123456', '가방무게': '850', '가방최대': '1000', '가공완료': '2' });
+  s.appendDirect('재료', { '시각': '2026-12-15 09:00:00', '게임일': 'D2026-12-15', '통나무': '10' });
+  const d2 = good(s.api('dashboard'));
+  eq(d2.pc, { lastReport: kst('2026-12-15T11:59:30'), gameRunning: true, connector: '로그아웃', currentCmdId: '',
+    progress: '경갑 제작 12/30', lastRollCall: null, lastRollCallOk: kst('2026-12-15T11:00:00'), popupMinutes: 12,
+    runnerStart: null, lastError: '팝업 확인 필요' });
+  eq(d2.materials, { at: kst('2026-12-15T11:30:00'), dayKey: 'D2026-12-15', logs: 120, hide: 7, fineHide: 3, fineHidePlus: 1,
+    gold: 123456, bagWeight: 850, bagMax: 1000, alteringDone: 2 });
+  s.writeDirect('PC상태', pcRow('게임실행'), { '값': 'FALSE' });
+  s.writeDirect('PC상태', pcRow('커넥터상태'), { '값': '이상한 값' });
+  const d3 = good(s.api('dashboard'));
+  eq(d3.pc.gameRunning, false);
+  eq(d3.pc.connector, '알 수 없음');
+});
+
+test('check: done / undo / approve / reject', () => {
+  const s = ready();
+  const items = itemsOf(s);
+  const a = items[0];
+  const pk = 'D2026-12-15';
+  const c1 = good(s.api('check', { itemId: a.id, periodKey: pk, op: 'done' })).check;
+  eq(c1, { manual: { status: '완료', at: s.clock.now } });
+  // 자동 결과 없이 undo → manual 지움
+  const c2 = good(s.api('check', { itemId: a.id, periodKey: pk, op: 'undo' })).check;
+  eq(c2, {});
+  eq(good(s.api('dashboard')).checks[a.id], undefined);
+  // 아무 줄도 없을 때 undo → 줄을 만들지 않음
+  const before = s.rows('체크').length;
+  eq(good(s.api('check', { itemId: items[1].id, periodKey: pk, op: 'undo' })).check, {});
+  eq(s.rows('체크').length, before);
+
+  // 자동 결과가 완료일 때 undo → manual = 안 함
+  const row = s.rows('체크').find((r) => r['항목id'] === a.id)._row;
+  s.writeDirect('체크', row, { '자동상태': '완료', '자동진행도': '5/5', '자동메모': '', '자동시각': '2026-12-15 11:00:00' });
+  s.clock.now += MIN;
+  const c3 = good(s.api('check', { itemId: a.id, periodKey: pk, op: 'undo' })).check;
+  eq(c3.manual, { status: '안 함', at: s.clock.now });
+  eq(c3.auto.status, '완료');
+  eq(c3.auto.progress, '5/5');
+  // 다시 done → 완료
+  eq(good(s.api('check', { itemId: a.id, periodKey: pk, op: 'done' })).check.manual.status, '완료');
+
+  // approve: 자동 메모는 그대로
+  const b = items[1];
+  const rb = s.appendDirect('체크', { '항목id': b.id, '기간키': pk, '자동상태': '검수 필요', '자동진행도': '7/10', '자동메모': '횟수가 모자라요', '자동시각': '2026-12-15 11:10:00' });
+  const c4 = good(s.api('check', { itemId: b.id, periodKey: pk, op: 'approve' })).check;
+  eq(c4, { auto: { status: '검수 필요', progress: '7/10', memo: '횟수가 모자라요', at: kst('2026-12-15T11:10:00') }, manual: { status: '완료', at: s.clock.now } });
+  eq(s.rows('체크').find((r) => r._row === rb)['자동메모'], '횟수가 모자라요');
+  // reject → 안 함
+  const c5 = good(s.api('check', { itemId: b.id, periodKey: pk, op: 'reject' })).check;
+  eq(c5.manual.status, '안 함');
+  eq(c5.auto.memo, '횟수가 모자라요');
+  // undo(자동이 검수 필요) → manual 지움 → 다시 검수 필요로 보임
+  const c6 = good(s.api('check', { itemId: b.id, periodKey: pk, op: 'undo' })).check;
+  eq(c6.manual, undefined);
+  eq(c6.auto.status, '검수 필요');
+
+  // 매주 항목은 주 기간키
+  const w = items.find((i) => i.cycle === '매주');
+  good(s.api('check', { itemId: w.id, periodKey: 'W2026-12-14', op: 'done' }));
+  err(s.api('check', { itemId: w.id, periodKey: 'D2026-12-15', op: 'done' }), 'stale_period', '매주 항목에 일 기간키');
+  eq(good(s.api('dashboard')).checks[w.id].manual.status, '완료');
+
+  // 인자 오류
+  err(s.api('check', { itemId: a.id, periodKey: pk, op: 'toggle' }), 'bad_request');
+  err(s.api('check', { itemId: a.id, periodKey: '2026-12-15', op: 'done' }), 'bad_request');
+  err(s.api('check', { itemId: 'no-such-item', periodKey: pk, op: 'done' }), 'not_found');
+  err(s.api('check', { itemId: 'bad id!', periodKey: pk, op: 'done' }), 'bad_request');
+  good(s.api('itemDelete', { id: items[2].id }));
+  err(s.api('check', { itemId: items[2].id, periodKey: pk, op: 'done' }), 'not_found', '삭제된 항목');
+});
+
+test('자동 결과가 써져도 직접 표시는 그대로(직접이 이김)', () => {
+  const s = ready();
+  const a = itemsOf(s)[1];
+  const pk = 'D2026-12-15';
+  good(s.api('check', { itemId: a.id, periodKey: pk, op: 'reject' }));
+  const row = s.rows('체크').find((r) => r['항목id'] === a.id);
+  const manualBefore = [row['직접상태'], row['직접시각']];
+  // 실행기가 자동 칸만 씀(시트 직접 수정으로 흉내)
+  s.writeDirect('체크', row._row, { '자동상태': '완료', '자동진행도': '10/10', '자동메모': '자동 확인', '자동시각': '2026-12-15 11:50:00' });
+  const after = s.rows('체크').find((r) => r._row === row._row);
+  eq([after['직접상태'], after['직접시각']], manualBefore);
+  const c = good(s.api('dashboard')).checks[a.id];
+  eq(c.manual.status, '안 함', '보이는 상태는 직접 표시');
+  eq(c.auto.status, '완료');
+  // 화면 조작은 자동 칸을 바꾸지 않음
+  good(s.api('check', { itemId: a.id, periodKey: pk, op: 'approve' }));
+  const after2 = s.rows('체크').find((r) => r._row === row._row);
+  eq([after2['자동상태'], after2['자동진행도'], after2['자동메모'], after2['자동시각']], ['완료', '10/10', '자동 확인', '2026-12-15 11:50:00']);
+  eq(after2['직접상태'], '완료');
+});
+
+test('stale_period와 초기화 뒤 10분 유예', () => {
+  const s = ready({ now: kst('2026-12-15T06:05:00') });
+  const items = itemsOf(s);
+  const a = items[0];
+  const w = items.find((i) => i.cycle === '매주');
+  // 06:05: 직전 게임일 체크 받아줌
+  good(s.api('check', { itemId: a.id, periodKey: 'D2026-12-14', op: 'done' }));
+  eq(s.rows('체크').at(-1)['기간키'], 'D2026-12-14');
+  eq(good(s.api('dashboard')).checks[a.id], undefined, '대시보드는 새 기간만');
+  good(s.api('check', { itemId: a.id, periodKey: 'D2026-12-15', op: 'done' }));
+  err(s.api('check', { itemId: a.id, periodKey: 'D2026-12-13', op: 'done' }), 'stale_period', '이틀 전');
+  err(s.api('check', { itemId: a.id, periodKey: 'D2026-12-16', op: 'done' }), 'stale_period', '앞날');
+  // 06:10 정각까지 받음, 06:10:01부터 거절
+  s.clock.now = kst('2026-12-15T06:10:00');
+  good(s.api('check', { itemId: a.id, periodKey: 'D2026-12-14', op: 'undo' }));
+  s.clock.now = kst('2026-12-15T06:10:01');
+  err(s.api('check', { itemId: a.id, periodKey: 'D2026-12-14', op: 'done' }), 'stale_period');
+  // 05:59: 아직 전날이 현재 기간
+  s.clock.now = kst('2026-12-15T05:59:00');
+  good(s.api('check', { itemId: a.id, periodKey: 'D2026-12-14', op: 'done' }));
+  err(s.api('check', { itemId: a.id, periodKey: 'D2026-12-15', op: 'done' }), 'stale_period');
+  // 매주: 월 06:05에는 지난주 받음, 06:11에는 거절. 화요일 06:05에는 지난주 거절
+  s.clock.now = kst('2026-12-21T06:05:00');
+  good(s.api('check', { itemId: w.id, periodKey: 'W2026-12-14', op: 'done' }));
+  good(s.api('check', { itemId: w.id, periodKey: 'W2026-12-21', op: 'done' }));
+  s.clock.now = kst('2026-12-21T06:11:00');
+  err(s.api('check', { itemId: w.id, periodKey: 'W2026-12-14', op: 'done' }), 'stale_period');
+  s.clock.now = kst('2026-12-22T06:05:00');
+  err(s.api('check', { itemId: w.id, periodKey: 'W2026-12-14', op: 'done' }), 'stale_period');
+});
+
+test('itemSave: 새 항목·같은 주기 수정·주기 변경', () => {
+  const s = ready();
+  const r1 = good(s.api('itemSave', { item: { title: '새 매일', desc: '설명', cycle: '매일', kind: '직접', autoKey: '' } })).item;
+  eq(r1.order, 6);
+  eq(r1.cycle, '매일');
+  ok(/^[0-9a-f-]{36}$/.test(r1.id));
+  let items = itemsOf(s);
+  eq(items.map((i) => i.title).indexOf('새 매일'), 6, '매일 맨 끝(매주보다 앞)');
+  const r2 = good(s.api('itemSave', { item: { title: '새 매주', desc: '', cycle: '매주', kind: '자동', autoKey: 'growth:raid' } })).item;
+  eq(r2.order, 3);
+  eq(itemsOf(s).at(-1).id, r2.id);
+
+  // 같은 주기 수정 → 순서 유지
+  const target = itemsOf(s)[2];
+  const r3 = good(s.api('itemSave', { item: { id: target.id, title: '고친 제목', desc: '고친 설명', cycle: '매일', kind: '자동', autoKey: 'barter:tracy_fine' } })).item;
+  eq(r3.order, target.order);
+  eq(itemsOf(s)[2].title, '고친 제목');
+  eq(s.rows('항목').length, 11, '줄이 늘지 않음');
+
+  // 주기 변경 → 새 주기 맨 끝
+  const moving = itemsOf(s)[1];
+  const r4 = good(s.api('itemSave', { item: { id: moving.id, title: moving.title, desc: moving.desc, cycle: '매주', kind: '자동', autoKey: moving.autoKey } })).item;
+  eq(r4.cycle, '매주');
+  eq(r4.order, 4);
+  items = itemsOf(s);
+  eq(items.at(-1).id, moving.id);
+  eq(items.filter((i) => i.cycle === '매일').length, 6);
+
+  // 직접 항목은 자동키를 비움
+  const r5 = good(s.api('itemSave', { item: { title: '손노동', cycle: '매일', kind: '직접', autoKey: 'mission:daily' } })).item;
+  eq(r5.autoKey, '');
+  eq(r5.desc, '');
+
+  // 글자 정리: 앞뒤 공백·제어 문자
+  const r6 = good(s.api('itemSave', { item: { title: '  탭\t있는\n제목  ', cycle: '매일', kind: '직접' } })).item;
+  eq(r6.title, '탭 있는 제목');
+
+  // 인자 오류
+  const base = { title: 't', desc: '', cycle: '매일', kind: '직접', autoKey: '' };
+  err(s.api('itemSave', {}), 'bad_request', 'item 없음');
+  err(s.api('itemSave', { item: { ...base, title: '   ' } }), 'bad_request', '빈 제목');
+  err(s.api('itemSave', { item: { ...base, title: 'x'.repeat(101) } }), 'bad_request', '긴 제목');
+  err(s.api('itemSave', { item: { ...base, desc: 'x'.repeat(201) } }), 'bad_request', '긴 설명');
+  err(s.api('itemSave', { item: { ...base, cycle: '매월' } }), 'bad_request', '주기');
+  err(s.api('itemSave', { item: { ...base, kind: '반자동' } }), 'bad_request', '구분');
+  err(s.api('itemSave', { item: { ...base, kind: '자동', autoKey: 'foo:bar' } }), 'bad_request', '자동키');
+  err(s.api('itemSave', { item: { ...base, title: 5 } }), 'bad_request', '제목 숫자');
+  err(s.api('itemSave', { item: { ...base, id: 'no-such-id' } }), 'not_found');
+  err(s.api('itemSave', { item: { ...base, id: 'bad id!' } }), 'bad_request');
+});
+
+test('itemDelete / itemRestore: 숨겼다가 같은 자리로', () => {
+  const s = ready();
+  const before = itemsOf(s);
+  const victim = before[3];
+  good(s.api('itemDelete', { id: victim.id }));
+  const mid = itemsOf(s);
+  eq(mid.length, 8);
+  ok(!mid.some((i) => i.id === victim.id));
+  ok(s.rows('항목').find((r) => r.id === victim.id)['삭제됨'].startsWith('2026-12-15 12:00'));
+  good(s.api('itemDelete', { id: victim.id }), '두 번 지워도 됨');
+  // 지운 동안 새 항목은 삭제된 것보다도 뒤 순서
+  const added = good(s.api('itemSave', { item: { title: '추가', cycle: '매일', kind: '직접' } })).item;
+  eq(added.order, 6);
+  const restored = good(s.api('itemRestore', { id: victim.id })).item;
+  eq(restored.order, victim.order);
+  const after = itemsOf(s);
+  eq(after.slice(0, 6).map((i) => i.id), before.slice(0, 6).map((i) => i.id), '원래 자리');
+  eq(after[6].id, added.id);
+  eq(s.rows('항목').find((r) => r.id === victim.id)['삭제됨'], '');
+  good(s.api('itemRestore', { id: victim.id }), '두 번 되돌려도 됨');
+  err(s.api('itemDelete', { id: 'nope-nope' }), 'not_found');
+  err(s.api('itemRestore', { id: 'nope-nope' }), 'not_found');
+  err(s.api('itemDelete', {}), 'bad_request');
+  // 삭제된 항목은 수정 불가
+  good(s.api('itemDelete', { id: victim.id }));
+  err(s.api('itemSave', { item: { id: victim.id, title: 'x', cycle: '매일', kind: '직접' } }), 'not_found');
+});
+
+test('itemReorder: 목록 순서대로, 없는 항목은 뒤로', () => {
+  const s = ready();
+  const items = itemsOf(s);
+  const daily = items.filter((i) => i.cycle === '매일');
+  const weekly = items.filter((i) => i.cycle === '매주');
+  good(s.api('itemReorder', { cycle: '매일', ids: [daily[5].id, daily[0].id, weekly[0].id, 'unknown-id'] }));
+  const after = itemsOf(s);
+  eq(after.filter((i) => i.cycle === '매일').map((i) => i.id), [daily[5], daily[0], daily[1], daily[2], daily[3], daily[4]].map((i) => i.id));
+  eq(after.filter((i) => i.cycle === '매일').map((i) => i.order), [0, 1, 2, 3, 4, 5]);
+  eq(after.filter((i) => i.cycle === '매주').map((i) => [i.id, i.order]), weekly.map((i) => [i.id, i.order]), '다른 주기는 그대로');
+  // 위/아래 한 칸 이동(화면 버튼과 같은 사용)
+  const cur = after.filter((i) => i.cycle === '매주').map((i) => i.id);
+  good(s.api('itemReorder', { cycle: '매주', ids: [cur[1], cur[0], cur[2]] }));
+  eq(itemsOf(s).filter((i) => i.cycle === '매주').map((i) => i.id), [cur[1], cur[0], cur[2]]);
+  err(s.api('itemReorder', { cycle: '매일', ids: 'x' }), 'bad_request');
+  err(s.api('itemReorder', { cycle: '매월', ids: [] }), 'bad_request');
+  err(s.api('itemReorder', { cycle: '매일', ids: [1, 2] }), 'bad_request');
+});
+
+test('command: id로 한 번만, 점호·수거는 대기 중이면 그걸 돌려줌, 500자', () => {
+  const s = ready();
+  const c1 = good(s.api('command', { id: 'cmd-0001', kind: '노동', text: '노동 시작', source: '버튼' })).command;
+  eq(c1, { id: 'cmd-0001', text: '노동 시작', kind: '노동', source: '버튼', status: '대기', result: '', progress: '',
+    createdAt: s.clock.now, startedAt: null, endedAt: null });
+  const again = good(s.api('command', { id: 'cmd-0001', kind: '노동', text: '노동 시작', source: '버튼' })).command;
+  eq(again, c1);
+  eq(s.rows('명령').length, 1);
+  // 노동은 대기 중이어도 따로 쌓임
+  good(s.api('command', { id: 'cmd-0002', kind: '노동', text: '노동 시작', source: '버튼' }));
+  eq(s.rows('명령').length, 2);
+  // 점호 중복 방지
+  s.clock.now += 1000;
+  const p1 = good(s.api('command', { id: 'roll-0001', kind: '점호', text: '', source: '버튼' })).command;
+  eq(p1.text, '점호', '빈 글이면 종류 이름');
+  const p2 = good(s.api('command', { id: 'roll-0002', kind: '점호', text: '점호', source: '버튼' })).command;
+  eq(p2.id, 'roll-0001');
+  eq(s.rows('명령').length, 3);
+  // 수거도 같음
+  const g1 = good(s.api('command', { id: 'coll-0001', kind: '수거', text: '가공품 수거', source: '버튼' })).command;
+  eq(good(s.api('command', { id: 'coll-0002', kind: '수거', text: '가공품 수거', source: '명령창' })).command.id, g1.id);
+  // 점호를 취소하면 새 점호를 받음
+  const cancelled = good(s.api('commandCancel', { id: 'roll-0001' })).command;
+  eq(cancelled.status, '취소');
+  eq(cancelled.endedAt, s.clock.now);
+  eq(good(s.api('command', { id: 'roll-0003', kind: '점호', text: '', source: '버튼' })).command.id, 'roll-0003');
+  // 진행 중인 점호는 막지 않음(대기만 막음)
+  s.writeDirect('명령', s.rows('명령').find((r) => r.id === 'roll-0003')._row, { '상태': '진행' });
+  eq(good(s.api('command', { id: 'roll-0004', kind: '점호', text: '', source: '자동' })).command.status, '대기');
+
+  // 500자
+  eq(good(s.api('command', { id: 'long-0001', kind: '자유', text: '가'.repeat(500), source: '명령창' })).command.text.length, 500);
+  err(s.api('command', { id: 'long-0002', kind: '자유', text: '가'.repeat(501), source: '명령창' }), 'bad_request');
+  eq(good(s.api('command', { id: 'nl-00001', kind: '자유', text: '  첫 줄\r\n둘째 줄  ', source: '명령창' })).command.text, '첫 줄\n둘째 줄');
+  err(s.api('command', { id: 'empty-001', kind: '자유', text: '   ', source: '명령창' }), 'bad_request', '빈 자유 명령');
+  err(s.api('command', { id: 'kind-0001', kind: '해킹', text: 'x', source: '명령창' }), 'bad_request');
+  err(s.api('command', { id: 'src-00001', kind: '자유', text: 'x', source: '몰래' }), 'bad_request');
+  err(s.api('command', { id: 'short', kind: '자유', text: 'x', source: '명령창' }), 'bad_request', '짧은 id');
+  err(s.api('command', { id: 'bad id 123', kind: '자유', text: 'x', source: '명령창' }), 'bad_request');
+  err(s.api('command', { id: 'num-00001', kind: '자유', text: 5, source: '명령창' }), 'bad_request');
+});
+
+test('commandCancel: 대기일 때만', () => {
+  const s = ready();
+  good(s.api('command', { id: 'cmd-1111', kind: '채집', text: '통나무 100개 캐와', source: '버튼' }));
+  good(s.api('command', { id: 'cmd-2222', kind: '노동', text: '노동', source: '버튼' }));
+  const row = s.rows('명령').find((r) => r.id === 'cmd-2222')._row;
+  s.writeDirect('명령', row, { '상태': '진행', '시작시각': '2026-12-15 12:00:30', '진행도': '3/30' });
+  const c = good(s.api('commandCancel', { id: 'cmd-2222' })).command;
+  eq(c.status, '진행');
+  eq(c.progress, '3/30');
+  eq(c.startedAt, kst('2026-12-15T12:00:30'));
+  eq(c.endedAt, null);
+  eq(good(s.api('commandCancel', { id: 'cmd-1111' })).command.status, '취소');
+  eq(good(s.api('commandCancel', { id: 'cmd-1111' })).command.status, '취소', '두 번째도 그대로');
+  err(s.api('commandCancel', { id: 'cmd-9999' }), 'not_found');
+  err(s.api('commandCancel', {}), 'bad_request');
+});
+
+test('dashboard.commands: 최근 30개, 만든시각 오름차순, 줄이 모자라면 늘림', () => {
+  const s = ready();
+  const sh = s.sheet('명령');
+  sh.maxRows = 5; // 줄 수가 작은 시트에서도 붙이기 되는지
+  sh.vals.length = 5;
+  sh.fmts.length = 5;
+  for (let i = 0; i < 35; i++) {
+    s.clock.now += 1000;
+    good(s.api('command', { id: 'many-' + String(i).padStart(4, '0'), kind: '자유', text: '명령 ' + i, source: '명령창' }));
+  }
+  const list = good(s.api('dashboard')).commands;
+  eq(list.length, 30);
+  eq(list[0].text, '명령 5');
+  eq(list.at(-1).text, '명령 34');
+  ok(list.every((c, i) => i === 0 || list[i - 1].createdAt <= c.createdAt));
+  ok(sh.maxRows >= 36);
+});
+
+test('명령 7일 정리: 하루 한 번', () => {
+  const s = ready({ now: kst('2026-12-15T12:00:00') });
+  const t = (ms) => s.ctx.kstText_(ms);
+  const now = s.clock.now;
+  s.appendDirect('명령', { id: 'old-ended', '내용': 'a', '종류': '자유', '출처': '명령창', '상태': '완료', '만든시각': t(now - 10 * DAY), '끝난시각': t(now - 8 * DAY) });
+  s.appendDirect('명령', { id: 'old-waiting', '내용': 'b', '종류': '자유', '출처': '명령창', '상태': '대기', '만든시각': t(now - 8 * DAY) });
+  s.appendDirect('명령', { id: 'recent-end', '내용': 'c', '종류': '자유', '출처': '명령창', '상태': '완료', '만든시각': t(now - 10 * DAY), '끝난시각': t(now - 6 * DAY) });
+  s.appendDirect('명령', { id: 'fresh', '내용': 'd', '종류': '자유', '출처': '명령창', '상태': '대기', '만든시각': t(now - DAY) });
+  s.appendDirect('명령', { id: 'old-ended2', '내용': 'e', '종류': '자유', '출처': '명령창', '상태': '실패', '만든시각': t(now - 9 * DAY), '끝난시각': t(now - 7 * DAY - 1000) });
+  s.appendDirect('명령', { id: 'edge-7d', '내용': 'f', '종류': '자유', '출처': '명령창', '상태': '완료', '만든시각': t(now - 7 * DAY), '끝난시각': t(now - 7 * DAY) });
+  eq(s.state.props.get('CMD_CLEANUP_DAY'), undefined);
+  good(s.api('dashboard'));
+  eq(s.rows('명령').length, 6, 'dashboard는 지우지 않음');
+  good(s.api('command', { id: 'new-0001', kind: '자유', text: '새 명령', source: '명령창' }));
+  eq(s.rows('명령').map((r) => r.id), ['recent-end', 'fresh', 'edge-7d', 'new-0001']);
+  eq(s.state.props.get('CMD_CLEANUP_DAY'), 'D2026-12-15');
+  // 같은 게임일에는 다시 안 지움
+  s.appendDirect('명령', { id: 'old-again', '내용': 'g', '종류': '자유', '출처': '명령창', '상태': '완료', '만든시각': t(now - 20 * DAY), '끝난시각': t(now - 20 * DAY) });
+  good(s.api('command', { id: 'new-0002', kind: '자유', text: '또', source: '명령창' }));
+  ok(s.rows('명령').some((r) => r.id === 'old-again'));
+  // 다음 게임일(06:00 뒤)에 지움
+  s.clock.now = kst('2026-12-16T06:00:01');
+  good(s.api('command', { id: 'new-0003', kind: '자유', text: '다음 날', source: '명령창' }));
+  ok(!s.rows('명령').some((r) => r.id === 'old-again'));
+  ok(!s.rows('명령').some((r) => r.id === 'edge-7d'), '7일 넘음');
+  eq(s.state.props.get('CMD_CLEANUP_DAY'), 'D2026-12-16');
+});
+
+test('명령 정리: 줄이 꽉 찬 시트에서 모두 지워도 오류 없음', () => {
+  const s = ready();
+  const t = (ms) => s.ctx.kstText_(ms);
+  const sh = s.sheet('명령');
+  s.appendDirect('명령', { id: 'old-1', '상태': '완료', '만든시각': t(s.clock.now - 30 * DAY) });
+  s.appendDirect('명령', { id: 'old-2', '상태': '완료', '만든시각': t(s.clock.now - 30 * DAY) });
+  sh.maxRows = 3;
+  sh.vals.length = 3;
+  sh.fmts.length = 3;
+  good(s.api('command', { id: 'new-0001', kind: '자유', text: 'x', source: '명령창' }));
+  eq(s.rows('명령').map((r) => r.id), ['new-0001']);
+});
+
+test('settingsSave: 아는 키만, 숫자 변환, https만', () => {
+  const s = ready();
+  const r = good(s.api('settingsSave', { settings: { popupLimitMin: '40', remoteName: '  원격 앱 ', malcolmGold: 8000.4, hacker: 'x', modelChat: 'opus' } })).settings;
+  eq(r.popupLimitMin, 40);
+  eq(r.remoteName, '원격 앱');
+  eq(r.malcolmGold, 8000);
+  eq(r.modelChat, 'opus');
+  eq(r.rollCallAlertHour, 22, '안 보낸 키는 그대로');
+  ok(!('hacker' in r));
+  ok(!s.rows('설정').some((x) => x['키'] === 'hacker'), '모르는 키는 시트에도 안 씀');
+  eq(s.rows('설정').find((x) => x['키'] === 'popupLimitMin')['값'], '40', '시트에는 글자로');
+  eq(s.rows('설정').length, 21);
+  eq(good(s.api('dashboard')).settings.popupLimitMin, 40);
+
+  const okUrl = good(s.api('settingsSave', { settings: { remoteUrl: 'https://example.com/remote?a=1' } })).settings;
+  eq(okUrl.remoteUrl, 'https://example.com/remote?a=1');
+  for (const bad of ['http://example.com', 'javascript:alert(1)', 'HTTPS://EXAMPLE.COM', 'https://', 'https://a b', ' ', 'ftp://x']) {
+    err(s.api('settingsSave', { settings: { remoteUrl: bad } }), 'bad_request', 'remoteUrl ' + bad);
+  }
+  eq(good(s.api('dashboard')).settings.remoteUrl, 'https://example.com/remote?a=1');
+
+  // 하나라도 틀리면 아무것도 저장 안 함
+  err(s.api('settingsSave', { settings: { popupLimitMin: 30, rollCallAlertHour: 24 } }), 'bad_request');
+  eq(good(s.api('dashboard')).settings.popupLimitMin, 40);
+  err(s.api('settingsSave', { settings: { tracyHideLimit: 'abc' } }), 'bad_request');
+  err(s.api('settingsSave', { settings: { tracyHideLimit: '' } }), 'bad_request');
+  err(s.api('settingsSave', { settings: { tracyHideLimit: -1 } }), 'bad_request');
+  err(s.api('settingsSave', { settings: { remoteName: '' } }), 'bad_request');
+  err(s.api('settingsSave', { settings: { modelLabor: 'sonnet; rm -rf /' } }), 'bad_request');
+  err(s.api('settingsSave', { settings: 'x' }), 'bad_request');
+  err(s.api('settingsSave', {}), 'bad_request');
+  good(s.api('settingsSave', { settings: {} }), '빈 객체는 그대로');
+
+  // 시트에서 키가 지워졌으면 저장 때 새 줄(설명 포함)
+  const row = s.rows('설정').find((x) => x['키'] === 'connorQty')._row;
+  s.sheet('설정').deleteRows(row, 1);
+  eq(good(s.api('dashboard')).settings.connorQty, 30, '없는 키는 기본값');
+  eq(good(s.api('settingsSave', { settings: { connorQty: 25 } })).settings.connorQty, 25);
+  const added = s.rows('설정').find((x) => x['키'] === 'connorQty');
+  eq(added['값'], '25');
+  ok(added['설명'].length > 0);
+  // 시트를 손으로 잘못 고치면 기본값
+  s.writeDirect('설정', s.rows('설정').find((x) => x['키'] === 'popupLimitMin')._row, { '값': '많이' });
+  s.writeDirect('설정', s.rows('설정').find((x) => x['키'] === 'remoteUrl')._row, { '값': 'http://insecure' });
+  const d = good(s.api('dashboard')).settings;
+  eq(d.popupLimitMin, 55);
+  eq(d.remoteUrl, 'https://remotedesktop.google.com/access');
+});
+
+test('settingsSave: 오류 안내는 한국어 이름으로(영어 키 없음), 상한도 검사', () => {
+  const s = ready();
+  const defs = JSON.parse(JSON.stringify(s.ctx.settingDefs_()));
+  const keys = defs.map((d) => d.key);
+  const before = JSON.stringify(good(s.api('dashboard')).settings);
+  const noKey = (res, what) => {
+    err(res, 'bad_request', what);
+    for (const k of keys) ok(!res.message.includes(k), `${what}: 안내에 영어 키(${k})가 들어감 → ${res.message}`);
+    ok(/[가-힣]/.test(res.message), what + ': 한국어 안내');
+    ok(!/\n/.test(res.message), what + ': 한 줄');
+  };
+  for (const d of defs) {
+    ok(typeof d.label === 'string' && /[가-힣]/.test(d.label) && !d.label.includes(d.key), d.key + ': 한국어 label 필요');
+    const bad = (v, what) => {
+      const res = s.api('settingsSave', { settings: { [d.key]: v } });
+      noKey(res, `${d.key} ${what}`);
+      ok(res.message.includes(d.label), `${d.key} ${what}: 안내에 '${d.label}'이 들어가야 함 → ${res.message}`);
+      return res;
+    };
+    if (d.type === 'int') {
+      bad('abc', '숫자 아님');
+      bad('', '빈 값');
+      bad(d.min - 1, '하한 아래');
+      const over = bad(d.max + 1, '상한 위');
+      ok(over.message.includes(d.min + '~' + d.max), d.key + ': 범위를 알려 줌 → ' + over.message);
+      good(s.api('settingsSave', { settings: { [d.key]: d.max } }), d.key + ' 상한 값은 됨');
+      good(s.api('settingsSave', { settings: { [d.key]: d.def } }));
+    } else {
+      bad('', '빈 값');
+      bad('   ', '공백뿐');
+      bad('x'.repeat(d.max + 1), '너무 긺');
+      bad(['배열'], '글자 아님');
+      if (d.type === 'url') bad('http://example.com', 'https 아님');
+      if (d.type === 'model') bad('sonnet; rm -rf /', '모델 형식');
+    }
+  }
+  eq(JSON.stringify(good(s.api('settingsSave', { settings: {} })).settings), before, '잘못된 저장 뒤에도 값은 그대로');
+  // 리뷰에서 본 실제 토스트 문구
+  eq(s.api('settingsSave', { settings: { remoteName: '' } }).message, '원격 화면 앱 이름 칸이 비어 있어요.');
+  eq(s.api('settingsSave', { settings: { tracyHideLimit: 1001 } }).message, '트레이시 생가죽 하루 횟수 값은 0~1000 사이여야 해요.');
+  eq(s.api('settingsSave', { settings: { remoteUrl: 'http://x' } }).message, '원격 화면 링크는 https://로 시작해야 해요.');
+  noKey(s.api('settingsSave', { settings: 'x' }), 'settings 형식');
+});
+
+test('pairStart / pairClaim: 일회용, 5분, 토큰 없이', () => {
+  const s = ready();
+  const p = good(s.api('pairStart'));
+  eq(p.code.length, 8);
+  ok([...p.code].every((ch) => ALPHABET.includes(ch)));
+  eq(p.expiresAt, s.clock.now + 300000);
+  err(s.call({ action: 'pairStart' }), 'forbidden', 'pairStart는 토큰 필요');
+  // 토큰 없이 받기
+  const claim = good(s.call({ action: 'pairClaim', code: p.code }));
+  eq(claim.token, SECRET);
+  eq(Object.keys(claim).sort(), ['ok', 'token']);
+  err(s.call({ action: 'pairClaim', code: p.code }), 'not_found', '두 번째는 안 됨');
+  // 소문자·공백·하이픈 섞여도 됨
+  const p2 = good(s.api('pairStart'));
+  eq(good(s.call({ action: 'pairClaim', code: ' ' + p2.code.slice(0, 4).toLowerCase() + '-' + p2.code.slice(4) + ' ' })).token, SECRET);
+  // 만료
+  const p3 = good(s.api('pairStart'));
+  s.clock.now += 299000;
+  const p4 = good(s.api('pairStart'));
+  s.clock.now += 2000;
+  err(s.call({ action: 'pairClaim', code: p3.code }), 'not_found', '5분 지남');
+  eq(good(s.call({ action: 'pairClaim', code: p4.code })).token, SECRET, '아직 안 지난 코드');
+  // 형식이 이상해도 실패로만
+  err(s.call({ action: 'pairClaim' }), 'not_found');
+  err(s.call({ action: 'pairClaim', code: 12345678 }), 'not_found');
+  // 코드는 시트에 남지 않음
+  ok(s.state.ss.getSheets().every((sh) => sh.vals.every((row) => row.every((v) => v !== p.code))));
+  // 무작위성 대충 확인
+  const many = new Set();
+  for (let i = 0; i < 300; i++) many.add(good(s.api('pairStart')).code);
+  ok(many.size >= 299, '코드가 거의 겹치지 않음');
+  const counts = {};
+  for (const c of many) for (const ch of c) counts[ch] = (counts[ch] || 0) + 1;
+  eq(Object.keys(counts).length, 31, '31글자 모두 나옴');
+});
+
+test('pairClaim: 10분에 20번 넘게 틀리면 rate_limited', () => {
+  const s = ready();
+  const valid = good(s.api('pairStart')).code;
+  const wrong = valid === 'AAAAAAAA' ? 'BBBBBBBB' : 'AAAAAAAA';
+  for (let i = 1; i <= 20; i++) err(s.call({ action: 'pairClaim', code: wrong }), 'not_found', i + '번째 실패');
+  err(s.call({ action: 'pairClaim', code: wrong }), 'rate_limited', '21번째');
+  err(s.call({ action: 'pairClaim', code: valid }), 'rate_limited', '막힌 동안은 맞는 코드도 거절');
+  // 10분 창이 지나면 풀림(코드는 5분이라 새로 발급)
+  s.clock.now += 10 * MIN + 1000;
+  const fresh = good(s.api('pairStart')).code;
+  eq(good(s.call({ action: 'pairClaim', code: fresh })).token, SECRET);
+  // 성공은 실패 횟수에 안 셈, 창 안에서 19번 실패 + 성공 + 1번 실패 → 아직 not_found
+  for (let i = 0; i < 19; i++) err(s.call({ action: 'pairClaim', code: wrong }), 'not_found');
+  const f2 = good(s.api('pairStart')).code;
+  good(s.call({ action: 'pairClaim', code: f2 }));
+  err(s.call({ action: 'pairClaim', code: wrong }), 'not_found', '20번째 실패');
+  err(s.call({ action: 'pairClaim', code: wrong }), 'rate_limited', '21번째 실패');
+});
+
+test('pairClaim: rate_limited 상태에서는 잠금을 잡지 않음', () => {
+  const s = ready();
+  const valid = good(s.api('pairStart')).code;
+  const wrong = valid === 'AAAAAAAA' ? 'BBBBBBBB' : 'AAAAAAAA';
+  // 막히기 전에는 잠금 안에서 처리(코드 한 번만 쓰기·실패 횟수 세기)
+  let before = s.state.lockTries;
+  err(s.call({ action: 'pairClaim', code: wrong }), 'not_found', '1번째 실패');
+  eq(s.state.lockTries, before + 1, '막히기 전에는 잠금을 잡음');
+  for (let i = 2; i <= 20; i++) err(s.call({ action: 'pairClaim', code: wrong }), 'not_found', i + '번째 실패');
+  err(s.call({ action: 'pairClaim', code: wrong }), 'rate_limited', '21번째(이때 막힘)');
+  // 이미 막힌 뒤로는 잠금을 잡으려 하지도 않는다
+  before = s.state.lockTries;
+  for (let i = 0; i < 50; i++) err(s.call({ action: 'pairClaim', code: wrong }), 'rate_limited', '막힌 뒤 ' + i);
+  err(s.call({ action: 'pairClaim', code: valid }), 'rate_limited', '맞는 코드도 거절');
+  eq(s.state.lockTries, before, '막힌 동안 pairClaim은 잠금을 한 번도 안 잡음');
+  eq(s.state.lockHeld, false);
+  // 다른 요청이 잠금을 쥐고 있어도 busy가 아니라 rate_limited로 바로 끝남(기다리지 않음)
+  s.state.lockBusy = true;
+  err(s.call({ action: 'pairClaim', code: valid }), 'rate_limited', '잠금이 바빠도 바로 rate_limited');
+  s.state.lockBusy = false;
+  // 막힌 동안에도 토큰 있는 화면 쓰기는 그대로 됨
+  good(s.api('command', { id: 'rate-0001', kind: '자유', text: 'x', source: '명령창' }));
+  // 실패 기록이 망가져 있으면 막지 않음(잠금 안 검사로 넘어감)
+  s.state.cache.set('pair_fail', { v: '망가진 값', exp: s.clock.now + 600000 });
+  err(s.call({ action: 'pairClaim', code: wrong }), 'not_found', '망가진 기록은 새로 셈');
+  // 10분이 지나면 다시 잠금 안에서 처리
+  s.clock.now += 10 * MIN + 1000;
+  const fresh = good(s.api('pairStart')).code;
+  eq(good(s.call({ action: 'pairClaim', code: fresh })).token, SECRET);
+});
+
+test("'3/5'·날짜 모양 글자·수식 모양 글자도 글자 그대로 저장", () => {
+  const s = ready();
+  // 가짜 시트가 정말로 자동 변환을 흉내 내는지 먼저 확인(테스트가 의미 있는지)
+  const probe = s.state.ss.insertSheet('검사');
+  probe.getRange(1, 1, 1, 3).setValues([['3/5', '2026-12-15', '12']]);
+  ok(probe.vals[0][0] instanceof Date && probe.vals[0][1] instanceof Date && probe.vals[0][2] === 12, '일반 형식이면 바뀜');
+
+  const it = good(s.api('itemSave', { item: { title: '3/5', desc: '2026-12-15 10:00', cycle: '매일', kind: '직접' } })).item;
+  eq([it.title, it.desc], ['3/5', '2026-12-15 10:00']);
+  const raw = s.rows('항목').find((r) => r.id === it.id);
+  eq([raw['제목'], raw['설명'], raw['순서']], ['3/5', '2026-12-15 10:00', '6'], '시트 칸도 글자');
+  const back = byTitle(s, '3/5');
+  eq(back.desc, '2026-12-15 10:00');
+  const c = good(s.api('command', { id: 'text-0001', kind: '자유', text: '12', source: '명령창' })).command;
+  eq(c.text, '12');
+  eq(s.rows('명령').find((r) => r.id === 'text-0001')['내용'], '12');
+  // 수식처럼 보이는 글자
+  const f = good(s.api('itemSave', { item: { title: '=IMPORTDATA("https://x")', cycle: '매일', kind: '직접' } })).item;
+  eq(f.title, '=IMPORTDATA("https://x")');
+  eq(byTitle(s, '=IMPORTDATA("https://x")').id, f.id);
+  ok(s.state.ss.getSheets().every((sh) => sh.vals.every((row) => row.every((v) => typeof v !== 'string' || !v.startsWith(FORMULA_MARK)))), '수식으로 들어간 칸 없음');
+  // 자동진행도 '3/5'(실행기가 글자 형식으로 썼다고 가정)
+  const a = itemsOf(s)[0];
+  s.appendDirect('체크', { '항목id': a.id, '기간키': 'D2026-12-15', '자동상태': '검수 필요', '자동진행도': '3/5', '자동메모': '', '자동시각': '2026-12-15 11:00:00' });
+  good(s.api('check', { itemId: a.id, periodKey: 'D2026-12-15', op: 'approve' }));
+  eq(good(s.api('dashboard')).checks[a.id].auto.progress, '3/5');
+  eq(s.rows('체크').find((r) => r['항목id'] === a.id)['자동진행도'], '3/5', '화면 조작 뒤에도 글자 그대로');
+  // 모든 칸이 글자(서버가 쓴 칸)
+  for (const name of ['항목', '체크', '명령', '설정', 'PC상태']) {
+    ok(s.sheet(name).vals.every((row) => row.every((v) => v === undefined || typeof v === 'string')), name + ' 칸은 모두 글자');
+  }
+});
+
+test('busy: 잠금을 못 잡으면 쓰기는 busy, 읽기는 됨. 오류 뒤에도 잠금이 풀림', () => {
+  const s = ready();
+  s.state.lockBusy = true;
+  err(s.api('command', { id: 'busy-0001', kind: '자유', text: 'x', source: '명령창' }), 'busy');
+  err(s.call({ action: 'pairClaim', code: 'ABCDEFGH' }), 'busy');
+  good(s.api('dashboard'));
+  s.state.lockBusy = false;
+  err(s.api('itemDelete', { id: 'nope-nope' }), 'not_found');
+  eq(s.state.lockHeld, false, '오류가 나도 잠금 해제');
+  good(s.api('command', { id: 'busy-0002', kind: '자유', text: 'x', source: '명령창' }));
+  eq(s.state.lockHeld, false);
+});
+
+test('server_error: 예외 내용·스택은 응답에 안 나감', () => {
+  const s = ready();
+  const leak = 'SHEETID' + 'Z'.repeat(30);
+  s.ctx.listItems_ = () => { throw new Error('비밀 ' + leak + ' at line 3'); };
+  const res = s.api('dashboard');
+  err(res, 'server_error');
+  ok(!JSON.stringify(res).includes(leak));
+  ok(!JSON.stringify(res).includes('at line'));
+  eq(Object.keys(res).sort(), ['error', 'message', 'ok']);
+  ok(s.state.logs.some((l) => l.includes('처리 중 예외')));
+  ok(s.state.logs.every((l) => !l.includes(leak)), '실행 기록에서도 긴 ID 모양은 가림');
+});
+
+// ---------------------------------------------------------------------------
+// 실행
+// ---------------------------------------------------------------------------
+
+let passed = 0;
+const failed = [];
+for (const t of tests) {
+  try {
+    t.fn();
+    passed++;
+    console.log('  통과  ' + t.name);
+  } catch (e) {
+    failed.push(t.name);
+    console.log('  실패  ' + t.name);
+    console.log('        ' + String(e && e.stack ? e.stack : e).split('\n').slice(0, 6).join('\n        '));
+  }
+}
+console.log(`\n서버 테스트: ${tests.length}개 중 ${passed}개 통과 (확인 ${checks}개)`);
+if (failed.length) {
+  console.log('실패: ' + failed.join(', '));
+  process.exit(1);
+}
