@@ -5,7 +5,7 @@ export type { Cycle };
 export type Kind = '자동' | '직접';
 export type CheckStatus = '완료' | '검수 필요' | '안 함';
 export type CmdStatus = '대기' | '진행' | '완료' | '실패' | '취소';
-export type CmdKind = '점호' | '노동' | '퇴근' | '수거' | '채집' | '자유' | '준비' | '팝업확인';
+export type CmdKind = '점호' | '노동' | '퇴근' | '수거' | '채집' | '자유' | '준비' | '팝업확인' | '야근';
 export type CmdSource = '버튼' | '명령창' | '자동';
 export type Connector = '정상' | '팝업' | '끊김' | '로그아웃' | '알 수 없음';
 export type CheckOp = 'done' | 'undo' | 'approve' | 'reject';

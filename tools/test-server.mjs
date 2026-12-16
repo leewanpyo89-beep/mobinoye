@@ -1761,6 +1761,16 @@ test('runnerSync: 점호·노동·교환 준비에 준비물을 주고, 퇴근�
   addCmd(s, 'cmd-prep-02', '준비');
   addCmd(s, 'cmd-stop-01', '퇴근');
   eq(cmdRow(s, 'cmd-prep-02')['상태'], '취소');
+  result(s, sync(s, true).command.id, null);
+  // 야근: 대기 중인 노동은 취소, 하던 노동을 멈추라는 표시, 맨 먼저 가져가고 준비물도 줌
+  addCmd(s, 'cmd-labor-9', '노동');
+  addCmd(s, 'cmd-roll-02', '점호');
+  addCmd(s, 'cmd-night-1', '야근');
+  eq([cmdRow(s, 'cmd-labor-9')['상태'], cmdRow(s, 'cmd-labor-9')['결과']], ['취소', '야근으로 취소됐어요.']);
+  eq(good(s.api('runnerPoll', {})).stopWaiting, true, '야근도 하던 노동을 멈추게');
+  r = sync(s, true);
+  eq([r.command.kind, r.command.status], ['야근', '진행']);
+  eq(r.prep.need.length, 2, '야근엔 준비물(긴 교환 가공 목표)');
 });
 
 test('runnerPoll claim: 대기 지시가 있으면 확인하면서 바로 접수, 없으면 잠금 없이 캐시만', () => {

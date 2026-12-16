@@ -1,9 +1,9 @@
 // 명령(집 PC에 맡기는 지시) 대기열
 // - 화면은 '대기'로 넣고, 대기일 때만 취소할 수 있다. 실행·결과는 실행기(2단계)가 쓴다.
 // - 끝난시각(없으면 만든시각)이 7일 지난 줄은 하루 한 번 지운다(command 처리 때 확인).
-// - 퇴근을 넣으면 대기 중인 노동·채집은 취소된다.
+// - 퇴근·야근을 넣으면 대기 중인 노동·채집·교환 준비는 취소된다.
 
-var CMD_KINDS_ = ['점호', '노동', '퇴근', '수거', '채집', '자유', '준비', '팝업확인'];
+var CMD_KINDS_ = ['점호', '노동', '퇴근', '수거', '채집', '자유', '준비', '팝업확인', '야근'];
 var CMD_SOURCES_ = ['버튼', '명령창', '자동'];
 var CMD_STATUSES_ = ['대기', '진행', '완료', '실패', '취소'];
 var CMD_DEDUPE_KINDS_ = ['점호', '수거', '팝업확인'];
@@ -78,13 +78,13 @@ function commandAction_(b) {
     }
   }
 
-  // 퇴근: 아직 시작 안 한 노동·채집 지시는 취소한다(점호·수거·명령창은 그대로).
-  if (kind === '퇴근') {
+  // 퇴근·야근: 아직 시작 안 한 노동·채집 지시는 취소한다(점호·수거·명령창은 그대로).
+  if (kind === '퇴근' || kind === '야근') {
     for (var j = 0; j < t.rows.length; j++) {
       var w = t.rows[j];
       var wk = get_(t, w, '종류').trim();
       if ((wk === '노동' || wk === '채집' || wk === '준비') && get_(t, w, '상태').trim() === '대기' && get_(t, w, 'id').trim()) {
-        set_(t, w, { '상태': '취소', '결과': '퇴근으로 취소됐어요.', '끝난시각': kstText_(now) });
+        set_(t, w, { '상태': '취소', '결과': kind + '으로 취소됐어요.', '끝난시각': kstText_(now) });
         writeRow_(t, w);
       }
     }
@@ -94,7 +94,7 @@ function commandAction_(b) {
     'id': id, '내용': text, '종류': kind, '출처': source, '상태': '대기',
     '결과': '', '진행도': '', '만든시각': kstText_(now), '시작시각': '', '끝난시각': ''
   }])[0];
-  runnerFlagRaise_(kind === '퇴근');
+  runnerFlagRaise_(kind === '퇴근' || kind === '야근');
   appSeenPut_();
   return { command: commandFromRow_(t, added) };
 }

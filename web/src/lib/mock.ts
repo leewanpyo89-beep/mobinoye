@@ -380,7 +380,7 @@ function itemReorder(req: Req): Res {
   return { ok: true };
 }
 
-const KINDS: CmdKind[] = ['점호', '노동', '퇴근', '수거', '채집', '자유', '준비', '팝업확인'];
+const KINDS: CmdKind[] = ['점호', '노동', '퇴근', '수거', '채집', '자유', '준비', '팝업확인', '야근'];
 const SOURCES: CmdSource[] = ['버튼', '명령창', '자동'];
 
 /** 개발 중 상태 시험: 명령창에 '테스트:결근' 등을 보내면 PC 상태가 바뀐다 */

@@ -92,7 +92,7 @@ export function toastForBag(pct) {
   };
 }
 
-const KIND_LABEL = { 점호: '점호', 노동: '노동', 준비: '교환 준비', 퇴근: '퇴근', 수거: '가공품 수거', 채집: '채집', 자유: '명령창', 팝업확인: '팝업 확인' };
+const KIND_LABEL = { 점호: '점호', 노동: '노동', 준비: '교환 준비', 야근: '야근 걸기', 퇴근: '퇴근', 수거: '가공품 수거', 채집: '채집', 자유: '명령창', 팝업확인: '팝업 확인' };
 
 /**
  * 지시 결과 알림 { title, body, key } 또는 null
@@ -103,8 +103,8 @@ const KIND_LABEL = { 점호: '점호', 노동: '노동', 준비: '교환 준비'
 export function toastForResult(cmd, status, result) {
   const text = String(result || '').replace(/^실패:\s*/, '').trim();
   const label = cmd.kind === '채집' && cmd.text ? String(cmd.text).slice(0, 30) : KIND_LABEL[cmd.kind] || cmd.kind;
-  if (cmd.kind === '노동' || cmd.kind === '준비') {
-    const name = cmd.kind === '노동' ? '노동' : '교환 준비';
+  if (cmd.kind === '노동' || cmd.kind === '준비' || cmd.kind === '야근') {
+    const name = KIND_LABEL[cmd.kind];
     return { title: status === '완료' ? name + ' 끝' : name + ' 멈춤', body: text || status, key: 'labor-' + cmd.id, repeatMs: 3 * 3_600_000 };
   }
   if (status !== '실패' || /^거절/.test(text)) return null;

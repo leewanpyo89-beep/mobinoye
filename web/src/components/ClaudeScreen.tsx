@@ -23,6 +23,7 @@ const QUICK: { label: string; kind: CmdKind; text?: string }[] = [
   { label: '통나무 100개 캐와', kind: '채집' },
   { label: '가공품 수거', kind: '수거' },
   { label: '퇴근', kind: '퇴근' },
+  { label: '야근 걸기', kind: '야근' },
 ];
 
 /** Claude 줄 내용 (짧은 보고체) */

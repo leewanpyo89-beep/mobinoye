@@ -3,7 +3,7 @@
 // - 지시 순서: 퇴근 > 점호 > 수거·채집·자유 > 노동, 같은 순위면 먼저 들어온 것.
 // - 점호 결과(rollCall)는 Judge.js가 체크·재료·기준값으로 바꾼다.
 
-var RUNNER_KIND_RANK_ = { '퇴근': 0, '팝업확인': 0, '점호': 1, '수거': 2, '채집': 2, '자유': 2, '노동': 3, '준비': 3 };
+var RUNNER_KIND_RANK_ = { '퇴근': 0, '야근': 0, '팝업확인': 0, '점호': 1, '수거': 2, '채집': 2, '자유': 2, '노동': 3, '준비': 3 };
 var RUNNER_RESULT_MAX_ = 500;
 var RUNNER_PROGRESS_MAX_ = 60;
 var RUNNER_ERROR_MAX_ = 200;
@@ -144,10 +144,10 @@ function runnerSync_(b) {
   var commitPc = stagePcFields_(fields);
   var flag = waitingFlag_(t);
   var stopWaiting = flag === 'stop';
-  // 점호·노동·교환 준비·명령창에는 교환 준비물(이름·필요 수)을 같이 준다
-  // (점호는 가방 개수를 읽을 이름, 노동은 준비 목표, 명령창은 '노동 계획' 미리보기)
+  // 점호·노동·교환 준비·야근·명령창에는 교환 준비물(이름·필요 수)을 같이 준다
+  // (점호는 가방 개수를 읽을 이름, 노동·야근은 준비 목표, 명령창은 '노동 계획' 미리보기)
   var prep = null;
-  if ((command && (command.kind === '점호' || command.kind === '노동' || command.kind === '준비' || command.kind === '자유')) || holding.length) {
+  if ((command && (command.kind === '점호' || command.kind === '노동' || command.kind === '준비' || command.kind === '야근' || command.kind === '자유')) || holding.length) {
     var p = currentPrep_(null, now);
     prep = { names: p.names, need: p.rows.map(function (r) { return { name: r.name, need: r.need }; }), week: p.week };
   }
@@ -312,7 +312,8 @@ function waitingFlag_(t) {
   for (var i = 0; i < t.rows.length; i++) {
     var r = t.rows[i];
     if (get_(t, r, '상태').trim() !== '대기' || !get_(t, r, 'id').trim()) continue;
-    if (get_(t, r, '종류').trim() === '퇴근') return 'stop';
+    var k = get_(t, r, '종류').trim();
+    if (k === '퇴근' || k === '야근') return 'stop'; // 야근도 하던 노동을 멈추고 시작
     flag = 'wait';
   }
   return flag;

@@ -1,4 +1,4 @@
-import { ExternalLink, Loader2, PackageCheck, Play, RefreshCw, Square, X } from 'lucide-react';
+import { ExternalLink, Loader2, Moon, PackageCheck, Play, RefreshCw, Square, X } from 'lucide-react';
 import {
   cmdLabel,
   isAbsent,
@@ -67,6 +67,7 @@ export function PcPanel({
   const prog = parseProgress(progressText);
   const laborOn = data.commands.some((c) => c.kind === '노동' && c.status === '진행');
   const prepOn = data.commands.some((c) => c.kind === '준비' && c.status === '진행');
+  const nightOn = data.commands.some((c) => c.kind === '야근' && c.status === '진행');
   // 디자인 '숙제 확인'의 읽는 중 표시: 점호가 진행 중이면 아이콘이 초록으로 돈다
   const rollOn = data.commands.some((c) => c.kind === '점호' && c.status === '진행');
 
@@ -127,7 +128,7 @@ export function PcPanel({
       </div>
 
       {/* 노동 할 일: 지금 → 다음, 막힌 일 */}
-      {(laborOn || prepOn) && (pc.planNow || pc.planNext) && (
+      {(laborOn || prepOn || nightOn) && (pc.planNow || pc.planNext) && (
         <div className="text-[12.5px] text-[#8A8F98] break-words">
           <span className="text-[#EDEDEF]">{pc.planNow || '준비 중'}</span>
           {pc.planNext && <span> → 다음: {pc.planNext}</span>}
@@ -163,7 +164,7 @@ export function PcPanel({
         </div>
       )}
 
-      {/* 버튼: 원격·점호 / 노동·교환 준비·퇴근 (결근이어도 누를 수 있음: 대기열에 남음) */}
+      {/* 버튼: 원격·점호 / 노동·교환 준비 / 야근 걸기·퇴근 (결근이어도 누를 수 있음: 대기열에 남음) */}
       <div className="grid grid-cols-2 gap-2 pt-1">
         <button type="button" onClick={onRemote} className={BTN}>
           <ExternalLink className="w-4 h-4 text-[#8A8F98]" />
@@ -174,7 +175,7 @@ export function PcPanel({
           <span>{rollOn ? '점호 중…' : '점호'}</span>
         </button>
       </div>
-      <div className="grid grid-cols-3 gap-2">
+      <div className="grid grid-cols-2 gap-2">
         <button
           type="button"
           onClick={() => onCommand('노동', '노동 시작')}
@@ -200,12 +201,25 @@ export function PcPanel({
           <PackageCheck className="w-4 h-4 flex-shrink-0" />
           <span>교환 준비</span>
         </button>
+        {/* 야근 걸기: 하던 노동을 멈추고 받기 → 시설마다 기상 08:00까지 끝나는 긴 가공(밤엔 점호만) */}
+        <button
+          type="button"
+          onClick={() => onCommand('야근', '야근 걸기')}
+          className={`min-h-[44px] px-2 rounded border text-[13.5px] font-medium flex items-center justify-center gap-1.5 transition-colors ${
+            nightOn
+              ? 'bg-[#EDEDEF] border-[#EDEDEF] text-[#0B0C0E] font-semibold'
+              : 'bg-[#1C1E24] border-[#2A2D35] text-[#EDEDEF] hover:bg-[#242730]'
+          }`}
+        >
+          <Moon className="w-4 h-4 flex-shrink-0" />
+          <span>{nightOn ? '야근 거는 중…' : '야근 걸기'}</span>
+        </button>
         {/* 디자인 '멈추기'와 같은 짝 표시: 노동이 꺼져 있으면 빨강 '꺼짐' 스타일 */}
         <button
           type="button"
           onClick={() => onCommand('퇴근', '퇴근')}
           className={`min-h-[44px] px-2 rounded border text-[13.5px] font-medium flex items-center justify-center gap-1.5 transition-colors ${
-            !laborOn && !prepOn
+            !laborOn && !prepOn && !nightOn
               ? 'bg-[#2A1517] border-[#EF4444]/60 text-[#EF4444]'
               : 'bg-[#1C1E24] border-[#2A2D35] text-[#EDEDEF] hover:bg-[#242730]'
           }`}

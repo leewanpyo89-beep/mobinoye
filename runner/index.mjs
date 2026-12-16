@@ -31,7 +31,7 @@ import {
 import {
   ATTACK_TRIES, DEFAULT_LEVEL, isFood, blockText, buildPlan, buyList, classifyCall, defaultBase, defaultLate, execLines, keepBuy, matchCalls, refreshBuyBag,
   parseRead, planReadCommands, planText, readTargets, recipeLookupCommands, recipesFromLookup, retryFirst, snapshotOf, bagOfCall, ITEMS_CMD,
-  actionCleared, gainedOf, messageOf, usageOf, toolNameOf, stoppedBy, gatherDueAt, learnGatherRate,
+  actionCleared, gainedOf, messageOf, usageOf, toolNameOf, stoppedBy, gatherDueAt, learnGatherRate, NIGHT_WAKE,
 } from './lib/plan.mjs';
 import { cleanShop, emptyShop, fillShop, learnDiff, learnFull, learnRead, markLevelFacs, shopFromRows, shopRows } from './lib/workshop.mjs';
 
@@ -345,14 +345,14 @@ function sendProgress(cmdId, text) {
 /** 퇴근 신호: 채집 중이면 바로 stop_action, 그 밖에는 지금 명령이 끝나면 멈춤 */
 function requestStop() {
   if (!current || current.stopping) return;
-  if (!['노동', '준비', '채집', '자유'].includes(current.kind)) return;
+  if (!['노동', '준비', '야근', '채집', '자유'].includes(current.kind)) return;
   current.stopping = true;
   stopRequested = true;
   if (labor) labor.stop = true;
   const inf = current.handle.inflight();
   log(`퇴근 신호: ${current.kind} 멈추는 중` + (inf ? ` (실행 중: ${inf.command.split(' ')[1] || '?'})` : ''));
   if (inf && /\sexecute_gathering(\s|$)/.test(inf.command)) {
-    runStopAction('퇴근: 채집 멈춤');
+    stopAsked = runStopAction('퇴근: 실행기가 하던 채집 멈춤');
   }
   current.handle.stopAfterCurrentCall();
 }
@@ -368,6 +368,8 @@ async function runStopAction(why) {
   return out;
 }
 let lastStop = { at: 0, out: '' };
+/** 퇴근 신호로 보낸 stop_action(퇴근 결과에 씀, 두 번 보내지 않게) */
+let stopAsked = null;
 
 /** 퇴근으로 멈춘 작업의 '뒤 재료 읽기'는 퇴근 결과를 먼저 보낸 다음에 한다(퇴근이 빨리 끝나 보이게) */
 let deferredWork = null;
@@ -1091,7 +1093,8 @@ async function laborBatch(settings, gameRunning) {
   // 가공 시설 방문 규칙(계획에서 정함): 방문 시각이 된 시설(묶음)만 받기·넣기. 다음 방문이 가까우면 그 전에 끝날 일만 하고
   // 채집은 방문 시각에 멈춘다(cutAt). 할 일이 없으면 방문 시각까지 쉼.
   const visit = plan.visit || { group: [], at: null, due: false, next: null };
-  const nextAt = visit.due ? visit.next : visit.at;
+  const night = mode === '야근';
+  const nextAt = night ? null : visit.due ? visit.next : visit.at;
   // 가공 재료 확인: 확인 전 재료로 넣는 가공은 한 묶음에 하나만, 그 줄 바로 앞뒤로 가방을 읽어 차이로 재료를 확인한다
   // (받기·낚시 멈춤 뒤에: 받으면 가방이 늘어서). 다른 확인 줄은 다음 묶음에.
   const firstVerify = plan.lines.find((l) => l.verify) || null;
@@ -1103,6 +1106,7 @@ async function laborBatch(settings, gameRunning) {
     const readLine = (t) => ({ key: 'read:items:' + t, kind: 'read', name: '', how: '', text: `가방 읽기(${verifyLine.name} 넣기 ${t})`, cmd: ITEMS_CMD, when: t });
     run.splice(at, 0, readLine('전'), verifyLine, readLine('후'));
   }
+  if (!run.length && night) return endNight(plan);
   if (!run.length) {
     const bl = blockedNow();
     if (bl.length) log('  막힌 일: ' + bl.join(', '));
@@ -1124,8 +1128,9 @@ async function laborBatch(settings, gameRunning) {
   labor.dueRests = 0;
   labor.batch++;
   const n = labor.batch;
-  log(`${mode === '준비' ? '교환 준비' : '노동'} 묶음 ${n}: ${run.map((l) => l.text).join(' / ')}`);
-  if (visit.group.length) {
+  log(`${mode === '준비' ? '교환 준비' : night ? '야근' : '노동'} 묶음 ${n}: ${run.map((l) => l.text).join(' / ')}`);
+  if (night) log(`  야근: 시설마다 기상 ${hhmm(plan.wakeAt)}까지 끝나는 긴 가공만`);
+  else if (visit.group.length) {
     log(visit.due
       ? `  가공 시설 들름: ${visit.group.join(', ')}${visit.next ? ` · 다음 방문 ${hhmm(visit.next)}` : ''}`
       : `  가공 시설 다음 방문: ${hhmm(visit.at)} (${visit.group.join(', ')})`);
@@ -1333,6 +1338,7 @@ async function laborBatch(settings, gameRunning) {
     }
     if (labor.lack[line.key]) delete labor.lack[line.key];
     done.push(line.text);
+    if (line.kind === 'alter' && mode === '야근') labor.nightPut[line.name] = (labor.nightPut[line.name] || 0) + 1;
     if (line.kind === 'gather') {
       gathered.push(line.name);
       if (labor.toolBroken[line.name] || Object.values(state.tools || {}).some((v) => v.items.includes(line.name))) toolFixed(line.name, '채집 성공');
@@ -1414,6 +1420,8 @@ async function laborBatch(settings, gameRunning) {
     return restLabor(cmdId, why, RETRY_REST_MS);
   }
   labor.noCalls = 0;
+  // 야근: 한 일이 없거나 묶음을 NIGHT_BATCH_MAX번 했으면 끝(남은 확인용 가공은 다음 묶음에서)
+  if (night && (!done.length || labor.batch >= NIGHT_BATCH_MAX)) return endNight(plan);
   if (done.length || again) {
     labor.idle = 0;
     labor.idleLines = {};
@@ -1435,20 +1443,51 @@ async function laborBatch(settings, gameRunning) {
   }
 }
 
+const NIGHT_BATCH_MAX = 4;
+
+/** 새 노동(노동·교환 준비·야근) 상태 */
+function newLabor(cmd, mode, extra = {}) {
+  return {
+    cmd, mode, batch: 0, history: [], idle: 0, stop: false, first: null, last: null, waitUntil: 0, pending: null, gatherLog: [], fishing: null,
+    readFails: 0, attacks: {}, retryFirst: null, popupRetryAt: 0, restUntil: 0, restText: '', timeouts: {}, noCalls: 0, idleLines: {},
+    levelLog: [], lack: {}, collectFail: {}, toolBroken: {}, nightPut: {}, ...extra,
+  };
+}
+
+/** 야근 끝: 넣은 긴 가공을 결과에 남긴다(밤엔 점호만) */
+async function endNight(plan) {
+  const put = Object.entries(labor.nightPut || {}).map(([n, k]) => `${n} ${k}건`);
+  const wake = plan && plan.wakeAt ? hhmm(plan.wakeAt) : NIGHT_WAKE;
+  const why = put.length ? '' : (plan && plan.notes.length ? ' · ' + plan.notes.slice(0, 3).join(' / ') : '');
+  live.currentCmdId = '';
+  return endLabor('완료', put.length
+    ? `완료: 야근 걸었어요(기상 ${wake}까지 끝나는 긴 가공): ${put.join(', ')}`
+    : `완료: 야근으로 넣을 긴 가공이 없어요(기상 ${wake}까지)${why}`);
+}
+
+/**
+ * 퇴근: 노동을 멈춘다. 행동 멈춤(stop_action)은 실행기가 켠 채집·낚시가 돌 때만 보낸다
+ * (직접 켠 낚시·채집은 그대로: 늘 보내면 그것도 꺼짐). 하던 채집은 퇴근 신호(requestStop)가 이미 멈춤.
+ */
 async function doStop(cmd, settings, gameRunning) {
   const parts = [];
+  const fishing = labor ? labor.fishing : null; // 실행기가 켠 자동 낚시(게임에서 계속 도는 중)
   if (labor) {
     const last = labor.history.length ? labor.history[labor.history.length - 1] : '';
     await endLabor('완료', '퇴근으로 멈췄어요.' + (last ? ' ' + last : ''), { defer: true });
     parts.push('노동 멈춤');
   }
+  const asked = stopAsked;
+  stopAsked = null;
+  const said = (s, what) => (s === 'accepted' ? what + ' 멈춤' : s === 'none' ? '멈출 행동 없음' : 'stop_action 확인 못 함');
   if (gameRunning === false) {
     parts.push('게임 꺼짐');
-  } else if (Date.now() - lastStop.at < 90_000) {
-    parts.push(lastStop.out === 'accepted' ? '하던 행동 멈춤' : '멈출 행동 없음');
-  } else if (fs.existsSync(CLAUDE_EXE)) {
-    const s = await runStopAction('퇴근');
-    parts.push(s === 'accepted' ? '하던 행동 멈춤' : s === 'none' ? '멈출 행동 없음' : 'stop_action 확인 못 함');
+  } else if (asked) {
+    parts.push(said(await asked, '실행기가 하던 채집'));
+  } else if (fishing && fs.existsSync(CLAUDE_EXE)) {
+    parts.push(said(await runStopAction(`퇴근: 실행기가 켠 ${fishing} 자동 낚시 멈춤`), `실행기가 켠 ${fishing} 낚시`));
+  } else {
+    parts.push('직접 하던 행동은 그대로');
   }
   return { status: '완료', result: '완료: 퇴근했어요' + (parts.length ? ` (${parts.join(', ')})` : '') };
 }
@@ -1469,6 +1508,24 @@ async function execute(cmd, settings, memos, gameRunning) {
     return;
   }
 
+  // 야근 걸기: 하던 노동은 끝내고(실행기가 켠 자동 낚시는 야근 첫 줄에서 멈춤) 받기 → 시설마다 기상 시각까지 긴 가공
+  if (cmd.kind === '야근') {
+    live.currentCmdId = '';
+    const fishing = labor ? labor.fishing : null;
+    if (labor) await endLabor('완료', '야근 걸기로 멈췄어요.', { defer: true });
+    // 퇴근 신호로 실행기가 하던 채집을 멈추는 중이면 끝난 뒤에 시작
+    if (stopAsked) await stopAsked.catch(() => null);
+    stopAsked = null;
+    const pre = preflight(gameRunning);
+    if (pre) {
+      await sendResult(cmd.id, '실패', pre);
+      return;
+    }
+    labor = newLabor(cmd, '야근', { fishing });
+    log(`야근 걸기: 받기 → 시설마다 기상 ${NIGHT_WAKE}까지 끝나는 긴 가공(채집·제작은 안 함, 밤엔 점호만)`);
+    return;
+  }
+
   if (cmd.kind === '노동' || cmd.kind === '준비') {
     live.currentCmdId = '';
     if (labor) {
@@ -1478,12 +1535,14 @@ async function execute(cmd, settings, memos, gameRunning) {
       if (popup) labor.popupRetryAt = Date.now();
       if (resting) labor.restUntil = 0;
       const now = popup ? ' 팝업 대기 중이라 지금 바로 다시 해 봐요.' : resting ? ' 쉬던 중이라 지금 바로 다시 봐요.' : '';
-      if (cmd.kind === '노동' && labor.mode === '준비') {
+      if (cmd.kind === '노동' && labor.mode !== '노동') {
+        const was = labor.mode === '야근' ? '야근 걸기' : '교환 준비';
         labor.mode = '노동';
         labor.idle = 0;
-        await sendResult(cmd.id, '완료', '교환 준비 중이던 걸 노동으로 이어서 해요(노동도 교환 준비를 같이 해요).' + now);
+        await sendResult(cmd.id, '완료', `${was} 중이던 걸 노동으로 이어서 해요(노동도 교환 준비를 같이 해요).` + now);
       } else {
-        await sendResult(cmd.id, '완료', (labor.mode === '노동' ? '이미 노동 중이에요. 노동이 교환 준비도 같이 해요.' : '이미 교환 준비 중이에요.') + now);
+        const text = labor.mode === '노동' ? '이미 노동 중이에요. 노동이 교환 준비도 같이 해요.' : labor.mode === '야근' ? '야근을 거는 중이에요. 끝난 뒤에 다시 눌러 주세요.' : '이미 교환 준비 중이에요.';
+        await sendResult(cmd.id, '완료', text + now);
       }
       return;
     }
@@ -1492,7 +1551,7 @@ async function execute(cmd, settings, memos, gameRunning) {
       await sendResult(cmd.id, '실패', pre);
       return;
     }
-    labor = { cmd, mode: cmd.kind, batch: 0, history: [], idle: 0, stop: false, first: null, last: null, waitUntil: 0, pending: null, gatherLog: [], fishing: null, readFails: 0, attacks: {}, retryFirst: null, popupRetryAt: 0, restUntil: 0, restText: '', timeouts: {}, noCalls: 0, idleLines: {}, levelLog: [], lack: {}, collectFail: {}, toolBroken: {} };
+    labor = newLabor(cmd, cmd.kind);
     log(cmd.kind === '노동' ? '노동 시작: 묶음으로 계속 돌려요(퇴근할 때까지)' : '교환 준비 시작: 부족분을 다 채우거나 퇴근할 때까지');
     return;
   }
@@ -1571,7 +1630,7 @@ async function tick(pre) {
       log(`접수: 지시가 들어온 지 ${sec(res.serverNow - cmd.createdAt)}초 · 접수 요청 ${sec(res.rtt)}초(서버 안 ${sec(res.ms)}초${pre ? ', 확인과 함께' : ''})`);
     }
     await execute(cmd, res.settings || {}, res.memos, game);
-    if (cmd.kind === '퇴근') {
+    if (cmd.kind === '퇴근' || cmd.kind === '야근') {
       stopRequested = false;
       if (deferredWork) {
         const w = deferredWork;

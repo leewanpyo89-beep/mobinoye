@@ -19,7 +19,7 @@ import { toastForBag, toastForConnector, toastForResult, toastForTool } from '..
 import {
   DEFAULT_LEVEL, blockText, buildPlan, classifyCall, completedPicks, connectorCmd, defaultBase, defaultLate, execLines, matchCalls,
   parseRead, planReadCommands, planText, readTargets, recipeLookupCommands, recipesFromLookup, retryFirst, skillOrder, snapshotOf,
-  actionCleared, gainedOf, levelFirst, messageOf, usageOf, buyList, keepBuy, refreshBuyBag, BUY_KEEP_MS, isFood, bagOfCall, ITEMS_CMD, STEP, toolNameOf, stoppedBy, gatherTarget, gatherDueAt, learnGatherRate,
+  actionCleared, gainedOf, levelFirst, messageOf, usageOf, buyList, keepBuy, refreshBuyBag, BUY_KEEP_MS, isFood, bagOfCall, ITEMS_CMD, STEP, toolNameOf, stoppedBy, gatherTarget, gatherDueAt, learnGatherRate, weekEndsAt, nextKstAt,
 } from '../runner/lib/plan.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -970,6 +970,100 @@ eq(toastForResult({ id: 'a', kind: '채집', text: '통나무 100개 캐와' }, 
 eq(toastForResult({ id: 'a', kind: '자유' }, '실패', '거절: 마비노기와 상관없는 요청이에요.'), null, '거절은 안 알림');
 eq(toastForResult({ id: 'a', kind: '점호' }, '실패', '실패: 팝업 확인 필요'), null, '연결 상태 알림과 겹치면 안 알림');
 eq(toastForResult({ id: 'L1', kind: '노동' }, '완료', '완료: 더 할 게 없어요 · 묶음 3개'), { title: '노동 끝', body: '완료: 더 할 게 없어요 · 묶음 3개', key: 'labor-L1', repeatMs: 3 * 3_600_000 });
+eq(toastForResult({ id: 'N1', kind: '야근' }, '완료', '완료: 야근 걸었어요').title, '야근 걸기 끝');
+
+// ---------- 15번: 먼저 할 스킬 칸 예약, 낮엔 긴 교환 가공을 레벨업 시설에 안 넣음, 야근 ----------
+{
+  const KST = (d, h, m = 0) => Date.UTC(2026, 11, d, h - 9, m); // 2026-12-d h:m 한국시간
+  eq(weekEndsAt(KST(16, 12)), KST(21, 6), '수요일 → 다음 월요일 06:00');
+  eq(weekEndsAt(KST(21, 5, 59)), KST(21, 6), '월요일 05:59는 아직 지난주');
+  eq(weekEndsAt(KST(21, 6)), KST(28, 6));
+  eq([nextKstAt(KST(16, 23), '08:00'), nextKstAt(KST(17, 7), '08:00'), nextKstAt(KST(17, 8), '08:00')], [KST(17, 8), KST(17, 8), KST(18, 8)]);
+  const W = (name, facility, state, left) => ({ name, facility, done: state === 'Completed', state, left });
+
+  // 먼저 할 스킬(중갑) 레벨업 재료(합금강괴) 몫으로 금속 시설 칸을 비워 두고, 그 가공을 먼저 넣음
+  const SHP = {
+    alter: {
+      합금강괴: { inputs: [{ name: '강철괴', qty: 3 }], makes: 1, src: '확인', fac: '금속 가공 시설', sec: 3000 },
+      '철괴(철 광석)': { inputs: [{ name: '철 광석', qty: 10 }], makes: 3, src: '확인', fac: '금속 가공 시설', sec: 30 },
+    },
+    fac: { '금속 가공 시설': { slots: 7, src: '가득' } },
+  };
+  const ARM = { name: '사슬 갑옷 장갑S', variant: null, ok: false, reason: 'not_enough_ingredient', makes: 1, inputs: [{ name: '합금강괴', qty: 2 }, { name: '가죽', qty: 1 }] };
+  const rdP = {
+    ...rd2, skills: [{ name: '중갑 제작', level: 10, ratio: 0.1 }], missions: [], completed: [], works: [], uses: {}, at: KST(16, 12),
+    alter: [{ name: '합금강괴', ok: true, makes: 1, reason: '', missing: [] }, { name: '철괴(철 광석)', ok: true, makes: 3, reason: '', missing: [] }],
+    craft: { '사슬 갑옷 장갑S': [ARM] }, bag: { ...rd2.bag, 합금강괴: 0, 가죽: 10, 강철괴: 30, '철 광석': 500, 철괴: 0 },
+  };
+  const needP = [{ name: '철괴', need: 30 }];
+  const pP = buildPlan({ read: rdP, settings: ST, need: needP, now: KST(16, 12), shop: SHP });
+  const alters = pP.lines.filter((l) => l.kind === 'alter');
+  eq(alters.map((l) => l.name), ['합금강괴', '합금강괴', ...Array(5).fill('철괴(철 광석)')], '중갑 재료 2칸 먼저, 교환은 남은 5칸');
+  ok(alters.slice(0, 2).every((l) => l.pri), '먼저 할 스킬 재료 표시');
+  // 먼저 할 스킬이 없으면 교환이 7칸을 다 쓰고 합금강괴는 자리 없음
+  const pN0 = buildPlan({ read: rdP, settings: { ...ST, laborLevelFirst: '없음' }, need: needP, now: KST(16, 12), shop: SHP });
+  eq(pN0.lines.filter((l) => l.kind === 'alter').map((l) => l.name), Array(7).fill('철괴(철 광석)'));
+  ok(pN0.notes.includes('합금강괴: 가공 자리 없음(금속 가공 시설 7칸)'));
+  // 비워 둘 칸은 실제로 넣을 만큼만(합금강괴 1번이면 1칸)
+  const rdP1 = { ...rdP, bag: { ...rdP.bag, 강철괴: 3 } };
+  eq(buildPlan({ read: rdP1, settings: ST, need: needP, now: KST(16, 12), shop: SHP }).lines.filter((l) => l.kind === 'alter').map((l) => l.name),
+    ['합금강괴', ...Array(6).fill('철괴(철 광석)')], '강철괴가 3개뿐이면 1칸만 비워 둠');
+  // 남은 칸이 먼저 할 스킬 몫뿐이면 이유
+  const rdP2 = { ...rdP, works: Array(5).fill(0).map(() => W('철괴(철 광석)', '금속 가공 시설', 'NotStarted', 30)) };
+  const pP2 = buildPlan({ read: rdP2, settings: ST, need: [{ name: '철괴', need: 60 }], now: KST(16, 12) + 200_000, shop: SHP });
+  ok(pP2.notes.includes('철괴(철 광석): 금속 가공 시설 남은 2칸은 먼저 할 레벨업 재료 몫'), '교환은 비워 둔 칸을 안 씀');
+  eq(pP2.lines.filter((l) => l.kind === 'alter').map((l) => l.name), ['합금강괴', '합금강괴']);
+
+  // 낮: 긴 교환 가공(2시간 30분)은 레벨업 재료 시설(옷감)에 안 넣고 야근으로, 주간 마감 24시간 안이면 넣음
+  const SHT = {
+    alter: {
+      '상급 옷감+': { inputs: [{ name: '상급 옷감', qty: 3 }], makes: 1, src: '확인', fac: '옷감 가공 시설', sec: 9000 },
+      '상급 옷감': { inputs: [{ name: '옷감', qty: 2 }], makes: 1, src: '확인', fac: '옷감 가공 시설', sec: 3000 },
+      '철괴(철 광석)': { inputs: [{ name: '철 광석', qty: 10 }], makes: 3, src: '확인', fac: '금속 가공 시설', sec: 30 },
+    },
+    fac: { '옷감 가공 시설': { lv: KST(16, 11) }, '금속 가공 시설': { slots: 7, src: '가득' } },
+  };
+  const rdT = {
+    ...rd2, skills: [], missions: [], completed: [], works: [], uses: {}, at: KST(16, 12),
+    alter: ['상급 옷감+', '상급 옷감', '철괴(철 광석)'].map((name) => ({ name, ok: true, makes: 1, reason: '', missing: [] })),
+    bag: { ...rd2.bag, '상급 옷감+': 0, '상급 옷감': 50, 옷감: 100, '철 광석': 500, 철괴: 0 },
+  };
+  const needT = [{ name: '상급 옷감+', need: 2 }];
+  const pT = buildPlan({ read: rdT, settings: ST, need: needT, now: KST(16, 12), shop: SHT });
+  ok(!pT.lines.some((l) => l.kind === 'alter'), '낮엔 안 넣음');
+  ok(pT.notes.includes('상급 옷감+: 긴 가공(150분)이라 낮엔 레벨업 재료 시설(옷감 가공 시설)에 안 넣고 야근 때 넣어요'));
+  const tue = { ...SHT, fac: { ...SHT.fac, '옷감 가공 시설': { lv: KST(20, 11) } } };
+  eq(buildPlan({ read: { ...rdT, at: KST(20, 12) }, settings: ST, need: needT, now: KST(20, 12), shop: tue }).lines.filter((l) => l.kind === 'alter').length, 2, '일요일 낮(마감 18시간 전)엔 넣음');
+  const notLv = { ...SHT, fac: { ...SHT.fac, '옷감 가공 시설': {} } };
+  eq(buildPlan({ read: rdT, settings: ST, need: needT, now: KST(16, 12), shop: notLv }).lines.filter((l) => l.kind === 'alter').length, 2, '레벨업 시설이 아니면 그대로 넣음');
+  eq(buildPlan({ read: rdT, settings: ST, need: needT, now: KST(16, 12), shop: SHT, mode: '준비' }).lines.filter((l) => l.kind === 'alter').length, 2, '교환 준비는 그대로 넣음');
+
+  // 야근(23:00): 받기는 모든 시설, 긴 가공만 기상 08:00까지 끝나는 만큼(시설은 하나씩 차례로)
+  const night = KST(16, 23);
+  const rdN = { ...rdT, at: night, works: [W('철괴(철 광석)', '금속 가공 시설', 'Completed', 0), W('철괴(철 광석)', '금속 가공 시설', 'InProgress', 600)] };
+  const needN = [{ name: '상급 옷감+', need: 5 }, { name: '철괴', need: 30 }];
+  const pN = buildPlan({ read: rdN, settings: ST, need: needN, now: night, shop: SHT, mode: '야근' });
+  eq(pN.wakeAt, KST(17, 8));
+  eq(pN.lines.map((l) => l.text), [
+    '금속 가공 시설 가공품 받기',
+    '상급 옷감+ 가공 넣기 (야근: 01:30 끝)', '상급 옷감+ 가공 넣기 (야근: 04:00 끝)', '상급 옷감+ 가공 넣기 (야근: 06:30 끝)',
+  ], '방문 시각 전이어도 받고, 2시간 30분 × 3 = 06:30(4번째는 09:00이라 안 넣음)');
+  ok(pN.notes.includes('철괴(철 광석): 짧은 가공이라 낮에 넣어요'), '짧은 교환 가공은 낮에');
+  ok(!pN.lines.some((l) => ['gather', 'craft', 'fish'].includes(l.kind)), '밤엔 채집·제작 안 함');
+  // 시설에 가공 중인 게 있으면 그게 끝난 뒤부터 셈(01:00 + 2시간 30분 × 2 = 06:00)
+  const rdN2 = { ...rdN, works: [W('상급 옷감', '옷감 가공 시설', 'InProgress', 7200)] };
+  eq(buildPlan({ read: rdN2, settings: ST, need: needN, now: night, shop: SHT, mode: '야근' }).lines.filter((l) => l.kind === 'alter').length, 2);
+  // 재료(상급 옷감)가 없으면 그 재료의 긴 가공(50분)을 넣음
+  const rdN3 = { ...rdN, works: [], bag: { ...rdN.bag, '상급 옷감': 0 } };
+  const pN3 = buildPlan({ read: rdN3, settings: ST, need: [{ name: '상급 옷감+', need: 2 }], now: night, shop: SHT, mode: '야근' });
+  eq(pN3.lines.filter((l) => l.kind === 'alter').map((l) => l.name), Array(6).fill('상급 옷감'), '상급 옷감+ 2번에 드는 상급 옷감 6개');
+  // 가공 시간을 모르면 밤엔 안 넣음
+  const noSec = { ...SHT, alter: { ...SHT.alter, '상급 옷감+': { ...SHT.alter['상급 옷감+'], sec: 0 } } };
+  ok(buildPlan({ read: rdN, settings: ST, need: needN, now: night, shop: noSec, mode: '야근' }).notes.includes('상급 옷감+: 가공 시간을 몰라 밤엔 안 넣어요'));
+  // 실행기가 켠 자동 낚시만 멈춤(낚시 중이 아니면 stop 줄 없음)
+  eq(pN.lines.filter((l) => l.kind === 'stop').length, 0);
+  eq(buildPlan({ read: rdN, settings: ST, need: needN, now: night, shop: SHT, mode: '야근', fishing: '농어' }).lines[0].kind, 'stop');
+}
 
 // ---------- 번호 명령(mbny): 정해진 일을 한 응답에 몰아 부르기 ----------
 eq(sizeClass(CLI + ' get_items'), 'get_items');
