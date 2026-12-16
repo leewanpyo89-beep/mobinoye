@@ -425,6 +425,7 @@ eq(blockText('timeout'), '9분 안에 못 끝냄');
 eq(classifyCall({ exitCode: 0, stdout: '{"status":"accepted","body":{"result":"stopped","gained":0,"target":100}}' }).code, 'stopped', '중간에 끝남');
 eq(gainedOf({ stdout: '{"status":"accepted","body":{"result":"stopped","gained":7,"target":100}}' }), 7);
 eq(blockText('stopped'), '중간에 끝남');
+eq(blockText('queue_full'), '가공 대기열 가득');
 eq(messageOf({ stdout: JSON.stringify({ status: 'rejected', body: { error: 'not_completed_yet', message: '아직  가공 중\n이에요' } }) }), '아직 가공 중 이에요');
 eq(messageOf({ stdout: '{"error":"x","message":"top"}' }), 'top');
 eq(messageOf({ stdout: '{"status":"accepted","body":{"result":"completed"}}' }), '');
