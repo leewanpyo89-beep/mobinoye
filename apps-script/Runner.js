@@ -3,7 +3,7 @@
 // - 지시 순서: 퇴근 > 점호 > 수거·채집·자유 > 노동, 같은 순위면 먼저 들어온 것.
 // - 점호 결과(rollCall)는 Judge.js가 체크·재료·기준값으로 바꾼다.
 
-var RUNNER_KIND_RANK_ = { '퇴근': 0, '점호': 1, '수거': 2, '채집': 2, '자유': 2, '노동': 3, '준비': 3 };
+var RUNNER_KIND_RANK_ = { '퇴근': 0, '팝업확인': 0, '점호': 1, '수거': 2, '채집': 2, '자유': 2, '노동': 3, '준비': 3 };
 var RUNNER_RESULT_MAX_ = 500;
 var RUNNER_PROGRESS_MAX_ = 60;
 var RUNNER_ERROR_MAX_ = 200;

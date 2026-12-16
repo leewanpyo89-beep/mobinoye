@@ -168,7 +168,7 @@ let settings: Settings = {
   remoteName: 'Chrome 원격 데스크톱',
   remoteUrl: 'https://remotedesktop.google.com/access',
   rollCallAlertHour: 22,
-  popupLimitMin: 55,
+  popupLimitMin: 60,
   tracyHideLimit: 10,
   tracyHideLogs: 1,
   tracyFineLimit: 10,
@@ -362,7 +362,7 @@ function itemReorder(req: Req): Res {
   return { ok: true };
 }
 
-const KINDS: CmdKind[] = ['점호', '노동', '퇴근', '수거', '채집', '자유', '준비'];
+const KINDS: CmdKind[] = ['점호', '노동', '퇴근', '수거', '채집', '자유', '준비', '팝업확인'];
 const SOURCES: CmdSource[] = ['버튼', '명령창', '자동'];
 
 /** 개발 중 상태 시험: 명령창에 '테스트:결근' 등을 보내면 PC 상태가 바뀐다 */
@@ -396,11 +396,13 @@ function command(req: Req): Res {
   }
   const same = commands.find((c) => c.id === id);
   if (same) return { ok: true, command: clone(same) };
-  if (kind === '점호' || kind === '수거') {
+  if (kind === '점호' || kind === '수거' || kind === '팝업확인') {
     const waiting = commands.find((c) => c.kind === kind && c.status === '대기');
     if (waiting) return { ok: true, command: clone(waiting) };
   }
-  const isDev = devScenario(text);
+  // 가짜 서버엔 실행기가 없으니 [눌렀어요]는 바로 팝업을 푼다
+  if (kind === '팝업확인') Object.assign(pc, { lastReport: Date.now(), connector: '정상' });
+  const isDev = kind === '팝업확인' || devScenario(text);
   const cmd: Command = {
     id,
     text,

@@ -16,6 +16,7 @@ import { toastForConnector, toastForResult } from '../runner/lib/toast.mjs';
 import {
   DEFAULT_LEVEL, blockText, buildPlan, classifyCall, completedPicks, connectorCmd, defaultBase, defaultLate, execLines, matchCalls,
   parseRead, planReadCommands, planText, readTargets, recipeLookupCommands, recipesFromLookup, retryFirst, skillOrder, snapshotOf,
+  actionCleared, usageOf,
 } from '../runner/lib/plan.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -398,6 +399,25 @@ eq(classifyCall({ exitCode: 1, stdout: '{"error":"not_enough_ingredient"}' }).ou
 eq(classifyCall({ exitCode: 1, stdout: '{"error":"not_enough_currency"}' }).outcome, 'stop');
 eq(classifyCall({ denied: true }).outcome, 'skip');
 eq(blockText('insufficient_living_skill_level', { how: '요리' }), '요리 레벨 부족');
+
+// 감독관 팝업 풀림: 읽기 성공은 증거가 아니고, 행동 명령이 성공(또는 실제로 시작)했을 때만
+const pcl = (cmd, stdout, extra = {}) => ({ command: CLI + ' ' + cmd, exitCode: 0, stdout, ...extra });
+const POP = '{"status":"blocked","error":"continuous_run_limit"}';
+eq(actionCleared([pcl('get_items', '{"items":[]}'), pcl('get_altering_works', '{"works":[]}')]), -1, '읽기만 성공하면 안 풀림');
+eq(actionCleared([pcl('get_items', '{}'), pcl('execute_gathering base64:eA==', POP)]), -1, '행동 명령이 팝업에 막힘');
+eq(actionCleared([pcl('get_items', '{}'), pcl('execute_gathering base64:eA==', '{"status":"accepted","body":{"result":"completed","gained":100}}')]), 1, '채집 성공');
+eq(actionCleared([pcl('execute_altering base64:eA==', '{"status":"accepted","body":{"result":"started"}}')]), 0, '가공 넣기 성공');
+eq(actionCleared([pcl('complete_altering_work base64:eA==', '{"status":"accepted","body":{"result":"completed"}}')]), 0, '받기 성공');
+eq(actionCleared([pcl('execute_gathering base64:eA==', '{"status":"accepted","body":{"error":"interrupted_by_attack","gained":3}}')]), 0, '공격받아 넘어짐 = 실제로 시작함');
+eq(actionCleared([pcl('execute_altering base64:eA==', '{"status":"rejected","body":{"error":"not_enough_ingredient"}}')]), -1, '시작 전 거절은 증거 아님');
+eq(actionCleared([pcl('execute_crafting base64:eA==', '{"status":"accepted","body":{"result":"completed"}}', { denied: true })]), -1, '실행 안 된 호출');
+eq(actionCleared([pcl('stop_action', '{"status":"accepted"}')]), -1, '멈추기는 행동 명령이 아님');
+eq(actionCleared([pcl('execute_gathering base64:eA==', '{"status":"accepted","body":{"result":"completed"}}', { exitCode: 5 })]), -1, '끊김');
+eq(actionCleared(null), -1);
+// 커넥터 사용 시간: 겹친 건 한 번만, since 이전은 안 셈
+eq(usageOf([{ startedAt: 100, endedAt: 110 }, { startedAt: 105, endedAt: 120 }, { startedAt: 130, endedAt: 140 }]), 30);
+eq(usageOf([{ startedAt: 100, endedAt: 110 }, { startedAt: 105, endedAt: 120 }], 115), 5);
+eq(usageOf([{ startedAt: 100, endedAt: 110, denied: true }, { startedAt: 100 }, null]), 0);
 eq(blockText('insufficient_living_skill_level', { skill: '대장 기술' }), '대장 기술 레벨 부족');
 eq(blockText('not_found'), '레시피 없음');
 const mc = matchCalls([{ cmd: 'a' }, { cmd: 'a' }, { cmd: 'b' }], [{ command: 'a', exitCode: 0 }, { command: 'b', exitCode: 1 }]);
@@ -448,6 +468,8 @@ eq(tg.useNames, ['야채볶음', '호박 수프', '통나무', '수수께끼']);
 
 // 게임 PC Windows 알림 규칙
 eq(toastForConnector('정상', '팝업').title, '감독관 등장: 팝업 확인 필요');
+ok(/\[눌렀어요\]/.test(toastForConnector('정상', '팝업').body), '팝업 알림에 [눌렀어요] 안내');
+eq(toastForResult({ id: 'a', kind: '팝업확인' }, '실패', '실패: 오류').title, '팝업 확인 실패');
 eq(toastForConnector('팝업', '팝업'), null, '같은 상태면 안 알림');
 eq(toastForConnector('팝업', '정상'), null);
 eq(toastForConnector('알 수 없음', '로그아웃').key, 'conn-로그아웃');

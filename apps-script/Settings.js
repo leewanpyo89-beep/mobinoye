@@ -13,7 +13,7 @@ function settingDefs_() {
     { key: 'remoteName', type: 'text', def: 'Chrome 원격 데스크톱', max: 40, label: '원격 화면 앱 이름', desc: '원격 화면 앱 이름' },
     { key: 'remoteUrl', type: 'url', def: 'https://remotedesktop.google.com/access', max: 500, label: '원격 화면 링크', desc: '원격 화면 링크 (https://로 시작해야 함)' },
     { key: 'rollCallAlertHour', type: 'int', def: 22, min: 0, max: 23, label: '점호 알림 시작 시각', desc: "'아직 점호 안 했어요' 알림 시작 시각(시, 0~23)" },
-    { key: 'popupLimitMin', type: 'int', def: 55, min: 1, max: 1440, label: '감독관 팝업 한도(분)', desc: '감독관 팝업 추정 한도(분)' },
+    { key: 'popupLimitMin', type: 'int', def: 60, min: 1, max: 1440, label: '감독관 팝업 한도(분)', desc: '감독관 팝업 추정 한도(분): 커넥터 사용 시간 합, 쉬어도 다시 세지 않음' },
     { key: 'tracyHideLimit', type: 'int', def: 10, min: 0, max: 1000, label: '트레이시 생가죽 하루 횟수', desc: '트레이시 생가죽 교환: 하루 횟수' },
     { key: 'tracyHideLogs', type: 'int', def: 1, min: 0, max: 10000, label: '트레이시 생가죽 통나무 개수', desc: '트레이시 생가죽 교환: 1회당 통나무 개수' },
     { key: 'tracyFineLimit', type: 'int', def: 10, min: 0, max: 1000, label: '트레이시 상급 생가죽 하루 횟수', desc: '트레이시 상급 생가죽 교환: 하루 횟수' },

@@ -1,5 +1,5 @@
 import { AlertTriangle, Check, Clock, ExternalLink, LogIn, WifiOff, X } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import type { BannerKind } from '../lib/status';
 
 function RemoteButton({ onClick }: { onClick: () => void }) {
@@ -12,6 +12,30 @@ function RemoteButton({ onClick }: { onClick: () => void }) {
       <ExternalLink className="w-4 h-4 text-[#F59E0B]" />
       <span>원격 화면 열기</span>
     </button>
+  );
+}
+
+/** 감독관 팝업: [원격 화면 열기] + [눌렀어요](게임에서 팝업을 눌렀다고 PC에 알림 → 팝업 대기 중인 노동이 바로 이어감) */
+function PopupButtons({ onRemote, onPopupDone }: { onRemote: () => void; onPopupDone: () => void }) {
+  const [sent, setSent] = useState(false);
+  return (
+    <div className="flex gap-2">
+      <div className="flex-1 min-w-0">
+        <RemoteButton onClick={onRemote} />
+      </div>
+      <button
+        type="button"
+        disabled={sent}
+        onClick={() => {
+          setSent(true);
+          onPopupDone();
+        }}
+        className="flex-1 min-w-0 min-h-[44px] bg-[#1C1E24] hover:bg-[#23262E] disabled:opacity-60 disabled:hover:bg-[#1C1E24] border border-[#2A2D35] rounded text-[13.5px] font-medium text-[#EDEDEF] flex items-center justify-center gap-2 transition-colors"
+      >
+        <Check className="w-4 h-4 text-[#34D399]" />
+        <span>{sent ? '보냈어요' : '눌렀어요'}</span>
+      </button>
+    </div>
   );
 }
 
@@ -64,10 +88,12 @@ function Shell({
 export function AlertBanner({
   kind,
   onRemote,
+  onPopupDone,
   onDismissDone,
 }: {
   kind: BannerKind | null;
   onRemote: () => void;
+  onPopupDone: () => void;
   onDismissDone: () => void;
 }) {
   const iconCls = 'w-4 h-4 flex-shrink-0 mt-0.5';
@@ -98,9 +124,9 @@ export function AlertBanner({
           tone="amber"
           icon={<AlertTriangle className={`${iconCls} text-[#F59E0B]`} />}
           title="감독관 등장: 팝업 확인 필요"
-          desc="게임 화면의 확인 팝업을 눌러 주세요."
+          desc="게임 화면의 확인 팝업을 누른 뒤 [눌렀어요]를 눌러 주세요. 노동은 기다렸다가 이어서 해요."
         >
-          <RemoteButton onClick={onRemote} />
+          <PopupButtons onRemote={onRemote} onPopupDone={onPopupDone} />
         </Shell>
       );
     case 'rollcall':

@@ -467,7 +467,7 @@ test('setup: 탭 8개·머리글·처음 항목 9개, 두 번 실행해도 그�
   eq(new Set(items.map((r) => r.id)).size, 9);
   eq(s.rows('설정').length, 27);
   ok(s.rows('설정').every((r) => r['설명']), '설정 설명');
-  eq(s.rows('설정').find((r) => r['키'] === 'popupLimitMin')['값'], '55');
+  eq(s.rows('설정').find((r) => r['키'] === 'popupLimitMin')['값'], '60');
   eq(s.rows('PC상태').map((r) => r['키']), ['마지막보고', '게임실행', '커넥터상태', '현재작업id', '진행도', '마지막점호',
     '마지막점호성공', '감독관확인까지분', '실행기시작', '실행기id', '마지막오류', '직접요리', '지금할일', '다음할일', '막힌일']);
   eq(s.rows('설정').find((r) => r['키'] === 'laborRecipes')['값'], '[]', '목록 설정은 JSON 글자');
@@ -531,7 +531,7 @@ test('dashboard: 모양과 기본값', () => {
     lastRollCallOk: null, popupMinutes: null, runnerStart: null, lastError: '', manualCook: [], planNow: '', planNext: '', blocked: [] });
   eq(d.settings, {
     remoteName: 'Chrome 원격 데스크톱', remoteUrl: 'https://remotedesktop.google.com/access', rollCallAlertHour: 22,
-    popupLimitMin: 55, tracyHideLimit: 10, tracyHideLogs: 1, tracyFineLimit: 10, tracyFineLogs: 10, malcolmQty: 30,
+    popupLimitMin: 60, tracyHideLimit: 10, tracyHideLogs: 1, tracyFineLimit: 10, tracyFineLogs: 10, malcolmQty: 30,
     malcolmGold: 7500, connorQty: 30, connorGold: 18000, goldTolerance: 5000, nameLogs: '통나무', nameHide: '생가죽',
     nameFineHide: '상급 생가죽', nameFineHidePlus: '상급 생가죽+', modelRollCall: 'haiku', modelCollect: 'haiku',
     modelLabor: 'haiku', modelChat: 'sonnet', laborBlockHours: 3, laborFishMin: 10,
@@ -543,7 +543,7 @@ test('dashboard: setup 전 빈 시트에서도 동작', () => {
   const s = makeServer();
   const d = good(s.api('dashboard'));
   eq(d.items, []);
-  eq(d.settings.popupLimitMin, 55);
+  eq(d.settings.popupLimitMin, 60);
   eq(d.pc.connector, '알 수 없음');
   eq(s.state.ss.getSheets().length, 1, '읽기는 탭을 만들지 않음');
 });
@@ -836,6 +836,10 @@ test('command: id로 한 번만, 점호·수거는 대기 중이면 그걸 돌�
   err(s.api('command', { id: 'short', kind: '자유', text: 'x', source: '명령창' }), 'bad_request', '짧은 id');
   err(s.api('command', { id: 'bad id 123', kind: '자유', text: 'x', source: '명령창' }), 'bad_request');
   err(s.api('command', { id: 'num-00001', kind: '자유', text: 5, source: '명령창' }), 'bad_request');
+  // [눌렀어요](팝업확인): 대기 중이면 하나만
+  const k1 = good(s.api('command', { id: 'pop-00001', kind: '팝업확인', text: '', source: '버튼' })).command;
+  eq([k1.kind, k1.text, k1.status], ['팝업확인', '팝업확인', '대기']);
+  eq(good(s.api('command', { id: 'pop-00002', kind: '팝업확인', text: '팝업확인', source: '버튼' })).command.id, 'pop-00001');
 });
 
 test('commandCancel: 대기일 때만', () => {
@@ -959,7 +963,7 @@ test('settingsSave: 아는 키만, 숫자 변환, https만', () => {
   s.writeDirect('설정', s.rows('설정').find((x) => x['키'] === 'popupLimitMin')._row, { '값': '많이' });
   s.writeDirect('설정', s.rows('설정').find((x) => x['키'] === 'remoteUrl')._row, { '값': 'http://insecure' });
   const d = good(s.api('dashboard')).settings;
-  eq(d.popupLimitMin, 55);
+  eq(d.popupLimitMin, 60);
   eq(d.remoteUrl, 'https://remotedesktop.google.com/access');
 });
 
@@ -1261,8 +1265,10 @@ test('runnerSync: 상태 기록, 놀 때만 다음 지시를 순서대로 가져
   eq(cmdRow(s, 'cmd-labor-1')['결과'], '퇴근으로 취소됐어요.');
   eq(sync(s, false).stopWaiting, true, '퇴근 대기 중');
   addCmd(s, 'cmd-labor-2', '노동');
+  s.clock.now += 1000;
+  addCmd(s, 'cmd-popk-01', '팝업확인'); // [눌렀어요]는 퇴근처럼 먼저(팝업 대기 중인 노동을 바로 이어가게)
   const order = [];
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 5; i++) {
     const c = sync(s, true).command;
     order.push(c.kind);
     eq(c.status, '진행');
@@ -1270,7 +1276,7 @@ test('runnerSync: 상태 기록, 놀 때만 다음 지시를 순서대로 가져
     good(s.api('runnerResult', { id: c.id, status: '실패', result: '아직 준비 중이에요' }));
     eq(pcVal(s, '현재작업id'), '');
   }
-  eq(order, ['퇴근', '점호', '자유', '노동']);
+  eq(order, ['퇴근', '팝업확인', '점호', '자유', '노동']);
   eq(sync(s, true).command, null);
   eq(sync(s, false).stopWaiting, false);
   eq(cmdRow(s, 'cmd-roll-01')['상태'], '실패');

@@ -31,15 +31,16 @@ import {
 import {
   ATTACK_TRIES, DEFAULT_LEVEL, isFood, blockText, buildPlan, classifyCall, defaultBase, defaultLate, execLines, matchCalls,
   parseRead, planReadCommands, planText, readTargets, recipeLookupCommands, recipesFromLookup, retryFirst, snapshotOf,
+  actionCleared, usageOf,
 } from './lib/plan.mjs';
 
 const ONCE = process.argv.includes('--once');
 const RUNNER_ID = 'r' + randomUUID().replace(/-/g, '').slice(0, 15);
 const STARTED_AT = Date.now();
 const MIN = 60_000;
-const IDLE_RESET_MS = 20 * MIN; // 커넥터를 20분 넘게 안 쓰면 감독관 시간 다시 셈(추정)
 const LABOR_MAX_BATCHES = 40;
-const POPUP_GUARD_MIN = 10; // 감독관 팝업까지 이보다 적게 남으면 새 묶음을 안 연다
+const POPUP_LIMIT_MIN = 60; // 감독관 팝업 한도 기본값(커넥터 사용 시간 합, 쉬어도 다시 세지 않음)
+const POPUP_RETRY_MS = 10 * MIN; // 팝업 대기 중인 노동이 행동 명령을 다시 해 보는 간격
 const READ_FAIL_MAX = 2; // 게임 상태를 연달아 이만큼 못 읽으면 노동을 끝냄
 const IDLE_MAX = 3; // 할 일은 있는데 아무것도 못 한 묶음이 연달아 이만큼이면 끝냄
 const GATHER_LIST_MS = 6 * 3600_000; // 채집 목록은 6시간마다 새로 읽음
@@ -124,30 +125,48 @@ function notify(t) {
   });
 }
 
-function setConnector(c) {
+/**
+ * 연결 상태 바꾸기. calls: 그 작업의 커넥터 호출(팝업이 풀렸는지 볼 때).
+ * 팝업이 떠 있어도 읽기 명령은 정상으로 돌아오므로, 팝업은 행동 명령이 성공했을 때나 앱의 [눌렀어요]로만 푼다.
+ */
+function setConnector(c, calls = []) {
   if (!c) return;
+  if (state.connector === '팝업' && c === '정상') {
+    const i = actionCleared(calls);
+    if (i < 0) return; // 읽기만 성공: 아직 팝업으로 봄
+    popupCleared('행동 명령이 성공했어요', calls.slice(i));
+    return;
+  }
   notify(toastForConnector(state.connector, c));
-  if (state.connector === '팝업' && c === '정상') state.usageMs = 0; // 팝업을 확인하고 다시 쓰기 시작
   state.connector = c;
   state.connectorAt = Date.now();
   saveState();
 }
 
-/** 커넥터 사용 시간 세기(감독관 팝업 추정). 묶음으로 읽은 명령은 시간이 겹치므로 겹친 만큼은 한 번만 */
-function countUsage(calls) {
-  for (const c of calls) {
-    if (!c.startedAt || !c.endedAt || c.denied) continue;
-    if (c.startedAt - state.lastCallEnd > IDLE_RESET_MS) state.usageMs = 0;
-    state.usageMs += Math.max(0, c.endedAt - Math.max(c.startedAt, state.lastCallEnd));
-    state.lastCallEnd = Math.max(state.lastCallEnd, c.endedAt);
+/** 팝업 풀림: 감독관 시간을 처음부터(풀린 뒤에 쓴 시간만) 세고, 팝업 대기 중인 노동을 바로 이어감 */
+function popupCleared(why, callsAfter = []) {
+  state.usageMs = usageOf(callsAfter);
+  state.connector = '정상';
+  state.connectorAt = Date.now();
+  saveState();
+  log('팝업 풀림: ' + why);
+  if (labor && labor.popupRetryAt) {
+    labor.popupRetryAt = 0;
+    live.progress = '';
   }
+}
+
+/** 커넥터 사용 시간 세기(감독관 팝업 추정). 쉬어도 다시 세지 않고 팝업이 풀릴 때만 0. 묶음으로 읽은 명령은 시간이 겹치므로 겹친 만큼은 한 번만 */
+function countUsage(calls) {
+  state.usageMs += usageOf(calls, state.lastCallEnd);
+  for (const c of calls) if (c && !c.denied && c.endedAt) state.lastCallEnd = Math.max(state.lastCallEnd, c.endedAt);
   saveState();
 }
 
 function popupMinutes(settings) {
   if (state.connector === '팝업') return 0;
-  if (!state.lastCallEnd || Date.now() - state.lastCallEnd > IDLE_RESET_MS || state.usageMs <= 0) return null;
-  const limit = (settings && settings.popupLimitMin) || 55;
+  if (!state.lastCallEnd) return null; // 아직 커넥터를 쓴 적 없음
+  const limit = (settings && settings.popupLimitMin) || POPUP_LIMIT_MIN;
   return Math.max(0, Math.round(limit - state.usageMs / MIN));
 }
 
@@ -195,11 +214,12 @@ function isGameRunning() {
 }
 
 /**
- * 로그아웃·팝업 풀기: 사용자가 원격 화면에서 다시 로그인하거나 팝업을 확인한 뒤
+ * 로그아웃 풀기: 사용자가 원격 화면에서 다시 로그인한 뒤
  * 다른 Claude 창 등에서 커넥터가 정상 응답을 남기면 last-response.json(읽기만)이 새로 바뀐다.
+ * 팝업은 여기서 풀지 않는다(팝업이 떠 있어도 읽기는 정상 응답을 남김).
  */
 function checkConnectorCleared() {
-  if (state.connector !== '로그아웃' && state.connector !== '팝업') return;
+  if (state.connector !== '로그아웃') return;
   try {
     const st = fs.statSync(LAST_RESPONSE);
     if (st.mtimeMs <= state.connectorAt) return;
@@ -208,8 +228,7 @@ function checkConnectorCleared() {
     const bad = /continuous_run_limit|"blocked"/.test(text) ||
       (v && typeof v === 'object' && !Array.isArray(v) && (typeof v.error === 'string' || v.status === 'rejected' || v.pipe === 'disconnected'));
     if (!bad) {
-      log(`${state.connector} 풀림: 커넥터가 새 정상 응답을 남겼어요`);
-      if (state.connector === '팝업') state.usageMs = 0;
+      log('로그아웃 풀림: 커넥터가 새 정상 응답을 남겼어요');
       setConnector('알 수 없음');
     }
   } catch {
@@ -560,7 +579,7 @@ async function doWork(cmd, settings, gameRunning, memos) {
   const execs = r.calls.filter((c) => !c.denied && EXECUTE_RE.test(' ' + c.command)).length;
   if (before && execs) await finishWork(cmd.id, k, before, settings);
   const conn = connectorFromCalls(r.calls, gameRunning !== false);
-  setConnector(conn.connector);
+  setConnector(conn.connector, r.calls);
   if (conn.fail) return { status: '실패', result: conn.fail };
   const refused = tagLines(r.text, '거절');
   if (refused.length) return { status: '실패', result: '거절: ' + refused[0] };
@@ -613,14 +632,32 @@ async function endLabor(status, result, { defer = false } = {}) {
   await sendResult(l.cmd.id, status, text, null);
 }
 
-/** 노동을 잠깐 쉬는 이유(자동 낚시 대기, 팝업 가까움). 쉬지 않으면 null */
-function laborHold(settings) {
+const POPUP_WAIT_TEXT = '팝업 대기: 게임에서 팝업을 누르고 앱에서 [눌렀어요]를 눌러 주세요';
+
+/** 노동을 잠깐 쉬는 이유(팝업 대기, 자동 낚시 대기). 쉬지 않으면 null */
+function laborHold() {
   if (!labor) return null;
   const now = Date.now();
+  if (state.connector === '팝업' && labor.popupRetryAt && now < labor.popupRetryAt) return POPUP_WAIT_TEXT;
   if (labor.waitUntil && now < labor.waitUntil) return `${labor.fishing ? labor.fishing + ' 낚시 ' : ''}기다리는 중(${Math.ceil((labor.waitUntil - now) / MIN)}분)`;
-  const pm = popupMinutes(settings);
-  if (pm !== null && pm < POPUP_GUARD_MIN) return `팝업까지 ${pm}분: 새 묶음 안 함`;
   return null;
+}
+
+/**
+ * 팝업에 막힘: 노동을 끝내지 않고 '팝업 대기'로 멈춘다(알림은 연결 상태가 팝업으로 바뀔 때).
+ * POPUP_RETRY_MS마다 묶음을 다시 해 봐서 행동 명령이 성공하면 이어가고, 앱의 [눌렀어요]면 바로 이어간다.
+ */
+function popupWait(cmdId) {
+  const first = !labor.popupRetryAt;
+  labor.popupRetryAt = Date.now() + POPUP_RETRY_MS;
+  live.currentCmdId = '';
+  live.planNow = '';
+  live.planNext = '';
+  live.progress = POPUP_WAIT_TEXT;
+  sendProgress(cmdId, POPUP_WAIT_TEXT);
+  log(first
+    ? `노동 팝업 대기: ${POPUP_RETRY_MS / MIN}분마다 다시 해 봐요(앱에서 [눌렀어요]를 누르면 바로 이어가요)`
+    : `  아직 팝업: ${POPUP_RETRY_MS / MIN}분 뒤 다시 해 봐요`);
 }
 
 /** 게임 상태 읽기(정해진 명령만, 가벼운 모델). 연결 문제면 read.stop에 이유 */
@@ -774,7 +811,7 @@ async function doPlanPreview(cmd, settings, gameRunning) {
 async function laborBatch(settings, gameRunning) {
   const pre = preflight(gameRunning);
   if (pre) return endLabor('실패', pre);
-  if (state.connector === '팝업') return endLabor('실패', '실패: 1시간 팝업 확인 필요');
+  // 팝업이면 이번 묶음이 '다시 해 보기': 첫 행동 명령이 성공하면 풀림, 또 막히면 다시 팝업 대기
   if (state.connector === '로그아웃') return endLabor('실패', '실패: 로그아웃: 원격 화면에서 로그인 필요');
   const cmdId = labor.cmd.id;
   const mode = labor.mode;
@@ -787,6 +824,7 @@ async function laborBatch(settings, gameRunning) {
     read = await readGame(settings, need, cmdId, mode);
   }
   if (!labor || labor.stop) return; // 그사이 퇴근
+  if (read.stop && state.connector === '팝업') return popupWait(cmdId);
   if (read.stop) return endLabor('실패', '실패: ' + read.stop);
   if (!read.ok) {
     labor.readFails++;
@@ -859,7 +897,7 @@ async function laborBatch(settings, gameRunning) {
   live.planNext = rest[0] ? rest[0].text : '';
   if (!labor) return; // 그사이 끝남
   const conn = connectorFromCalls(r.calls, gameRunning !== false);
-  setConnector(conn.connector);
+  setConnector(conn.connector, r.calls);
 
   // 줄마다 결과: 성공 / 넘김 / 막힘(몇 시간 쉼) / 멈춤
   const hours = (settings.laborBlockHours || 3) * 60 * MIN;
@@ -920,14 +958,19 @@ async function laborBatch(settings, gameRunning) {
   labor.history.push(`묶음 ${n}: ${done.join(', ') || '한 일 없음'}`);
   log(`  묶음 ${n} 결과: ${done.join(', ') || '한 일 없음'}`);
 
-  if (conn.fail) return endLabor('실패', conn.fail);
+  // 팝업: 이번에 막혔거나 아직 안 풀림(다른 이유로 멈춘 건 그 이유로 끝냄) → 끝내지 않고 팝업 대기
+  if (!labor.stop && (conn.connector === '팝업' || (state.connector === '팝업' && !stopWhy))) {
+    if (!done.length) labor.popupTries++;
+    return popupWait(cmdId);
+  }
+  if (conn.fail && conn.connector !== '팝업') return endLabor('실패', conn.fail);
   if (labor.stop) return; // 퇴근이 끝낸다
   if (r.isError && usageLimited(r)) return endLabor('실패', '멈춤: Claude 사용량 한도');
   if (stopWhy) return endLabor('실패', '멈춤: ' + stopWhy);
   if (!r.calls.length) return endLabor('실패', '실패: ' + noCallsReason(r));
   labor.idle = done.length || again ? 0 : labor.idle + 1;
   if (labor.idle >= IDLE_MAX) return endLabor('완료', '완료: 할 수 있는 일이 없어요(연달아 막힘)');
-  if (labor.batch >= LABOR_MAX_BATCHES) return endLabor('완료', `완료: 묶음 ${LABOR_MAX_BATCHES}개를 마쳐서 쉬어요`);
+  if (labor.batch - labor.popupTries >= LABOR_MAX_BATCHES) return endLabor('완료', `완료: 묶음 ${LABOR_MAX_BATCHES}개를 마쳐서 쉬어요`);
 }
 
 async function doStop(cmd, settings, gameRunning) {
@@ -953,15 +996,30 @@ async function execute(cmd, settings, memos, gameRunning) {
   live.progress = '';
   log(`지시 시작: ${cmd.kind} (${cmd.source}) ${cmd.id}`);
 
+  // 앱의 [눌렀어요]: 게임에서 팝업을 눌렀다는 표시. 감독관 시간을 처음부터 세고 팝업 대기 중인 노동을 바로 이어감
+  if (cmd.kind === '팝업확인') {
+    live.currentCmdId = '';
+    const was = state.connector === '팝업';
+    if (was) popupCleared('앱에서 [눌렀어요]');
+    const text = was ? '완료: 팝업을 눌렀다고 표시했어요' + (labor ? ' · 노동을 이어서 해요' : '') : '완료: 팝업 대기 중이 아니었어요';
+    await sendResult(cmd.id, '완료', text, null);
+    log('지시 끝: 완료 · ' + text);
+    return;
+  }
+
   if (cmd.kind === '노동' || cmd.kind === '준비') {
     live.currentCmdId = '';
     if (labor) {
+      // 팝업 대기 중에 다시 누르면 기다리지 않고 바로 다시 해 봄(팝업이 풀렸으면 이어감)
+      const retry = !!labor.popupRetryAt && state.connector === '팝업';
+      if (retry) labor.popupRetryAt = Date.now();
+      const now = retry ? ' 팝업 대기 중이라 지금 바로 다시 해 봐요.' : '';
       if (cmd.kind === '노동' && labor.mode === '준비') {
         labor.mode = '노동';
         labor.idle = 0;
-        await sendResult(cmd.id, '완료', '교환 준비 중이던 걸 노동으로 이어서 해요(노동도 교환 준비를 같이 해요).');
+        await sendResult(cmd.id, '완료', '교환 준비 중이던 걸 노동으로 이어서 해요(노동도 교환 준비를 같이 해요).' + now);
       } else {
-        await sendResult(cmd.id, '완료', labor.mode === '노동' ? '이미 노동 중이에요. 노동이 교환 준비도 같이 해요.' : '이미 교환 준비 중이에요.');
+        await sendResult(cmd.id, '완료', (labor.mode === '노동' ? '이미 노동 중이에요. 노동이 교환 준비도 같이 해요.' : '이미 교환 준비 중이에요.') + now);
       }
       return;
     }
@@ -970,7 +1028,7 @@ async function execute(cmd, settings, memos, gameRunning) {
       await sendResult(cmd.id, '실패', pre);
       return;
     }
-    labor = { cmd, mode: cmd.kind, batch: 0, history: [], idle: 0, stop: false, first: null, last: null, waitUntil: 0, pending: null, gatherLog: [], fishing: null, readFails: 0, attacks: {}, retryFirst: null };
+    labor = { cmd, mode: cmd.kind, batch: 0, history: [], idle: 0, stop: false, first: null, last: null, waitUntil: 0, pending: null, gatherLog: [], fishing: null, readFails: 0, attacks: {}, retryFirst: null, popupRetryAt: 0, popupTries: 0 };
     log(cmd.kind === '노동' ? '노동 시작: 묶음으로 계속 돌려요(퇴근할 때까지)' : '교환 준비 시작: 부족분을 다 채우거나 퇴근할 때까지');
     return;
   }
@@ -998,7 +1056,8 @@ async function execute(cmd, settings, memos, gameRunning) {
 // ---------- 자동 점호 ----------
 
 async function maybeAutoRollCall(gameRunning) {
-  if (gameRunning !== true || state.connector === '로그아웃' || state.connector === '팝업') return;
+  // 팝업이 떠 있어도 읽기 명령은 정상으로 돌아오므로 점호는 팝업 때도 한다
+  if (gameRunning !== true || state.connector === '로그아웃') return;
   const k = kstNow();
   const now = Date.now();
   let why = null;
@@ -1074,7 +1133,7 @@ async function tick(pre) {
 async function laborStep(game) {
   if (!labor) return false;
   checkConnectorCleared();
-  const hold = laborHold(lastSettings);
+  const hold = laborHold();
   if (hold) {
     if (live.progress !== hold) log('노동 쉼: ' + hold);
     live.progress = hold;

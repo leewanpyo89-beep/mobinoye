@@ -344,6 +344,7 @@ function MainApp({
               <AlertBanner
                 kind={banner}
                 onRemote={() => open('remote')}
+                onPopupDone={() => command('팝업확인', '팝업확인', '버튼', '[눌렀어요]를 보냈어요. PC가 받으면 노동을 이어가요.')}
                 onDismissDone={() => {
                   const key = currentDayKey(data, clockNow());
                   setStr(KEYS.doneDismissed, key);

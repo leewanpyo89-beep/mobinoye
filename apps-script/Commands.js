@@ -3,10 +3,10 @@
 // - 끝난시각(없으면 만든시각)이 7일 지난 줄은 하루 한 번 지운다(command 처리 때 확인).
 // - 퇴근을 넣으면 대기 중인 노동·채집은 취소된다.
 
-var CMD_KINDS_ = ['점호', '노동', '퇴근', '수거', '채집', '자유', '준비'];
+var CMD_KINDS_ = ['점호', '노동', '퇴근', '수거', '채집', '자유', '준비', '팝업확인'];
 var CMD_SOURCES_ = ['버튼', '명령창', '자동'];
 var CMD_STATUSES_ = ['대기', '진행', '완료', '실패', '취소'];
-var CMD_DEDUPE_KINDS_ = ['점호', '수거'];
+var CMD_DEDUPE_KINDS_ = ['점호', '수거', '팝업확인'];
 var CMD_TEXT_MAX_ = 500;
 var CMD_RECENT_ = 30;
 var CMD_KEEP_MS_ = 7 * 86400000;

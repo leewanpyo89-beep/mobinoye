@@ -639,6 +639,35 @@ export function classifyCall(call) {
   return { outcome: 'block', code, reason: blockText(code) };
 }
 
+// 캐릭터를 움직이는 명령(채집·낚시·가공·제작·요리·받기)
+const ACTION_RE = /\s(execute_gathering|execute_altering|execute_crafting|complete_altering_work)(\s|$)/;
+// 행동이 실제로 시작됐다는 뜻의 오류(공격받아 넘어짐, 9분 한도, 게임에서 사용자가 멈춤)
+const RAN_CODES = new Set(['interrupted_by_attack', 'timeout', 'stopped_by_user']);
+
+/**
+ * 감독관 팝업이 풀렸다는 증거: 행동 명령이 성공한(또는 실제로 시작된) 첫 호출의 번호, 없으면 -1.
+ * 팝업이 떠 있어도 읽기 명령은 정상으로 돌아오므로 읽기 성공은 증거가 아니다.
+ */
+export function actionCleared(calls) {
+  return (calls || []).findIndex((c) => {
+    if (!c || c.denied || !ACTION_RE.test(' ' + c.command)) return false;
+    const r = classifyCall(c);
+    return r.outcome === 'ok' || RAN_CODES.has(r.code);
+  });
+}
+
+/** 호출들이 커넥터를 쓴 시간(ms, 겹치는 건 한 번만) */
+export function usageOf(calls, since = 0) {
+  let ms = 0;
+  let end = since;
+  for (const c of calls || []) {
+    if (!c || c.denied || !c.startedAt || !c.endedAt) continue;
+    ms += Math.max(0, c.endedAt - Math.max(c.startedAt, end));
+    end = Math.max(end, c.endedAt);
+  }
+  return ms;
+}
+
 /**
  * 실행한 줄과 결과 짝짓기: 같은 명령이 여러 번이면 순서대로.
  * 공격받아 넘어진 바로 뒤의 같은 명령은 그 줄을 다시 한 것으로 묶는다 → { line, call: 마지막 결과, tries }
