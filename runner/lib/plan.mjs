@@ -294,6 +294,12 @@ function levelTable(settings) {
   const t = Array.isArray(settings && settings.laborLevel) ? settings.laborLevel : [];
   return t.length ? t : DEFAULT_LEVEL;
 }
+/** 채집물에 필요한 도구 이름(사다 주세요·알림용): 레벨업 표에 그 채집물이 있으면 '스킬 도구', 없으면 '채집물 채집 도구' */
+export function toolNameOf(item, settings) {
+  const e = levelTable(settings).find((x) => x && x.name === item && (x.how === '채집' || x.how === '낚시'));
+  return e ? `${e.skill} 도구` : `${item} 채집 도구`;
+}
+
 /** 레벨업을 먼저 할 스킬 이름들(설정 순서). 설정이 없으면 기본값, '없음'·빈 글이면 없음 */
 export function levelFirst(settings) {
   const v = settings && typeof settings.laborLevelFirst === 'string' ? settings.laborLevelFirst : DEFAULT_LEVEL_FIRST;
@@ -523,6 +529,7 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
   const unknown = new Set();
   const manual = new Set();
   const buy = new Set();
+  const tools = new Set(); // 하려던 채집인데 채집 목록에서 도구가 없거나 고장(ToolOk=false)인 것
   const used = new Map(); // 이번 목록에서 쓰기로 한 양
   const seen = new Set();
   let seq = 0;
@@ -695,6 +702,7 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
       if (g) name = g.name; // 채집 목록의 정확한 이름으로
       if (g && g.toolOk === false) {
         blocks.push({ key: 'gather:' + name, reason: '도구 없음·고장' });
+        tools.add(name);
         return false;
       }
       if (isBlocked('gather:' + name)) {
@@ -896,6 +904,10 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
       const extra = { skill: s.name, level: s.level, count: e.count, how: e.how };
       if (e.how === '채집' || e.how === '낚시') {
         const g = gatherSet ? gatherSet.get(e.name) : null;
+        if (g && g.toolOk === false && !isBlocked('gather:' + e.name)) {
+          notes.push(`${e.name}: 도구 없음·고장`);
+          tools.add(e.name);
+        }
         if (!isBlocked('gather:' + e.name) && !(gatherSet && (!g || g.toolOk === false)) && !atMax(e.name)) {
           push({ ...(e.how === '낚시' ? L.fish(e.name) : L.gather(e.name, `레벨업: ${s.name} Lv${s.level}`)), step: STEP.level, why: why(STEP.level), skill: s.name, levelUp: true });
         }
@@ -991,7 +1003,7 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
   const rank = (l) => (l.kind === 'stop' ? 0 : l.kind === 'collect' ? 1 : l.kind === 'alter' ? 2 : 3);
   lines.sort((a, b) => rank(a) - rank(b) || a.step - b.step || a.seq - b.seq);
   return {
-    lines: lines.map(({ seq: _s, ...l }) => l), notes: [...new Set(notes)], blocks, unknown: [...unknown], manual: [...manual], buy: [...buy], levelSkipped, levelWhy,
+    lines: lines.map(({ seq: _s, ...l }) => l), notes: [...new Set(notes)], blocks, unknown: [...unknown], manual: [...manual], buy: [...buy], tools: [...tools], levelSkipped, levelWhy,
     visit, workshop: workshopRows(facs, visit), levelFacs: [...planLevelFacs], spare,
   };
 }

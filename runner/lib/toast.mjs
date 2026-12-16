@@ -72,6 +72,16 @@ export function toastForConnector(prev, next) {
   return { title, body, key: 'conn-' + next, repeatMs: 10 * 60_000 }; // 상태가 바뀔 때만 오므로 짧게
 }
 
+/** 채집 도구가 없거나 고장(다른 도구도 없음): 도구마다 6시간에 한 번 */
+export function toastForTool(tool, item) {
+  return {
+    title: `${tool} 필요`,
+    body: `${item} 채집 도구가 없거나 고장났어요. 가방에 새 도구를 넣어 주세요(앱 '사다 주세요'에도 올렸어요).`,
+    key: 'tool-' + tool,
+    repeatMs: 6 * 3_600_000,
+  };
+}
+
 const KIND_LABEL = { 점호: '점호', 노동: '노동', 준비: '교환 준비', 퇴근: '퇴근', 수거: '가공품 수거', 채집: '채집', 자유: '명령창', 팝업확인: '팝업 확인' };
 
 /**

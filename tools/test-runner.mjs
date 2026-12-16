@@ -15,11 +15,11 @@ import { resultIsError } from '../runner/lib/claude.mjs';
 import {
   alterKnown, cleanShop, durText, emptyShop, facilityTimes, fillShop, hm, learnDiff, learnFull, learnRead, levelFacsOf, markLevelFacs, shopFromRows, shopRows, visitPlan, workshopRows,
 } from '../runner/lib/workshop.mjs';
-import { toastForConnector, toastForResult } from '../runner/lib/toast.mjs';
+import { toastForConnector, toastForResult, toastForTool } from '../runner/lib/toast.mjs';
 import {
   DEFAULT_LEVEL, blockText, buildPlan, classifyCall, completedPicks, connectorCmd, defaultBase, defaultLate, execLines, matchCalls,
   parseRead, planReadCommands, planText, readTargets, recipeLookupCommands, recipesFromLookup, retryFirst, skillOrder, snapshotOf,
-  actionCleared, gainedOf, levelFirst, messageOf, usageOf, buyList, keepBuy, refreshBuyBag, BUY_KEEP_MS, isFood, bagOfCall, ITEMS_CMD, STEP,
+  actionCleared, gainedOf, levelFirst, messageOf, usageOf, buyList, keepBuy, refreshBuyBag, BUY_KEEP_MS, isFood, bagOfCall, ITEMS_CMD, STEP, toolNameOf,
 } from '../runner/lib/plan.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -639,6 +639,29 @@ eq(buildPlan({ read: rd4, settings: ST4, need: [], now: 1000 }).lines.filter((l)
   ok(pP.lines.some((l) => l.key === 'craft:가죽 갑옷 장갑S' && l.levelUp), '경갑: 가죽 갑옷 장갑S 제작(같은 묶음)');
   ok(!pP.lines.some((l) => l.key === 'craft:야채볶음'), '먼저 할 스킬이 줄을 넣었으면 요리는 안 함');
   eq(pP.levelFacs, ['금속 가공 시설']);
+}
+
+// ---------- 도구(5번): 채집 목록에서 도구 없음·고장인 채집을 하려 하면 계획이 알려 줌(실행기가 사다 주세요·알림) ----------
+{
+  eq(toolNameOf('초파리', ST), '곤충 채집 도구', '레벨업 표의 스킬 이름으로');
+  eq(toolNameOf('농어', ST), '낚시 도구');
+  eq(toolNameOf('철 광석', ST), '철 광석 채집 도구', '표에 없으면 채집물 이름으로');
+  const t = toastForTool('곤충 채집 도구', '초파리');
+  eq([t.title, t.key, t.repeatMs], ['곤충 채집 도구 필요', 'tool-곤충 채집 도구', 6 * 3_600_000]);
+  ok(t.body.includes('초파리') && t.body.includes('사다 주세요'));
+  const gT = [...rd.gather.filter((g) => g.name !== '초파리'), { name: '초파리', toolOk: false }];
+  const rdT = { ...rd2, skills: [{ name: '곤충 채집', level: 20, ratio: 0.1 }], missions: [], works: [], completed: [], alter: [], uses: {} };
+  const pT = buildPlan({ read: rdT, settings: { ...ST, laborLevelFirst: '' }, need: [], gatherable: gT, now: 1000 });
+  eq(pT.tools, ['초파리'], '레벨업 채집인데 도구 없음');
+  ok(pT.notes.includes('초파리: 도구 없음·고장'));
+  ok(!pT.lines.some((l) => l.key === 'gather:초파리'));
+  eq(buildPlan({ read: rdT, settings: { ...ST, laborLevelFirst: '' }, need: [], gatherable: gT, now: 1000, blocked: { 'gather:초파리': { until: 9e12, reason: '도구 없음' } } }).tools, [], '이미 막혀 있으면 다시 안 알림');
+  // 교환 재료 채집도
+  const gT2 = rd.gather.map((g) => (g.name === '통나무' ? { ...g, toolOk: false } : g));
+  const pT2 = buildPlan({ read: { ...rd2, skills: [], missions: [] }, settings: ST, need: [{ name: '통나무', need: 999 }], gatherable: gT2, now: 1000 });
+  eq(pT2.tools, ['통나무']);
+  ok(pT2.blocks.some((b) => b.key === 'gather:통나무' && b.reason === '도구 없음·고장'));
+  eq(buildPlan({ read: rdT, settings: ST, need: [], gatherable: rd.gather, now: 1000 }).tools, [], '도구가 있으면 없음');
 }
 
 // ---------- 가공 시설 방문 규칙(lib/workshop.mjs facilityTimes·visitPlan, 계획의 받기·넣기) ----------
