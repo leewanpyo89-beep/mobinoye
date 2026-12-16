@@ -12,6 +12,7 @@ import { POLICY, STOP_COMMANDS, connectorFromCalls, parseSnapshot, prepRows, pre
 import { decide } from '../runner/guard.cjs';
 import { ALIAS_RE, BUNDLE_LIMIT, aliasCalls, aliasOf, exactPrompt, exactSpec, guessSize, packGroups, sizeClass, splitBundle } from '../runner/lib/bundle.mjs';
 import { resultIsError } from '../runner/lib/claude.mjs';
+import { alterKnown, cleanShop, durText, emptyShop, fillShop, learnDiff, learnFull, learnRead, shopFromRows, shopRows } from '../runner/lib/workshop.mjs';
 import { toastForConnector, toastForResult } from '../runner/lib/toast.mjs';
 import {
   DEFAULT_LEVEL, blockText, buildPlan, classifyCall, completedPicks, connectorCmd, defaultBase, defaultLate, execLines, matchCalls,
@@ -306,7 +307,8 @@ eq(plan.lines[0].key, 'collect:목재 가공 시설', '① 끝난 가공품 받�
 eq(plan.lines[0].step, 1);
 eq(JSON.parse(dec(plan.lines[0].cmd)), { displayName: '목재' }, '시설 이름이 아니라 가공품 이름');
 ok(plan.lines.findIndex((l) => l.kind === 'alter') < plan.lines.findIndex((l) => l.kind === 'gather'), '가공 넣기는 채집보다 앞');
-eq(plan.lines.filter((l) => l.key === 'alter:목재').length, 2, '상급 목재 재료(목재 6개 부족) → 목재 가공 2번(5개씩)');
+eq(plan.lines.filter((l) => l.key === 'alter:목재').length, 1, '상급 목재 재료(목재 부족) → 목재 가공: 재료를 몰라서 1번만(가방 차이로 확인)');
+eq(plan.lines.find((l) => l.key === 'alter:목재').verify, true, '확인용 표시');
 eq(plan.lines.find((l) => l.key === 'alter:목재').step, 5, '후반 재료를 위한 가공');
 ok(!keys.includes('alter:특급 목재'), '시설 레벨 부족은 안 넣음');
 eq(plan.blocks, [{ key: 'alter:특급 목재', reason: '시설 레벨 부족' }]);
@@ -354,7 +356,7 @@ ok(tgL.craftNames.includes('사슬 갑옷 장갑S') && tgL.craftNames.includes('
 const ARMOR = { name: '사슬 갑옷 장갑S', variant: null, ok: false, reason: 'not_enough_ingredient', makes: 1, inputs: [{ name: '합금강괴', qty: 2 }, { name: '가죽', qty: 1 }] };
 const rdL = {
   ...rd2, skills: SK, completed: [], missions: [],
-  bag: { ...rd2.bag, 합금강괴: 0, 가죽: 3, 강철괴: 12, 감자: 40, 양파: 30 },
+  bag: { ...rd2.bag, 합금강괴: 0, 가죽: 3, 강철괴: 12, 철괴: 30, 감자: 40, 양파: 30 },
   alter: [{ name: '합금강괴', ok: true, makes: 3, reason: '', missing: [] }, { name: '강철괴', ok: true, makes: 3, reason: '', missing: [] }],
   uses: { 강철괴: ['합금강괴'] },
   craft: { ...rd2.craft, '사슬 갑옷 장갑S': [ARMOR] },
@@ -364,6 +366,7 @@ const pL = buildPlan({ read: rdL, settings: ST, need: [{ name: '강철괴', need
 eq(pL.lines.filter((l) => l.key === 'alter:강철괴').length, 3, '강철괴 가공 3번(한 목록 최대)');
 eq(pL.lines.find((l) => l.key === 'alter:강철괴').text, '강철괴 가공 넣기 (레벨업 재료: 중갑 제작)');
 eq(pL.lines.find((l) => l.key === 'alter:강철괴').step, 6);
+eq(pL.lines.filter((l) => l.key === 'alter:강철괴').every((l) => l.verify), true, '기본값 재료(철괴 3)는 확인 전이라 확인용 표시');
 ok(!pL.lines.some((l) => l.key === 'alter:합금강괴'), '교환용 몫이 모자라는 동안 합금강괴 가공은 안 함');
 ok(!pL.lines.some((l) => l.key === 'craft:야채볶음'), '재료가 없다고 요리로 넘어가지 않음');
 ok(pL.notes.includes('합금강괴: 강철괴는 교환용이라 강철괴부터 따로 더 만들어요'));
@@ -458,7 +461,117 @@ eq(planText({ lines: [] }), '할 일이 없어요');
 eq(planText({ lines: [{ step: 5, text: 'a 가공 넣기' }, { step: 5, text: 'a 가공 넣기' }, { step: 6, text: 'b 채집' }] }), '⑤ a 가공 넣기 ×2 / ⑥ b 채집', '같은 줄은 ×N');
 // 같은 가공은 여러 후반 재료가 원해도 최대 3번
 const rd4 = { ...rd2, alter: [{ name: '은합금괴', ok: true, makes: 1, reason: '', missing: [] }, { name: '특급 A', ok: false, makes: 1, reason: 'not_enough_ingredient', missing: [{ name: '은합금괴', req: 10, own: 0 }] }, { name: '특급 B', ok: false, makes: 1, reason: 'not_enough_ingredient', missing: [{ name: '은합금괴', req: 10, own: 0 }] }] };
-eq(buildPlan({ read: rd4, settings: { ...ST, laborLate: [{ name: '특급 A', target: 5 }, { name: '특급 B', target: 5 }] }, need: [], now: 1000 }).lines.filter((l) => l.key === 'alter:은합금괴').length, 3);
+const SHOP4 = { alter: { 은합금괴: { inputs: [{ name: '특수강괴', qty: 1 }], makes: 1, src: '확인' } }, fac: {} };
+eq(buildPlan({ read: { ...rd4, bag: { ...rd4.bag, 특수강괴: 100 } }, settings: { ...ST, laborLate: [{ name: '특급 A', target: 5 }, { name: '특급 B', target: 5 }] }, need: [], now: 1000, shop: SHOP4 }).lines.filter((l) => l.key === 'alter:은합금괴').length, 3);
+eq(buildPlan({ read: rd4, settings: { ...ST, laborLate: [{ name: '특급 A', target: 5 }, { name: '특급 B', target: 5 }] }, need: [], now: 1000 }).lines.filter((l) => l.key === 'alter:은합금괴').length, 2, '재료를 모르면 원할 때마다 1번(확인용)');
+
+// ---------- 공방표(lib/workshop.mjs): 가공 재료·시설·시간·칸 수를 배움 ----------
+{
+  const sh = emptyShop();
+  eq(alterKnown(sh, '강철괴'), { tried: 0, fac: '', sec: 0, inputs: [{ name: '철괴', qty: 3 }], makes: 3, src: '기본값' }, '기본값(확인 전)');
+  eq(alterKnown(sh, '철괴(철 광석)').inputs, [{ name: '철 광석', qty: 10 }]);
+  eq(alterKnown(sh, '목재').src, '', '모르면 빈 재료');
+  // 가공 목록의 모자란 재료로 배움(일부만 앎), 같은 이름은 첫 번째만
+  const r1 = { alter: [
+    { name: '합금강괴', ok: false, makes: 3, reason: 'not_enough_ingredient', missing: [{ name: '강철괴', req: 3, own: 1 }] },
+    { name: '합금강괴', ok: false, makes: 3, reason: 'not_enough_ingredient', missing: [{ name: '은', req: 9, own: 0 }] },
+    { name: '목재', ok: true, makes: 5, reason: '', missing: [] },
+  ], works: [
+    { name: '상급 옷감+', facility: '옷감 가공 시설', done: false, state: 'NotStarted', left: 9000 },
+    { name: '상급 옷감', facility: '옷감 가공 시설', done: false, state: 'InProgress', left: 248 },
+    { name: '옷감+', facility: '옷감 가공 시설', done: true, state: 'Completed', left: 0 },
+  ] };
+  eq(learnRead(sh, r1, 5), [
+    { kind: '가공 재료', name: '합금강괴' }, { kind: '가공 시설', name: '상급 옷감+' }, { kind: '가공 시간', name: '상급 옷감+' },
+    { kind: '가공 시설', name: '상급 옷감' }, { kind: '가공 시설', name: '옷감+' },
+  ]);
+  eq(alterKnown(sh, '합금강괴'), { tried: 0, fac: '', sec: 0, inputs: [{ name: '강철괴', qty: 3 }], makes: 3, src: '모자란 재료' });
+  eq([alterKnown(sh, '상급 옷감+').fac, alterKnown(sh, '상급 옷감+').sec], ['옷감 가공 시설', 9000], "'대기' 건의 남은 시간 = 가공 시간");
+  eq(alterKnown(sh, '상급 옷감').sec, 0, '가공 중인 건은 남은 시간이라 가공 시간으로 안 씀');
+  eq(learnRead(sh, r1, 6), [], '같은 걸 다시 읽으면 바뀐 것 없음');
+  // 시설 작업 수가 칸 수(모르면 7)보다 많으면 늘림
+  const eight = Array.from({ length: 8 }, () => ({ name: '철괴(철 광석)', facility: '금속 가공 시설', done: false, state: 'NotStarted', left: 120 }));
+  ok(learnRead(sh, { alter: [], works: eight }, 7).some((c) => c.kind === '시설 칸' && c.name === '금속 가공 시설'));
+  eq(sh.fac['금속 가공 시설'].slots, 8, '금속은 8칸');
+  eq(learnFull(sh, '옷감 가공 시설', 7, 8), { kind: '시설 칸', name: '옷감 가공 시설' }, '가득 참이면 그때 작업 수가 칸 수');
+  eq(learnFull(sh, '옷감 가공 시설', 7, 9), null);
+  // 넣기 전후 가방 차이로 확인: 줄어든 것 전부가 재료(요리·소모품·날개는 뺌)
+  eq(learnDiff(sh, '강철괴', { 철괴: 10, 숯: 4, 야채볶음: 5, 통나무: 3 }, { 철괴: 7, 숯: 3, 야채볶음: 4, 통나무: 9 }, { cats: { 야채볶음: 'Food' }, makes: 3, now: 9 }),
+    { kind: '가공 재료', name: '강철괴' });
+  eq(alterKnown(sh, '강철괴').inputs, [{ name: '숯', qty: 1 }, { name: '철괴', qty: 3 }], '기본값(철괴 3)에 없던 숯도 앎');
+  eq(alterKnown(sh, '강철괴').src, '확인');
+  eq(learnDiff(sh, '목재', { 통나무: 5 }, { 통나무: 5 }, { now: 10 }), null, '줄어든 게 없으면 확인 못 함');
+  eq(alterKnown(sh, '목재').tried, 10, '다음엔 1시간 뒤에 다시');
+  // 확인된 재료와 모자란 재료가 맞으면 그대로, 안 맞으면 합쳐서 다시 확인 대상
+  eq(learnRead(sh, { alter: [{ name: '강철괴', ok: false, makes: 3, reason: 'not_enough_ingredient', missing: [{ name: '철괴', req: 3, own: 0 }] }], works: [] }, 11), []);
+  eq(learnRead(sh, { alter: [{ name: '강철괴', ok: false, makes: 3, reason: 'not_enough_ingredient', missing: [{ name: '철괴', req: 4, own: 0 }] }], works: [] }, 12), [{ kind: '가공 재료', name: '강철괴' }]);
+  eq([alterKnown(sh, '강철괴').inputs, alterKnown(sh, '강철괴').src], [[{ name: '숯', qty: 1 }, { name: '철괴', qty: 4 }], '모자란 재료']);
+  // 시트 공방표 줄로 적고 다시 읽기
+  const rows = shopRows(sh, [{ kind: '가공 재료', name: '강철괴' }, { kind: '가공 시설', name: '상급 옷감+' }, { kind: '가공 시간', name: '상급 옷감+' }, { kind: '시설 칸', name: '금속 가공 시설' }, { kind: '가공 시간', name: '없음' }]);
+  eq(rows, [
+    { kind: '가공 재료', name: '강철괴', value: '숯 1 + 철괴 4 → 3개 · 모자란 재료만(확인 전)' },
+    { kind: '가공 시설', name: '상급 옷감+', value: '옷감 가공 시설' },
+    { kind: '가공 시간', name: '상급 옷감+', value: '9000초 (2시간 30분)' },
+    { kind: '시설 칸', name: '금속 가공 시설', value: '8칸' },
+  ]);
+  const back = shopFromRows([...rows, { kind: '가공 재료', name: '상급 옷감+', value: '상급 옷감 3 + 실크 1 → 1개 · 가방 차이로 확인' }, { kind: '가공 재료', name: 'x', value: '엉망' }]);
+  eq(back.alter['강철괴'], { inputs: [{ name: '숯', qty: 1 }, { name: '철괴', qty: 4 }], makes: 3, src: '모자란 재료' });
+  eq(back.alter['상급 옷감+'], { fac: '옷감 가공 시설', sec: 9000, inputs: [{ name: '상급 옷감', qty: 3 }, { name: '실크', qty: 1 }], makes: 1, src: '확인' });
+  eq(back.fac['금속 가공 시설'].slots, 8);
+  ok(!back.alter.x, '못 읽는 줄은 건너뜀');
+  eq([durText(9000), durText(360), durText(90), durText(0)], ['2시간 30분', '6분', '1분 30초', '0초']);
+  const fresh = emptyShop();
+  eq(fillShop(fresh, back), true, '실행기에 없는 것만 시트에서 채움');
+  eq(fresh.alter['상급 옷감+'].src, '확인');
+  eq(fillShop(fresh, back), false);
+  eq(cleanShop({ alter: { a: 1, b: { fac: 'x' } }, fac: null }), { alter: { b: { fac: 'x' } }, fac: {} });
+}
+
+// 가공은 재료로 되는 만큼만 넣고, 모자란 몫은 그 재료부터. 시설에서 곧 받을 양은 빼고 셈
+{
+  const SH = { alter: { '철괴(철 광석)': { inputs: [{ name: '철 광석', qty: 10 }], makes: 3, src: '확인' }, 강철괴: { inputs: [{ name: '철괴', qty: 3 }], makes: 3, src: '확인' } }, fac: {} };
+  const rdS = { ...rd2, skills: [], completed: [], missions: [], works: [], uses: {},
+    alter: [{ name: '철괴(광석)', ok: false, makes: 3, reason: 'not_enough_ingredient', missing: [{ name: '광석', req: 20, own: 0 }] },
+      { name: '철괴(철 광석)', ok: true, makes: 3, reason: '', missing: [] }, { name: '강철괴', ok: true, makes: 3, reason: '', missing: [] }],
+    bag: { ...rd2.bag, '철 광석': 25, 철괴: 4 } };
+  const gS = [...rd.gather.filter((g) => g.name !== '철 광석'), { name: '철 광석', toolOk: true }];
+  // 강철괴 9개 = 3번: 철괴 9개 필요(가방 4 → 1번만) → 강철괴 1번 + 모자란 철괴 5개 = 철괴(철 광석) 2번인데 철 광석 25개라 2번 → 다 됨
+  const p1 = buildPlan({ read: rdS, settings: ST, need: [{ name: '강철괴', need: 9 }], gatherable: gS, now: 1000, shop: SH });
+  eq(p1.lines.filter((l) => l.key === 'alter:강철괴').length, 1, '철괴 4개로는 강철괴 1번');
+  eq(p1.lines.filter((l) => l.key === 'alter:철괴(철 광석)').length, 2, '모자란 철괴 5개 → 철괴(철 광석) 2번(철 광석 20개)');
+  ok(!p1.lines.some((l) => l.verify), '확인된 재료라 확인용 아님');
+  ok(!p1.lines.some((l) => l.key === 'gather:철 광석'), '철 광석은 넉넉');
+  // 철 광석이 모자라면 되는 만큼 넣고 철 광석 채집
+  const p2 = buildPlan({ read: { ...rdS, bag: { ...rdS.bag, '철 광석': 12 } }, settings: ST, need: [{ name: '강철괴', need: 9 }], gatherable: gS, now: 1000, shop: SH });
+  eq(p2.lines.filter((l) => l.key === 'alter:철괴(철 광석)').length, 1, '철 광석 12개 → 1번');
+  ok(p2.lines.some((l) => l.key === 'gather:철 광석' && l.step === 3), '모자란 철 광석은 채집');
+  // 시설에서 받을 강철괴(가공 중 2건 = 6개)가 있으면 그만큼 덜 넣음
+  const works = [{ name: '강철괴', facility: '금속 가공 시설', done: true, state: 'Completed', left: 0 }, { name: '강철괴', facility: '금속 가공 시설', done: false, state: 'InProgress', left: 60 }];
+  const p3 = buildPlan({ read: { ...rdS, works }, settings: ST, need: [{ name: '강철괴', need: 9 }], gatherable: gS, now: 1000, shop: SH });
+  eq(p3.lines.filter((l) => l.key === 'alter:강철괴').length, 1, '6개는 시설에서 받을 것 → 3개만 더(1번)');
+  ok(!p3.lines.some((l) => l.key === 'alter:철괴(철 광석)'), '철괴는 가방 4개로 충분');
+  const p4 = buildPlan({ read: { ...rdS, works: [...works, works[1]] }, settings: ST, need: [{ name: '강철괴', need: 9 }], gatherable: gS, now: 1000, shop: SH });
+  ok(!p4.lines.some((l) => l.kind === 'alter'), '받을 것으로 충분하면 안 넣음');
+  // 가방엔 있는데 교환용 몫이면 안 넣음(레벨업은 따로 더 구함)
+  const p5 = buildPlan({ read: { ...rdS, bag: { ...rdS.bag, 철괴: 3 } }, settings: ST, need: [{ name: '철괴', need: 3 }, { name: '강철괴', need: 3 }], gatherable: gS, now: 1000, shop: SH });
+  ok(!p5.lines.some((l) => l.key === 'alter:강철괴'), '철괴 3개는 교환용이라 강철괴에 안 씀');
+  ok(p5.lines.some((l) => l.key === 'alter:철괴(철 광석)'), '강철괴용 철괴를 따로 만듦');
+  // 기본값(확인 전) 재료는 확인용 표시, 게임은 된다는데 알던 재료로는 안 되면 1번만 넣어 보고 확인
+  const p6 = buildPlan({ read: { ...rdS, bag: { ...rdS.bag, 철괴: 0 } }, settings: ST, need: [{ name: '강철괴', need: 3 }], gatherable: gS, now: 1000, shop: emptyShop() });
+  const v6 = p6.lines.filter((l) => l.key === 'alter:강철괴');
+  eq([v6.length, v6[0] && v6[0].verify], [1, true], '철괴가 없는데 게임은 넣을 수 있다고 함 → 1번 넣어 확인');
+  const p7 = buildPlan({ read: { ...rdS, bag: { ...rdS.bag, 철괴: 0 } }, settings: ST, need: [{ name: '강철괴', need: 3 }], gatherable: gS, now: 1000, shop: { alter: { 강철괴: { tried: 500 } }, fac: {} } });
+  ok(!p7.lines.some((l) => l.key === 'alter:강철괴'), '방금 확인을 못 했으면 1시간은 안 넣음');
+  // 재료 부족 가공: 필요한 횟수만큼의 재료(모자란 재료 × 횟수 − 가방)
+  const p8 = buildPlan({ read: { ...rdS, alter: [{ name: '상급 목재', ok: false, makes: 1, reason: 'not_enough_ingredient', missing: [{ name: '통나무', req: 10, own: 5 }] }], bag: { ...rdS.bag, 통나무: 5 } },
+    settings: ST, need: [{ name: '상급 목재', need: 2 }], gatherable: gS, now: 1000, shop: SH });
+  ok(p8.lines.some((l) => l.key === 'gather:통나무' && l.text === '통나무 채집 (부족 15개)'), '2번 × 10 − 5 = 15개');
+  // 사다 주세요도 공방표 재료로 내려감
+  const SHB = { alter: { '상급 목재': { inputs: [{ name: '통나무', qty: 10 }, { name: '접착제', qty: 1 }], makes: 1, src: '확인' } }, fac: {} };
+  const rdB = { ...rdS, alter: [{ name: '상급 목재', ok: true, makes: 1, reason: '', missing: [] }], bag: { ...rdS.bag, 접착제: 0 } };
+  eq(buyList({ read: rdB, settings: { ...ST, laborRecipes: [...ST.laborRecipes, { name: '접착제', how: '직접', makes: 1, variant: null, inputs: [] }] }, week: [{ name: '상급 목재', need: 2 }], shop: SHB }),
+    [{ name: '접착제', need: 2, bag: 0, buy: 2, for: ['상급 목재'] }], '넣을 수 있는 가공도 배운 재료로 셈');
+}
 
 // 결과 분류: 노동 전체 멈춤은 팝업·로그아웃·가방 가득 참(+정령의 날개)뿐
 eq(classifyCall({ exitCode: 0, stdout: '{"result":"accepted"}' }).outcome, 'ok');

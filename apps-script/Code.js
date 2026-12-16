@@ -96,7 +96,8 @@ function actions_() {
     runnerEnqueueAuto: { write: true, run: function (b) { return runnerEnqueueAuto_(b); } },
     runnerPoll: { write: false, run: function (b) { return runnerPoll_(b); } }, // claim이면 안에서 잠금
     runnerWork: { write: true, run: function (b) { return runnerWork_(b); } },
-    runnerMemo: { write: true, run: function (b) { return runnerMemo_(b); } }
+    runnerMemo: { write: true, run: function (b) { return runnerMemo_(b); } },
+    runnerWorkshop: { write: true, run: function (b) { return runnerWorkshop_(b); } }
   };
 }
 

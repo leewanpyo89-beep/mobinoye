@@ -33,6 +33,7 @@ import {
   parseRead, planReadCommands, planText, readTargets, recipeLookupCommands, recipesFromLookup, retryFirst, snapshotOf,
   actionCleared, gainedOf, messageOf, usageOf,
 } from './lib/plan.mjs';
+import { cleanShop, emptyShop, fillShop, learnDiff, learnFull, learnRead, shopFromRows, shopRows } from './lib/workshop.mjs';
 
 const ONCE = process.argv.includes('--once');
 const RUNNER_ID = 'r' + randomUUID().replace(/-/g, '').slice(0, 15);
@@ -47,7 +48,9 @@ const REST_MAX_MS = 10 * MIN; // (최대)
 const RETRY_REST_MS = 5 * MIN; // 상태를 못 읽었거나 Claude가 커넥터를 못 불렀을 때 쉬는 시간
 const NO_CALL_MAX = 3; // Claude가 연달아 이만큼 커넥터를 못 부르면 노동을 끝냄
 const GATHER_LIST_MS = 6 * 3600_000; // 채집 목록은 6시간마다 새로 읽음
-const SHORT_BLOCK_MS = 30 * MIN; // 재료 부족으로 실패한 일은 30분 쉼
+const SHORT_BLOCK_MS = 30 * MIN; // 같은 이유로 연달아 실패한 일은 30분 쉼
+const LACK_MAX = 2; // 재료 부족 실패: 다음 묶음에서 재료부터 구하고, 연달아 이만큼 실패하면 30분 쉼
+const SHOP_PUSH_MS = 60_000; // 공방표 바뀐 줄은 이 간격으로 모아서 시트에 적음
 const RECIPE_CACHE_MS = 6 * 3600_000; // 레시피·재료 사용처 조회는 6시간 저장해 두고 다시 씀
 const MISSION_MS = 20 * MIN; // 미션은 20분마다만 읽음
 const NEXT_READ_MS = 5 * MIN; // 실행 끝에 읽어 둔 상태는 5분 안에만 다음 묶음에 씀
@@ -78,6 +81,8 @@ const state = {
   usesCache: {}, // 교환용 재료를 쓰는 가공: 이름 → { at, users }
   missions: null, // 미션 { at, list }
   outSize: {}, // 명령 종류별 출력 크기(글자, 최근 큰 값): 읽기 묶음 나누기에 씀
+  shop: emptyShop(), // 공방표: 가공 재료·시설·시간·시설 칸 수(lib/workshop.mjs)
+  shopDirty: {}, // 시트 공방표에 아직 안 적은 줄: '종류|이름' → true
 };
 const live = { lastError: '', currentCmdId: '', progress: '', planNow: '', planNext: '' };
 
@@ -107,6 +112,8 @@ function loadState() {
     for (const k of Object.keys(state.blocked)) if (k.startsWith('collect:') || k === 'alter:은합금괴') delete state.blocked[k];
   }
   delete state.defaultsSaved;
+  state.shop = cleanShop(state.shop);
+  if (!state.shopDirty || typeof state.shopDirty !== 'object') state.shopDirty = {};
 }
 function saveState() {
   try {
@@ -520,6 +527,46 @@ function bg(label, fn) {
   bgChain = bgChain.then(fn).catch((e) => log(`${label} 실패: ${e.code || ''} ${e.message}`));
 }
 
+/** 공방표에서 바뀐 줄 [{ kind, name }] → 시트에 적을 목록에 올림 */
+function markShop(changed) {
+  if (!changed || !changed.length) return;
+  for (const c of changed) if (c) state.shopDirty[c.kind + '|' + c.name] = true;
+  saveState();
+}
+
+let shopPushAt = 0;
+let shopPulled = false;
+let shopBusy = false;
+/**
+ * 공방표: 처음 한 번은 시트에서 읽어 비어 있는 것만 채우고, 바뀐 줄은 SHOP_PUSH_MS마다 모아서 시트에 적는다(기다리지 않음).
+ * 보내는 사이에 또 바뀐 줄은 다음에 다시 보낸다.
+ */
+function syncShop(force = false) {
+  const now = Date.now();
+  const keys = Object.keys(state.shopDirty || {});
+  if (shopBusy || (shopPulled && !keys.length) || (!force && now - shopPushAt < SHOP_PUSH_MS)) return;
+  shopPushAt = now;
+  shopBusy = true;
+  const want = !shopPulled;
+  const send = keys.slice(0, 60).map((k) => ({ key: k, kind: k.split('|')[0], name: k.split('|').slice(1).join('|') }));
+  const rows = shopRows(state.shop, send);
+  const valueOf = (x) => (shopRows(state.shop, [x])[0] || {}).value;
+  const sent = new Map(send.map((x) => [x.key, valueOf(x)]));
+  bg('공방표 저장', async () => {
+    try {
+      const res = await api('runnerWorkshop', { rows, want });
+      for (const x of send) if (valueOf(x) === sent.get(x.key)) delete state.shopDirty[x.key];
+      if (want) {
+        shopPulled = true;
+        if (Array.isArray(res.rows) && fillShop(state.shop, shopFromRows(res.rows))) log('  공방표: 시트에 적어 둔 가공 정보를 불러왔어요');
+      }
+      saveState();
+    } finally {
+      shopBusy = false;
+    }
+  });
+}
+
 /** 작업분 기록(기다리지 않음) */
 function recordWork(cmdId, kind, before, after) {
   if (!before || !after) {
@@ -629,7 +676,7 @@ function setBuy(rows) {
 function updateBuy(read, settings) {
   const week = prepWeek();
   if (!week || !read || !read.ok) return;
-  setBuy(buyList({ read, settings, week, gatherable: read.gather || (state.gatherList && state.gatherList.items) || null }));
+  setBuy(buyList({ read, settings, week, gatherable: read.gather || (state.gatherList && state.gatherList.items) || null, shop: state.shop }));
 }
 
 function prepNeed() {
@@ -753,6 +800,7 @@ function finishRead(list, calls) {
   if (read.gather) state.gatherList = { at: now, items: read.gather };
   if (read.skills.length) state.skills = read.skills;
   read.at = now;
+  if (!read.problems.includes('works') && !read.problems.includes('alter')) markShop(learnRead(state.shop, read, now));
   saveState();
   return read;
 }
@@ -842,7 +890,7 @@ function makePlan(read, settings, need, mode) {
   const plan = buildPlan({
     read, settings, need, mode, blocked: blockedMap, now: Date.now(),
     gatherLog: labor ? labor.gatherLog : [], fishing: labor ? labor.fishing : null, levelLog: labor ? labor.levelLog || [] : [],
-    gatherable: read.gather || (state.gatherList && state.gatherList.items) || null,
+    gatherable: read.gather || (state.gatherList && state.gatherList.items) || null, shop: state.shop,
   });
   const hours = (settings.laborBlockHours || 3) * 60 * MIN;
   for (const b of plan.blocks) if (!state.blocked[b.key]) block(b.key, b.key.split(':').slice(1).join(':'), b.reason, hours);
@@ -901,6 +949,7 @@ async function laborBatch(settings, gameRunning) {
   }
   labor.readFails = 0;
   labor.noCalls = 0;
+  if (!labor.lack) labor.lack = {};
   const snap = snapshotOf(read, workNames(settings, need));
   if (labor.pending && snap) {
     recordWork(cmdId, mode, labor.pending, snap);
@@ -924,7 +973,11 @@ async function laborBatch(settings, gameRunning) {
     plan.lines = retryFirst(plan.lines, labor.retryFirst);
     labor.retryFirst = null;
   }
-  const run = execLines(plan.lines);
+  // 가공 재료 확인: 확인 전 재료로 넣는 가공은 그것 1번만 따로 넣고 전후 가방을 비교한다(다른 일이 섞이면 차이를 못 나눔).
+  // 받기·낚시 멈춤이 있는 묶음에서는 확인 줄을 빼고 하고, 다음 묶음에서 확인한다.
+  const verifyLine = plan.lines.find((l) => l.verify) || null;
+  const verifyNow = !!verifyLine && !plan.lines.some((l) => l.kind === 'collect' || l.kind === 'stop');
+  const run = verifyNow ? [verifyLine] : execLines(plan.lines.filter((l) => !l.verify));
   if (!run.length) {
     const bl = blockedNow();
     if (bl.length) log('  막힌 일: ' + bl.join(', '));
@@ -933,6 +986,7 @@ async function laborBatch(settings, gameRunning) {
   labor.batch++;
   const n = labor.batch;
   log(`${mode === '준비' ? '교환 준비' : '노동'} 묶음 ${n}: ${run.map((l) => l.text).join(' / ')}`);
+  if (verifyNow) log(`  가공 재료 확인: ${verifyLine.name} 1번만 넣고 전후 가방을 비교해요`);
   if (plan.notes.length) log('  참고: ' + plan.notes.slice(0, 6).join(' / '));
   if (plan.levelWhy && plan.levelWhy.length) log('  레벨업 못 한 스킬: ' + plan.levelWhy.join(' / '));
   const rest = plan.lines.filter((l) => !run.includes(l));
@@ -977,10 +1031,14 @@ async function laborBatch(settings, gameRunning) {
   const gathered = [];
   let ran = 0;
   let again = false; // 넘어진 채집을 다음 묶음에서 다시 함(아무것도 못 한 묶음으로 안 셈)
+  let verifyOk = false; // 확인용 가공이 들어감
+  const lackSeen = new Set(); // 이번 묶음에서 재료 부족으로 센 줄(같은 줄 여러 번은 한 번만)
+  const fullAlters = new Set(); // 가득 참(queue_full)으로 못 넣은 가공 이름 → 그 시설 칸 수를 배움
   for (const { line, call, tries } of matchCalls(run, r.calls)) {
     if (!call) continue;
     ran++;
     const c = classifyCall(call);
+    if (line === verifyLine && c.outcome === 'ok') verifyOk = true;
     if (tries > 1) log(`  ${line.text}: 공격받아 넘어져서 다시 함(${tries}번째${c.outcome === 'ok' ? '에 성공' : ''})`);
     if (c.outcome === 'stop') break;
     if (c.code === 'interrupted_by_attack') {
@@ -1018,18 +1076,42 @@ async function laborBatch(settings, gameRunning) {
       block(line.key, line.name || line.text, why, t >= 2 ? hours : SHORT_BLOCK_MS);
       continue;
     }
+    if (c.code === 'not_enough_ingredient' && line.kind !== 'collect') {
+      // 재료 부족: 막지 않고 다음 묶음에서 모자란 재료부터 구한다(가공 목록·레시피를 새로 읽어 계산).
+      // 같은 줄이 연달아 LACK_MAX번 재료 부족이면 그때만 30분 쉼
+      if (lackSeen.has(line.key)) continue;
+      lackSeen.add(line.key);
+      if (line.kind === 'craft' && state.craftCache) delete state.craftCache[line.name];
+      const t = (labor.lack[line.key] || 0) + 1;
+      if (t >= LACK_MAX) {
+        delete labor.lack[line.key];
+        block(line.key, line.name || line.text, '재료 부족(연달아)', SHORT_BLOCK_MS);
+      } else {
+        labor.lack[line.key] = t;
+        again = true;
+        log(`  ${line.text}: 재료 부족 → 다음 묶음에서 모자란 재료부터 구해요`);
+      }
+      continue;
+    }
     if (c.outcome === 'block') {
       // 가공품 받기는 막지 않는다(다음 묶음에 다시 확인)
       if (line.kind === 'collect') log(`  ${line.text} 실패: ${blockText(c.code, line)}${messageOf(call) ? ' · ' + messageOf(call) : ''}`);
-      else block(line.key, line.name || line.text, blockText(c.code, line), c.code === 'not_enough_ingredient' ? SHORT_BLOCK_MS : hours);
+      else block(line.key, line.name || line.text, blockText(c.code, line), hours);
       continue;
     }
     if (c.outcome !== 'ok') {
       // 안 된 이유를 기록에 남김(다음에 원인을 찾을 수 있게)
       const m = messageOf(call);
       log(`  ${line.text}: ${c.reason || c.code || '안 됨'}${c.code ? ' (' + c.code + ')' : ''}${m ? ' · ' + m : ''}`);
+      if (c.code === 'queue_full' && line.kind === 'alter') fullAlters.add(line.name);
+      if (line.kind === 'collect' && /no_completed|not_completed/.test(c.code)) {
+        // 헛걸음 원인 찾기: 그때 읽은 그 시설의 작업들
+        const at = (read.works || []).filter((w) => w.facility === line.name);
+        log(`    (그때 읽은 ${line.name}: ${at.map((w) => `${w.name} ${w.done ? '끝남' : w.state === 'InProgress' ? '가공 중' : '대기'}`).join(', ') || '작업 없음'} · 받기에 쓴 이름: ${line.pick || '?'})`);
+      }
       continue;
     }
+    if (labor.lack[line.key]) delete labor.lack[line.key];
     done.push(line.text);
     if (line.kind === 'gather') gathered.push(line.name);
     if (line.levelUp) labor.levelLog = [...labor.levelLog, line.key].slice(-6); // 같은 레벨업 제작 연달아 막기용
@@ -1044,6 +1126,33 @@ async function laborBatch(settings, gameRunning) {
   if (ran) labor.pending = snap;
   // 실행 끝에 읽은 상태: 다 읽었으면 작업분을 바로 기록하고 다음 묶음에 씀
   const nr = finishRead(nextList, r.calls);
+  // 가공 재료 확인: 그 가공 1번만 넣은 전후 가방 차이 = 1번 재료 전부
+  if (verifyLine && verifyOk && nr.ok && read.ok) {
+    const a = (read.alter || []).find((x) => x.name === verifyLine.name);
+    const ch = learnDiff(state.shop, verifyLine.name, read.bag, nr.bag, { cats: { ...read.cats, ...nr.cats }, makes: a ? a.makes : 0 });
+    if (ch) {
+      markShop([ch]);
+      const e = state.shop.alter[verifyLine.name];
+      log(`  가공 재료 확인: ${verifyLine.name} = ${e.inputs.map((i) => `${i.name} ${i.qty}`).join(' + ')} → ${e.makes}개(가방 차이)`);
+    } else {
+      log(`  가공 재료 확인 못 함: ${verifyLine.name}(가방에서 줄어든 게 없음) → 1시간 뒤 다시`);
+    }
+    saveState();
+  }
+  // 가득 참: 그 시설의 지금 작업 수(끝났는데 안 받은 것 포함) = 칸 수
+  if (fullAlters.size && nr.ok) {
+    for (const name of fullAlters) {
+      const e = state.shop.alter[name];
+      const fac = e && e.fac;
+      if (!fac) continue;
+      const n = (nr.works || []).filter((w) => w.facility === fac).length;
+      const ch = learnFull(state.shop, fac, n);
+      if (ch) {
+        markShop([ch]);
+        log(`  ${fac}: 가득 참 → 칸 수 ${n}칸으로 기록`);
+      }
+    }
+  }
   if (nr.ok && !stopWhy) {
     labor.nextRead = nr;
     const after = snapshotOf(nr, workNames(settings, need));
@@ -1053,6 +1162,7 @@ async function laborBatch(settings, gameRunning) {
     }
     if (after) labor.last = after;
   }
+  syncShop();
   labor.history.push(`묶음 ${n}: ${done.join(', ') || '한 일 없음'}`);
   log(`  묶음 ${n} 결과: ${done.join(', ') || '한 일 없음'}`);
 
@@ -1150,7 +1260,7 @@ async function execute(cmd, settings, memos, gameRunning) {
       await sendResult(cmd.id, '실패', pre);
       return;
     }
-    labor = { cmd, mode: cmd.kind, batch: 0, history: [], idle: 0, stop: false, first: null, last: null, waitUntil: 0, pending: null, gatherLog: [], fishing: null, readFails: 0, attacks: {}, retryFirst: null, popupRetryAt: 0, restUntil: 0, restText: '', timeouts: {}, noCalls: 0, idleLines: {}, levelLog: [] };
+    labor = { cmd, mode: cmd.kind, batch: 0, history: [], idle: 0, stop: false, first: null, last: null, waitUntil: 0, pending: null, gatherLog: [], fishing: null, readFails: 0, attacks: {}, retryFirst: null, popupRetryAt: 0, restUntil: 0, restText: '', timeouts: {}, noCalls: 0, idleLines: {}, levelLog: [], lack: {} };
     log(cmd.kind === '노동' ? '노동 시작: 묶음으로 계속 돌려요(퇴근할 때까지)' : '교환 준비 시작: 부족분을 다 채우거나 퇴근할 때까지');
     return;
   }
@@ -1293,6 +1403,7 @@ async function main() {
   process.on('exit', () => warmDown());
   pruneLogs();
   log(`실행기 시작 (id ${RUNNER_ID}, node ${process.version}${ONCE ? ', 한 번만' : ''})`);
+  syncShop(true); // 시트 공방표에서 비어 있는 것 채우기 + 못 적은 줄 적기
 
   let errors = 0;
   let lastFull = 0;

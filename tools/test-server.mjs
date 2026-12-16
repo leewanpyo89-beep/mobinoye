@@ -434,7 +434,7 @@ test('bad_request: 본문·action 형식', () => {
   for (const a of ['runnerSync', 'runnerProgress', 'runnerResult', 'runnerEnqueueAuto']) err(s.api(a), 'bad_request', a + ' 인자 없음');
 });
 
-test('setup: 탭 8개·머리글·처음 항목 9개, 두 번 실행해도 그대로', () => {
+test('setup: 탭 9개·머리글·처음 항목 9개, 두 번 실행해도 그대로', () => {
   const s = makeServer();
   const first = s.setup();
   eq(first.renamedFirstSheet, true);
@@ -443,7 +443,7 @@ test('setup: 탭 8개·머리글·처음 항목 9개, 두 번 실행해도 그�
   eq(first.pcKeysAdded, 17);
   eq(first.tokenSet, true);
   const names = s.state.ss.getSheets().map((x) => x.getName());
-  eq(names, ['항목', '체크', 'PC상태', '명령', '재료', '기준값', '설정', '메모']);
+  eq(names, ['항목', '체크', 'PC상태', '명령', '재료', '기준값', '설정', '메모', '공방표']);
   eq(s.headers('항목'), ['id', '제목', '설명', '주기', '구분', '자동키', '순서', '삭제됨', '마을', '교환', '장소']);
   eq(s.headers('체크'), ['항목id', '기간키', '자동상태', '자동진행도', '자동메모', '자동시각', '직접상태', '직접시각']);
   eq(s.headers('PC상태'), ['키', '값']);
@@ -452,6 +452,7 @@ test('setup: 탭 8개·머리글·처음 항목 9개, 두 번 실행해도 그�
   eq(s.headers('기준값'), ['기준종류', '기간키', '종류', '시각', '통나무', '생가죽', '상급 생가죽', '상급 생가죽+', '골드', '명령id', '시작시각', '끝시각']);
   eq(s.headers('설정'), ['키', '값', '설명']);
   eq(s.headers('메모'), ['시각', '명령id', '내용', '사용']);
+  eq(s.headers('공방표'), ['종류', '이름', '값', '시각']);
   for (const sh of s.state.ss.getSheets()) {
     eq(sh.getFrozenRows(), 1, sh.getName() + ' 머리글 고정');
     eq(sh.fmts[500][3], '@', sh.getName() + ' 전체 글자 형식');
@@ -475,7 +476,7 @@ test('setup: 탭 8개·머리글·처음 항목 9개, 두 번 실행해도 그�
   // 두 번째 실행
   const second = s.setup();
   eq(second, { tabsCreated: [], renamedFirstSheet: false, itemsSeeded: 0, settingsAdded: 0, pcKeysAdded: 0, tokenSet: true });
-  eq(s.state.ss.getSheets().length, 8);
+  eq(s.state.ss.getSheets().length, 9);
   eq(s.rows('항목').length, 9);
   eq(s.rows('설정').length, 29);
   eq(s.rows('PC상태').length, 17);
@@ -504,7 +505,7 @@ test('setup: 토큰 없을 때 안내, 첫 시트에 내용이 있으면 이름�
   eq(sum.renamedFirstSheet, false);
   eq(sum.tokenSet, false);
   eq(s.state.ss.getSheets().map((x) => x.getName())[0], '시트1');
-  eq(s.state.ss.getSheets().length, 9);
+  eq(s.state.ss.getSheets().length, 10);
   ok(s.state.logs.some((l) => l.includes('SECRET_TOKEN: 없음')));
 });
 
@@ -1339,6 +1340,32 @@ test('runnerSync: 노동은 holding으로 붙잡은 채 다른 지시를 먼저,
   s.writeDirect('메모', 2, { '사용': '2026-12-16' });
   addCmd(s, 'cmd-free-01', '자유', '가방 무게 알려줘');
   eq(sync(s, true).memos, ['x'.repeat(200)]);
+});
+
+test('runnerWorkshop: 공방표 줄을 적고(같은 종류·이름은 고침) want면 전체를 돌려줌', () => {
+  const s = ready();
+  const empty = good(s.api('runnerWorkshop', { want: true }));
+  eq([empty.saved, empty.rows], [0, []], '탭이 없어도 빈 표');
+  const a = good(s.api('runnerWorkshop', { rows: [
+    { kind: '가공 재료', name: '강철괴', value: '철괴 3 → 3개 · 기본값(확인 전)' },
+    { kind: '가공 시설', name: '강철괴', value: '금속 가공 시설' },
+    { kind: '시설 칸', name: '금속 가공 시설', value: '8칸' },
+    { kind: '모르는 종류', name: 'x', value: 'y' },
+    { kind: '가공 시간', name: '  ', value: '1초' },
+    { kind: '가공 재료', name: '강철괴', value: '철괴 3 + 숯 1 → 3개 · 가방 차이로 확인' },
+    'x',
+  ] }));
+  eq([a.saved, a.rows], [3, null], '같은 종류·이름은 마지막 값 하나, 이상한 줄은 버림');
+  eq(s.rows('공방표').map((r) => [r['종류'], r['이름'], r['값']]), [
+    ['가공 재료', '강철괴', '철괴 3 + 숯 1 → 3개 · 가방 차이로 확인'], ['가공 시설', '강철괴', '금속 가공 시설'], ['시설 칸', '금속 가공 시설', '8칸'],
+  ]);
+  ok(s.rows('공방표').every((r) => /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(r['시각'])), '시각');
+  const b = good(s.api('runnerWorkshop', { rows: [{ kind: '시설 칸', name: '금속 가공 시설', value: '8칸' }, { kind: '시설 칸', name: '옷감 가공 시설', value: '7칸\n' }, { kind: '가공 시간', name: '상급 옷감+', value: 'x'.repeat(300) }], want: true }));
+  eq(b.saved, 2, '같은 값은 안 씀');
+  eq(s.rows('공방표').length, 5);
+  eq(b.rows.map((r) => [r.kind, r.name, r.value.length]), [['가공 재료', '강철괴', 27], ['가공 시설', '강철괴', 8], ['시설 칸', '금속 가공 시설', 2], ['시설 칸', '옷감 가공 시설', 2], ['가공 시간', '상급 옷감+', 200]]);
+  ok(typeof b.rows[0].at === 'string' && b.rows[0].at.length > 0);
+  err(s.call({ token: 'wrong', action: 'runnerWorkshop', rows: [] }), 'forbidden');
 });
 
 test('runnerPoll: 대기 지시가 생겼는지만 가볍게 (퇴근 > 대기 > 없음)', () => {
