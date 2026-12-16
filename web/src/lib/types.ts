@@ -92,6 +92,25 @@ export interface PcState {
   buy: BuyRow[];
   /** 이번 주에 [샀어요]를 누른 이름 */
   bought: string[];
+  /** 가공 시설(공방) 상태 (노동이 계산) */
+  workshop: WorkshopRow[];
+}
+
+/** 가공 시설 한 곳 (시각은 ms) */
+export interface WorkshopRow {
+  fac: string;
+  /** 칸 수 */
+  slots: number;
+  /** 지금 작업 수(끝났는데 안 받은 것 포함) */
+  total: number;
+  /** 끝났는데 안 받은 수 */
+  done: number;
+  /** 가공 중인 것 */
+  busy: string;
+  /** 다 끝나는 시각 */
+  end: number | null;
+  /** 노동이 다음에 들르는 시각(노동 중일 때만) */
+  visitAt: number | null;
 }
 
 /** 사다 주세요 한 줄: 이번 주 남은 교환에 필요한 양 − 가방 = 살 개수 (0이면 가방에 있음) */
@@ -164,6 +183,8 @@ export interface Settings {
   modelChat: string;
   /** 노동: 막힌 일을 쉬는 시간(시간) */
   laborBlockHours: number;
+  /** 노동 한 단위(분): 가공이 이보다 짧으면 다 끝난 뒤, 길면 마지막 작업이 시작할 때 들름 */
+  laborUnitMin: number;
   /** 노동: 자동 낚시를 켜고 기다리는 시간(분) */
   laborFishMin: number;
   laborLevelFirst: string;

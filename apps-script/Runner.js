@@ -41,6 +41,8 @@ function runnerStatusFields_(b, now) {
   }
   // 사다 주세요(채집·가공·제작으로 못 구하는 교환 재료, 이번 주 필요 수와 가방). 보낸 때만 바꾼다.
   if (Array.isArray(st.buy)) out['사다주세요'] = JSON.stringify(cleanBuyRows_(st.buy));
+  // 가공 시설(공방) 줄: 노동이 계산한 시설별 상태. 보낸 때만 바꾼다.
+  if (Array.isArray(st.workshop)) out['공방'] = JSON.stringify(cleanWorkshopRows_(st.workshop));
   return out;
 }
 

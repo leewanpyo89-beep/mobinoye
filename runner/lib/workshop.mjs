@@ -15,6 +15,17 @@ export function baseName(n) {
 
 /** 시설 칸 수를 모를 때 */
 export const DEFAULT_SLOTS = 7;
+/** '노동 한 단위' 기본(분, 설정 laborUnitMin): 큐가 이 안에 다 끝나면 짧은 가공 */
+export const UNIT_MIN = 20;
+/** 방문 시각이 이만큼 안으로 비슷한 시설은 한 번에 묶어서 들른다(늦은 쪽 시각에) */
+export const GROUP_MS = 5 * 60_000;
+/** 방문 시각이 이만큼 안으로 남았으면 지금 들른다 */
+export const DUE_SLACK_MS = 15_000;
+/** 레벨업 재료를 가공한 시설로 기억하는 시간(낮에 긴 후반 재료를 그 시설에 넣지 않음) */
+export const LEVEL_FAC_MS = 24 * 3600_000;
+
+/** KST 'HH:MM' */
+export const hm = (ms) => new Date(ms + 9 * 3600_000).toISOString().slice(11, 16);
 /** 가방 차이로 확인을 못 했으면(줄어든 게 없음) 이만큼 뒤에 다시 */
 export const VERIFY_RETRY_MS = 60 * 60_000;
 
@@ -145,7 +156,7 @@ export function learnRead(shop, read, now = Date.now()) {
   for (const [f, n] of Object.entries(count)) {
     const cur = shop.fac[f] || {};
     if (n > (cur.slots || DEFAULT_SLOTS)) {
-      shop.fac[f] = { slots: n, src: '본 것', at: now };
+      shop.fac[f] = { ...cur, slots: n, src: '본 것', at: now };
       ch.add('시설 칸', f);
     }
   }
@@ -186,7 +197,7 @@ export function learnFull(shop, facility, count, now = Date.now()) {
   if (!facility || !(count > 0)) return null;
   const cur = shop.fac[facility] || {};
   if (cur.slots === count && cur.src === '가득') return null;
-  shop.fac[facility] = { slots: count, src: '가득', at: now };
+  shop.fac[facility] = { ...cur, slots: count, src: '가득', at: now };
   return { kind: '시설 칸', name: facility };
 }
 
@@ -284,4 +295,126 @@ export function fillShop(shop, from) {
     }
   }
   return any;
+}
+
+// ---------- 시설 방문 규칙 (docs/LABOR-ISSUES.md 부록 '가공 시설 방문 규칙') ----------
+
+/** 공방표로 아는 시설 이름들(작업이 없어도 칸 수·가공 → 시설로 앎) */
+function knownFacilities(shop) {
+  const out = new Set(Object.keys((shop && shop.fac) || {}));
+  for (const e of Object.values((shop && shop.alter) || {})) if (e && e.fac) out.add(e.fac);
+  return out;
+}
+
+/**
+ * 시설마다 지금 상태와 방문 시각. works: 읽은 가공 현황(read.works), base: 그걸 읽은 시각.
+ * 시설은 한 번에 1건씩 차례로 가공하고, '대기' 건의 남은 시간 = 가공 시간 전체(12-16 조회).
+ * → Map(시설 → { fac, slots, sure, total, done, pending, free, busy, end, lastStart, long, visitAt, latest })
+ *   total: 작업 수(끝났는데 안 받은 것 포함: 받기 전까지 칸을 차지함), free = slots − total
+ *   end: 큐가 다 끝나는 때, lastStart: 마지막 작업이 시작하는 때(이미 가공 중이면 base)
+ *   visitAt: 들를 때 — 작업이 없으면 null(넣을 게 있을 때만 감), 다 끝났으면 base,
+ *     짧은 가공(큐가 unit 안에 끝남)은 다 끝난 뒤(end), 긴 가공은 마지막 작업이 시작할 때(lastStart: 받은 만큼 다시 채움),
+ *     긴 가공인데 가공 중 1건뿐이고 끝난 게 없으면 그 1건이 끝난 뒤(end).
+ *   latest: 묶어서 들를 때 늦어도 되는 때 — 긴 가공은 마지막 작업이 끝나기 전, 그 밖은 방문 시각(지났으면 지금)부터 GROUP_MS
+ */
+export function facilityTimes(works, shop, { base = Date.now(), now = base, unitMs = UNIT_MIN * 60_000 } = {}) {
+  const by = new Map();
+  for (const f of knownFacilities(shop)) by.set(f, []);
+  for (const w of works || []) {
+    if (!w || !w.facility) continue;
+    if (!by.has(w.facility)) by.set(w.facility, []);
+    by.get(w.facility).push(w);
+  }
+  const out = new Map();
+  for (const [fac, ws] of by) {
+    const known = (shop && shop.fac && shop.fac[fac]) || {};
+    const slots = known.slots || DEFAULT_SLOTS;
+    const done = ws.filter((w) => w.done).length;
+    const prog = ws.filter((w) => !w.done && w.state === 'InProgress');
+    const wait = ws.filter((w) => !w.done && w.state !== 'InProgress');
+    let t = base + (prog.length ? Math.max(...prog.map((w) => Math.max(0, w.left || 0))) : 0) * 1000;
+    let lastStart = base;
+    for (const w of wait) {
+      lastStart = t;
+      t += Math.max(0, w.left || 0) * 1000;
+    }
+    const pending = prog.length + wait.length;
+    const long = t - base > unitMs;
+    let visitAt = null;
+    if (!pending) visitAt = done ? base : null;
+    else if (!long) visitAt = t;
+    else visitAt = done > 0 || pending >= 2 ? lastStart : t;
+    const window = long && visitAt === lastStart;
+    out.set(fac, {
+      fac, slots, sure: known.src === '가득', total: ws.length, done, pending, free: Math.max(0, slots - ws.length),
+      busy: (prog[0] || wait[0] || {}).name || '', end: t, lastStart, long, visitAt,
+      latest: visitAt == null ? null : window ? t - 60_000 : Math.max(visitAt, now) + GROUP_MS,
+    });
+  }
+  return out;
+}
+
+/**
+ * 들를 시설 묶음: 방문 시각이 가장 이른 시설부터 GROUP_MS 안(이미 지난 건 지금부터)에 드는 시설을 늦은 쪽 시각에 같이 들른다.
+ * 묶음 안의 시설은 모두 그 시각이 늦어도 되는 때(latest) 안이어야 한다(긴 가공은 마지막 작업이 끝나 놀지 않게).
+ * → { group: [시설 이름], at: 묶음 방문 시각|null, due: 지금 들름, next: 지금 들르지 않는 시설 중 가장 이른 방문 시각|null }
+ */
+export function visitPlan(facs, now = Date.now(), groupMs = GROUP_MS) {
+  const pick = (list) => {
+    const c = list.filter((f) => f.visitAt != null).sort((a, b) => a.visitAt - b.visitAt);
+    if (!c.length) return { group: [], at: null };
+    const until = Math.max(now, c[0].visitAt) + groupMs;
+    const group = [];
+    let at = Math.max(now, c[0].visitAt);
+    for (const f of c) {
+      if (f.visitAt > until) break;
+      const t = Math.max(at, f.visitAt);
+      if (group.length && [...group, f].some((g) => g.latest != null && t > g.latest)) continue;
+      group.push(f);
+      at = t;
+    }
+    return { group, at };
+  };
+  const list = [...(facs ? facs.values() : [])];
+  const first = pick(list);
+  if (!first.group.length) return { group: [], at: null, due: false, next: null };
+  const names = first.group.map((f) => f.fac);
+  if (first.at > now + DUE_SLACK_MS) return { group: names, at: first.at, due: false, next: first.at };
+  const rest = pick(list.filter((f) => !first.group.includes(f)));
+  return { group: names, at: first.at, due: true, next: rest.at };
+}
+
+/** 레벨업 재료를 가공하는 시설로 표시(낮엔 긴 후반 재료를 안 넣음). 바뀐 게 있으면 true */
+export function markLevelFacs(shop, facs, now = Date.now()) {
+  ensure(shop);
+  let any = false;
+  for (const f of facs || []) {
+    if (!f) continue;
+    const cur = shop.fac[f] || {};
+    if (cur.lv && now - cur.lv < 3600_000) continue; // 1시간 안에 표시한 건 그대로(저장 줄이기)
+    shop.fac[f] = { ...cur, lv: now };
+    any = true;
+  }
+  return any;
+}
+
+/** 레벨업 재료를 가공하는 시설(최근 LEVEL_FAC_MS 안에 표시) */
+export function levelFacsOf(shop, now = Date.now()) {
+  return Object.entries((shop && shop.fac) || {}).filter(([, e]) => e && e.lv && now - e.lv < LEVEL_FAC_MS).map(([f]) => f);
+}
+
+/**
+ * 앱 공방 줄: 시설마다 '5/8칸 · 철괴 가공 중 · 다 끝남 18:40 · 다음 방문 18:34'의 재료
+ * → [{ fac, slots, total, done, busy, end, visitAt }] (작업이 없는 시설도 칸 수를 알면 '비어 있음'으로)
+ */
+export function workshopRows(facs, visit) {
+  const out = [];
+  for (const f of facs ? facs.values() : []) {
+    const inGroup = visit && visit.group.includes(f.fac);
+    out.push({
+      fac: f.fac, slots: f.slots, total: f.total, done: f.done, busy: f.pending ? f.busy : '',
+      end: f.pending ? f.end : null, visitAt: f.visitAt == null ? null : inGroup ? visit.at : f.visitAt,
+    });
+  }
+  return out.sort((a, b) => (a.fac < b.fac ? -1 : a.fac > b.fac ? 1 : 0));
 }

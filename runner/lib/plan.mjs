@@ -7,7 +7,9 @@
 // - 막힌 일(레벨·시설·도구·레시피)은 몇 시간 쉬고, 재료가 모자라면 그 재료 구하기를 앞에 끼워 넣는다.
 import { CLI } from './config.mjs';
 import { isPopup, sumItems } from './rollcall.mjs';
-import { VERIFY_RETRY_MS, alterKnown, baseName, mergeInputs, nameKey } from './workshop.mjs';
+import {
+  DEFAULT_SLOTS, UNIT_MIN, VERIFY_RETRY_MS, alterKnown, baseName, facilityTimes, hm, levelFacsOf, mergeInputs, nameKey, visitPlan, workshopRows,
+} from './workshop.mjs';
 
 export { baseName, nameKey };
 
@@ -36,7 +38,12 @@ const LATE_METALS = ['특수강괴', '은합금괴', '운철괴', '백금강괴'
 /** 쓰는 양을 모르는 가공이 교환용 재료를 쓸 수도 있을 때, 가방에 교환 필요 수보다 이만큼 더 있어야 넣는다 */
 export const RESERVE_MARGIN = 30;
 const MAX_CRAFT_COUNT = 20;
-const MAX_ALTER_SAME = 3; // 같은 가공은 한 목록에 최대 3번(여러 후반 재료가 같은 재료를 원해도)
+/**
+ * 할 일 단계(앞이 먼저, 가공 칸도 이 순서로 씀): ① 받기 ② 미션 ③ 교환 ④ 레벨업 ⑤ 기본 재료 ⑥ 후반 재료.
+ * 가공 넣기 수는 시설 빈칸으로 정한다(같은 가공 3번·한 묶음 6건 제한은 없앰, docs/LABOR-ISSUES.md 4번).
+ */
+export const STEP = { collect: 1, mission: 2, trade: 3, level: 4, base: 5, late: 6 };
+const STEP_WHY = ['', '가공', '미션', '교환', '레벨업', '기본 재료', '후반 재료'];
 const MAX_DEPTH = 5; // 재료의 재료로 내려가는 깊이(제작 → 가공 → 교환용 재료 더 만들기 → 가공 → 채집)
 export const LEVEL_STREAK_MAX = 3; // 같은 레벨업 제작은 연달아 이만큼까지
 /** 레벨업을 먼저 할 스킬 기본값(설정 laborLevelFirst, 쉼표로 앞쪽부터) */
@@ -77,6 +84,17 @@ const num = (v) => (typeof v === 'number' && isFinite(v) ? v : null);
 const str = (v) => (typeof v === 'string' ? v : '');
 
 // ---------- 읽기 ----------
+
+/** 가방 읽기(get_items) 결과 하나 → 가방 { 이름: 개수 } (못 읽으면 null). 가공 재료 확인(넣기 전후)에 씀 */
+export function bagOfCall(call) {
+  if (!call || call.exitCode !== 0 || isPopup(call.stdout)) return null;
+  const v = parseJson(call.stdout);
+  if (v === undefined) return null;
+  const b = unwrap(v);
+  return Array.isArray(b) ? sumItems(b).bag : null;
+}
+/** 가방 읽기 명령(묶음 끝 읽기와 같은 명령) */
+export const ITEMS_CMD = connectorCmd('get_items');
 
 /**
  * 묶음 시작 때 읽을 명령(정해진 것만): 가방 전체, 가공 현황, 가공 목록, 내 정보(스킬·가방 무게), 미션, 골드
@@ -204,18 +222,22 @@ export function parseRead(list, calls) {
 }
 
 /**
- * 받을 가공품: 시설마다 완료된 작업의 가공품 이름 하나 → [{ facility, name }]
+ * 받을 가공품: 시설마다 완료된 작업의 가공품 이름 하나 → [{ facility, name, again }]
  * complete_altering_work는 가공품 이름으로 시설을 고르고, 그 이름이 아직 진행 중이면 not_completed_yet으로 거절한다.
+ * 그래서 아직 가공 중이 아닌 이름 → 괄호 없는 이름 순으로 고른다(12-16 금속 시설 받기 헛걸음: 괄호 이름이 의심됨).
+ * avoid: { 시설: 최근 받기에 실패한 이름 } → 다른 이름을 고르고, 다른 게 없으면 again: true(같은 이름으로 다시)
  */
-export function completedPicks(works) {
+export function completedPicks(works, avoid = {}) {
   const out = [];
   const facilities = [...new Set(works.filter((w) => w.done && w.facility).map((w) => w.facility))];
   for (const f of facilities) {
     const at = works.filter((w) => w.facility === f);
     const pending = new Set(at.filter((w) => !w.done).map((w) => w.name));
-    const done = at.filter((w) => w.done);
-    const pick = done.find((w) => !pending.has(w.name)) || done[0];
-    out.push({ facility: f, name: pick.name });
+    const score = (w) => (pending.has(w.name) ? 2 : 0) + (/[()]/.test(w.name) ? 1 : 0);
+    const done = at.filter((w) => w.done).sort((a, b) => score(a) - score(b));
+    const bad = avoid && avoid[f];
+    const pick = done.find((w) => w.name !== bad) || done[0];
+    out.push({ facility: f, name: pick.name, ...(bad && pick.name === bad ? { again: true } : {}) });
   }
   return out;
 }
@@ -478,11 +500,14 @@ export function refreshBuyBag(rows, bagItems, names) {
  * input: { read, settings, need: [{name, need}], mode: '노동'|'준비', blocked: { key: { until, reason } }, now,
  *          gatherLog: [[이번 묶음에 채집한 이름들], ...], fishing: 낚시 중인 이름|null, gatherable: [{name, toolOk}]|null }
  * 돌려줌: { lines, notes, blocks: [{ key, reason }], unknown: [제작표에 없는 이름], manual: [직접 요리 필요], buy: [직접 구할 것],
- *          levelSkipped: 같은 레벨업 제작을 연달아 해서 이번엔 레벨업을 못 넣음, levelWhy: ['스킬(대상): 못 한 이유'] }
- *   line: { key, step(1~6), kind: collect|alter|craft|gather|fish|stop, name, how, count, text, cmd, why, skill?, levelUp? }
+ *          levelSkipped: 같은 레벨업 제작을 연달아 해서 이번엔 레벨업을 못 넣음, levelWhy: ['스킬(대상): 못 한 이유'],
+ *          visit: { group, at, due, next } 가공 시설 방문(lib/workshop.mjs visitPlan), workshop: 앱 공방 줄,
+ *          levelFacs: 이번에 레벨업 재료 가공이 쓴 시설, spare: 방문 전 짧게 할 레벨업 채집(채집 줄이 없을 때) }
+ *   line: { key, step(STEP), kind: collect|alter|craft|gather|fish|stop, name, how, count, text, cmd, why, skill?, levelUp?, verify?, fac? }
  * levelLog: 최근 레벨업으로 한 줄의 key(연달아 같은 제작 막기용, 오래된 것부터)
+ * collectAvoid: { 시설: 최근 받기에 실패한 가공품 이름 } (다른 이름으로 받기)
  */
-export function buildPlan({ read, settings = {}, need = [], mode = '노동', blocked = {}, now = Date.now(), gatherLog = [], fishing = null, gatherable = null, levelLog = [], shop = null }) {
+export function buildPlan({ read, settings = {}, need = [], mode = '노동', blocked = {}, now = Date.now(), gatherLog = [], fishing = null, gatherable = null, levelLog = [], shop = null, collectAvoid = {} }) {
   const prepOnly = mode === '준비';
   const recipes = recipeMap(settings);
   const lines = [];
@@ -496,6 +521,57 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
   let seq = 0;
 
   const { bag, gatherSet, gatherOf, alterBy, alterOf, craftBy, howOf, know, incoming } = lookups(read, recipes, gatherable, shop);
+  // 가공 시설 방문 규칙: 시설마다 방문 시각을 계산해서, 지금 들를 시설(묶음)에만 받기·넣기를 한다
+  const unitMs = (Number(settings.laborUnitMin) > 0 ? Number(settings.laborUnitMin) : UNIT_MIN) * 60_000;
+  const facs = facilityTimes(read.works, shop, { base: Number.isFinite(read.at) ? read.at : now, now, unitMs });
+  const visit = visitPlan(facs, now);
+  const dueSet = new Set(visit.due ? visit.group : []);
+  const collecting = new Set(); // 이번에 받기 줄을 넣은 시설(받으면 끝난 칸이 빔)
+  const facUsed = new Map(); // 이번 목록에서 시설마다 넣기로 한 수
+  const levelFacs = new Set(prepOnly ? [] : levelFacsOf(shop, now)); // 레벨업 재료를 가공하는 시설(최근)
+  const planLevelFacs = new Set(); // 이번 목록에서 레벨업 재료 가공이 쓰는 시설
+  /**
+   * 가공 넣기 자리: name을 want번 넣고 싶을 때 지금 넣을 수 있는 수(0이면 안 넣음, 이유는 notes).
+   * - 시설을 모르면 1번(넣어 보고 시설을 배움). 작업이 없는 시설은 넣을 게 있으면 바로 감.
+   * - 작업이 있는 시설은 방문 시각이 된 묶음일 때만(시설엔 필요할 때만 감).
+   * - 빈칸 = 칸 수 − 작업 수(끝났는데 안 받은 것도 칸을 차지함, 이번에 받으면 그 칸은 빔).
+   *   칸 수를 '가득 참'으로 확인하지 않았으면 1칸 더 넣어 봄(늘었으면 배우고, 가득 참이면 그 수로 확인).
+   */
+  const room = (name, fac, want) => {
+    if (want <= 0) return 0;
+    if (!fac) {
+      // 시설을 모름: 이 가공은 1번만 넣어 보고 시설을 배움
+      if (facUsed.get('?' + name)) return 0;
+      facUsed.set('?' + name, 1);
+      return 1;
+    }
+    const f = facs.get(fac);
+    if (f && f.visitAt != null && !dueSet.has(fac)) {
+      const at = visit.group.includes(fac) ? visit.at : f.visitAt;
+      notes.push(`${name}: ${fac} 다음 방문 ${hm(Math.max(at, now))}에 넣어요`);
+      return 0;
+    }
+    const slots = f ? f.slots : DEFAULT_SLOTS;
+    const taken = f ? (collecting.has(fac) ? f.pending : f.total) : 0;
+    const cap = slots - taken + (f && f.sure ? 0 : 1) - (facUsed.get(fac) || 0);
+    if (cap <= 0) {
+      notes.push(`${name}: 가공 자리 없음(${fac} ${slots}칸)`);
+      return 0;
+    }
+    const n = Math.min(want, cap);
+    facUsed.set(fac, (facUsed.get(fac) || 0) + n);
+    return n;
+  };
+  /**
+   * 낮(노동)에는 긴 후반 재료를 레벨업 재료를 가공하는 시설에 넣지 않는다: 시설은 1건씩 차례로 가공해서
+   * 레벨업 재료(실크 등)가 몇 시간씩 밀린다(12-16 '실크: 가공 자리 없음' 30번 넘게). 가공 시간을 모르면 긴 것으로 본다.
+   * 시설을 모르면 1번 넣어 보고 시설을 배운다(room이 1번만).
+   */
+  const lateTooLong = (k) => {
+    const lf = new Set([...levelFacs, ...planLevelFacs]);
+    if (!k.fac || !lf.has(k.fac)) return false;
+    return !(k.sec > 0 && k.sec * 1000 <= unitMs);
+  };
   const inUsed = new Map(); // 시설에서 곧 받을 양 중 이번 목록에서 셈에 넣은 양
   /** 가공품 name이 시설에서 q개 들어오는 셈으로 치고, 그만큼 뺀 나머지를 돌려준다 */
   const takeIncoming = (n, q) => {
@@ -519,18 +595,13 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
   // 같은 재료는 두 묶음 넘게 연달아 캐지 않는다
   const tooOften = (n) => gatherLog.length >= 2 && gatherLog.slice(-2).every((g) => Array.isArray(g) && g.includes(n));
 
-  const alterCount = new Map();
   const push = (line) => {
-    if (line.kind === 'alter') {
-      const c = alterCount.get(line.key) || 0;
-      if (c >= MAX_ALTER_SAME) return false;
-      alterCount.set(line.key, c + 1);
-    } else if (seen.has(line.key)) return false;
+    if (line.kind !== 'alter' && seen.has(line.key)) return false; // 가공 넣기는 여러 번(시설 빈칸만큼)
     seen.add(line.key);
     lines.push({ ...line, seq: seq++ });
     return true;
   };
-  const why = (step) => ['', '가공', '미션', '교환', '기본 재료', '후반 재료', '레벨업'][step];
+  const why = (step) => STEP_WHY[step];
 
   const L = {
     collect: (c) => ({ key: 'collect:' + c.facility, kind: 'collect', name: c.facility, pick: c.name, how: '가공', text: `${c.facility} 가공품 받기`, cmd: connectorCmd('complete_altering_work', { displayName: c.name }) }),
@@ -547,7 +618,7 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
 
   /** 교환용 재료를 쓸 수 있는 가공인데 그 재료에 여유가 없으면 [재료, 교환용 몫], 아니면 null (쓰는 양을 몰라서) */
   const reserveLock = (name, purposeStep) => {
-    if (purposeStep === 3) return null;
+    if (purposeStep === STEP.trade) return null;
     for (const [r, q] of reserved) {
       const users = read.uses[r];
       if (Array.isArray(users) && users.includes(name) && bag(r) < q + RESERVE_MARGIN) return [r, q];
@@ -568,16 +639,16 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
   const obtain = (name, qty, step, depth = 0, extra = {}) => {
     if (qty <= 0 || depth > MAX_DEPTH) return false;
     const how = (extra.how && HOWS.includes(extra.how) ? extra.how : null) || howOf(name);
-    const lvUp = step === 6 && depth === 0;
+    const lvUp = step === STEP.level && depth === 0;
     const tag = { step, why: why(step), ...(extra.skill ? { skill: extra.skill } : {}), ...(lvUp ? { levelUp: true } : {}) };
     // 재료 구하기로 내려갈 때는 스킬만 넘긴다(횟수·방법은 그 물건 것이 아님)
     const sub = extra.skill ? { skill: extra.skill, level: extra.level } : {};
     // 레벨업 줄은 왜 하는지 보이게: 만드는 줄은 '레벨업: 스킬 LvN', 그 재료 줄은 '레벨업 재료: 스킬'
-    const lvTail = step === 6 && extra.skill
+    const lvTail = step === STEP.level && extra.skill
       ? (lvUp ? `레벨업: ${extra.skill}${typeof extra.level === 'number' ? ' Lv' + extra.level : ''}` : `레벨업 재료: ${extra.skill}`)
       : '';
     if (how === null) {
-      if (step === 3) unknown.add(name);
+      if (step === STEP.trade) unknown.add(name);
       notes.push(`${name}: 만드는 방법을 몰라요(제작표)`);
       return false;
     }
@@ -599,12 +670,12 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
         return false;
       }
       if (isBlocked('gather:' + name)) {
-        if (step === 6) notes.push(`${name}: 막혀서 쉬는 중`);
+        if (step === STEP.level) notes.push(`${name}: 막혀서 쉬는 중`);
         return false;
       }
       // 레벨업 재료는 모자란 만큼이라 최대치를 넘겨도 캔다
-      if (step !== 3 && !(step === 6 && depth > 0) && atMax(name)) return false;
-      return push(how === '낚시' ? { ...L.fish(name), ...tag } : { ...L.gather(name, step === 3 || step === 2 ? `부족 ${qty}개` : lvTail), ...tag });
+      if (step !== STEP.trade && !(step === STEP.level && depth > 0) && atMax(name)) return false;
+      return push(how === '낚시' ? { ...L.fish(name), ...tag } : { ...L.gather(name, step === STEP.trade || step === STEP.mission ? `부족 ${qty}개` : lvTail), ...tag });
     }
     if (how === '가공') {
       const a = alterOf(name);
@@ -615,16 +686,21 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
       const product = name; // 구하려는 가공품(시설에서 곧 받을 양은 이 이름으로 셈)
       name = a.name; // 가공 목록의 정확한 이름(예: 철괴 → 철괴(철 광석))으로 넣는다
       if (isBlocked('alter:' + name)) {
-        if (step === 6) notes.push(`${name}: 막혀서 쉬는 중`);
+        if (step === STEP.level) notes.push(`${name}: 막혀서 쉬는 중`);
         return false;
       }
       // 시설에 넣어 둔 가공(가공 중·대기·안 받음)으로 곧 들어올 양은 빼고 센다(같은 가공을 또 넣지 않게)
       const rest = takeIncoming(product, qty);
       if (rest <= 0) {
-        if (step === 6) notes.push(`${baseName(product)}: 시설에서 받을 것으로 충분(가공 중)`);
+        if (step === STEP.level) notes.push(`${baseName(product)}: 시설에서 받을 것으로 충분(가공 중)`);
         return false;
       }
       const k = know(name);
+      if (step === STEP.level && k.fac) planLevelFacs.add(k.fac);
+      if (step === STEP.late && !prepOnly && lateTooLong(k)) {
+        notes.push(`${name}: 긴 가공이라 낮엔 레벨업 재료 시설(${k.fac || '시설 모름'})에 안 넣어요`);
+        return false;
+      }
       const want = Math.ceil(rest / (a.makes || k.makes || 1));
       // 이 가공의 재료: 공방표(배운 재료) + 가공 목록의 모자란 재료
       const inputs = mergeInputs(k.inputs, a.ok ? [] : (a.missing || []).filter((m) => m.req > 0).map((m) => ({ name: m.name, qty: m.req })));
@@ -645,7 +721,7 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
           const lock = reserveLock(name, step);
           if (lock) {
             const [r, q] = lock;
-            if (step === 6) {
+            if (step === STEP.level) {
               // 레벨업: 교환용 몫은 건드리지 않고, 그 재료를 따로 더 만든다(교환용 + 여유분이 될 때까지)
               notes.push(`${name}: ${r}는 교환용이라 ${r}부터 따로 더 만들어요`);
               return obtain(r, q + RESERVE_MARGIN - bag(r), step, depth + 1, sub);
@@ -653,7 +729,8 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
             notes.push(`${name}: ${r}는 교환용이라 이번엔 가공 안 함`);
             return false;
           }
-          return push({ ...L.alter(name, lvTail), ...tag, ...(verify ? { verify: true } : {}) });
+          if (!room(name, k.fac, 1)) return false;
+          return push({ ...L.alter(name, lvTail), ...tag, fac: k.fac, ...(verify ? { verify: true } : {}) });
         }
         // 재료로 되는 만큼만 넣고, 모자란 몫은 그 재료부터 구한다
         let n = Math.min(want, Math.min(...inputs.map((i) => Math.floor(avail(i.name) / i.qty))));
@@ -669,10 +746,14 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
           n = 1;
           verify = true;
         }
+        // 재료를 가방 차이로 확인하기 전에는 1번만(확인한 뒤에 나머지를 넣음: 모르는 재료가 더 들 수 있음)
+        if (verify) n = 1;
+        // 재료는 지금 못 넣어도(다음 방문 때) 이 가공 몫으로 남겨 둔다
         for (const i of inputs) use(i.name, i.qty * n);
+        const m = room(name, k.fac, n);
         let pushed = false;
-        for (let j = 0; j < n; j++) pushed = push({ ...L.alter(name, lvTail), ...tag, ...(verify ? { verify: true } : {}) }) || pushed;
-        if (!pushed && step === 6) notes.push(`${name}: 이번 목록에 가공이 이미 ${MAX_ALTER_SAME}번`);
+        // 재료 확인은 첫 줄만(실행기가 그 줄 앞뒤로 가방을 읽음), 나머지는 그대로 넣기
+        for (let j = 0; j < m; j++) pushed = push({ ...L.alter(name, lvTail), ...tag, fac: k.fac, ...(verify && j === 0 ? { verify: true } : {}) }) || pushed;
         return pushed || any;
       }
       if (a.reason === 'queue_full') {
@@ -686,7 +767,7 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
     }
     // 요리·제작
     if (isBlocked('craft:' + name)) {
-      if (step === 6) notes.push(`${name}: 막혀서 쉬는 중`);
+      if (step === STEP.level) notes.push(`${name}: 막혀서 쉬는 중`);
       return false;
     }
     const row = recipes.get(name);
@@ -698,7 +779,7 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
       return false;
     }
     if (!inputs) {
-      if (step === 3) unknown.add(name);
+      if (step === STEP.trade) unknown.add(name);
       notes.push(`${name}: 재료를 몰라요(제작표)`);
       return false;
     }
@@ -719,10 +800,14 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
   };
 
   // 0. 자동 낚시 중이면 먼저 멈춘다(다른 행동을 하면 어차피 끊김)
-  if (fishing) push({ ...L.stop(), step: 1, why: '낚시' });
+  if (fishing) push({ ...L.stop(), step: STEP.collect, why: '낚시' });
 
-  // ① 가공: 끝난 것 받기 (빈자리 채우기는 아래 ③⑤⑥에서 넣고, 정렬로 맨 앞에 온다)
-  for (const f of read.completed) push({ ...L.collect(f), step: 1, why: why(1) });
+  // ① 가공: 끝난 것 받기 — 방문 시각이 된 시설(묶음)만. 빈칸 채우기는 아래 ③④⑥에서 넣고, 정렬로 받기 바로 뒤에 온다
+  for (const f of completedPicks(read.works || [], collectAvoid)) {
+    if (!dueSet.has(f.facility)) continue;
+    push({ ...L.collect(f), step: STEP.collect, why: why(STEP.collect) });
+    collecting.add(f.facility);
+  }
 
   // ② 미션 (노동만)
   if (!prepOnly) {
@@ -732,15 +817,18 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
       const label = `미션: ${m.title} ${m.cur}/${m.goal}`;
       if (/채집/.test(m.desc)) {
         const pick = pickBase(true);
-        if (pick) push({ ...L.gather(pick, label), step: 2, why: why(2) });
+        if (pick) push({ ...L.gather(pick, label), step: STEP.mission, why: why(STEP.mission) });
       } else if (/요리/.test(m.desc)) {
         const e = levelTable(settings).find((x) => x.how === '요리');
-        if (e) obtain(e.name, left, 2, 0, { count: Math.min(left, MAX_CRAFT_COUNT), how: '요리' });
+        if (e) obtain(e.name, left, STEP.mission, 0, { count: Math.min(left, MAX_CRAFT_COUNT), how: '요리' });
       } else if (/가공/.test(m.desc)) {
+        // 아무 가공 1건: 후반 재료 먼저, 낮엔 레벨업 재료 시설에 긴 가공은 안 넣음
         const late = (Array.isArray(settings.laborLate) ? settings.laborLate : []).map((x) => x.name);
-        const firsts = [...alterBy.values()];
-        const a = firsts.find((x) => x.ok && late.includes(x.name)) || firsts.find((x) => x.ok);
-        if (a && !isBlocked('alter:' + a.name) && reserveSafeAlter(a.name, 2)) push({ ...L.alter(a.name), step: 2, why: why(2) });
+        const firsts = [...alterBy.values()].filter((x) => x.ok && !lateTooLong(know(x.name)));
+        const a = firsts.find((x) => late.includes(x.name)) || firsts[0];
+        if (a && !isBlocked('alter:' + a.name) && reserveSafeAlter(a.name, STEP.mission) && room(a.name, know(a.name).fac, 1)) {
+          push({ ...L.alter(a.name), step: STEP.mission, why: why(STEP.mission), fac: know(a.name).fac });
+        }
       }
       // 던전·몬스터·음식 먹기 같은 미션은 커넥터로 못 해서 넘어간다
     }
@@ -750,38 +838,10 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
   for (const r of need || []) {
     if (!r || !(r.need > 0)) continue;
     const short = r.need - bag(r.name);
-    if (short > 0) obtain(r.name, short, 3);
+    if (short > 0) obtain(r.name, short, STEP.trade);
   }
 
-  // ④ 기본 재료 최소 보유량 (노동만): 최소 아래인 것 중 비율이 가장 낮은 것 하나, 돌아가며
-  function pickBase(forMission) {
-    const cands = baseList
-      .filter((b) => b && b.name && !isBlocked('gather:' + b.name) && !tooOften(b.name) && !atMax(b.name))
-      .filter((b) => (gatherSet ? gatherSet.has(b.name) && gatherSet.get(b.name).toolOk !== false : true))
-      .filter((b) => !FISH_RE.test(b.name))
-      .map((b) => ({ name: b.name, r: (bag(b.name) + 1) / Math.max(1, b.min) }))
-      .filter((b) => forMission || b.r <= 1)
-      .sort((a, b) => a.r - b.r);
-    return cands.length ? cands[0].name : null;
-  }
-  if (!prepOnly) {
-    const b = pickBase(false);
-    if (b) {
-      const e = baseOf(b);
-      push({ ...L.gather(b, `최소 ${e.min} 아래: ${bag(b)}개`), step: 4, why: why(4) });
-    }
-  }
-
-  // ⑤ 후반 재료 목표 (노동만)
-  if (!prepOnly) {
-    for (const t of Array.isArray(settings.laborLate) ? settings.laborLate : []) {
-      if (!t || !t.name) continue;
-      const short = t.target - bag(t.name);
-      if (short > 0) obtain(t.name, short, 5);
-    }
-  }
-
-  // ⑥ 레벨업 (노동만): 먼저 할 스킬(설정) → 나머지는 레벨 낮은 순으로, 줄을 하나라도 넣은 스킬 하나.
+  // ④ 레벨업 (노동만, 교환 다음): 먼저 할 스킬(설정, 기본 중갑·경갑 제작) → 나머지는 레벨 낮은 순으로, 줄을 하나라도 넣은 스킬 하나.
   //    재료가 없으면 다음 스킬로 넘어가지 않고 그 재료부터 채집·가공한다(교환용 몫은 안 건드림, 모자라면 따로 더 만듦).
   //    다음 스킬로 넘어가는 건 막혔거나(레벨·도구·레시피) 재료를 구할 길이 없을 때, 또는 같은 제작을 연달아 3번 했을 때뿐.
   let levelSkipped = false;
@@ -799,7 +859,7 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
       if (e.how === '채집' || e.how === '낚시') {
         const g = gatherSet ? gatherSet.get(e.name) : null;
         if (!isBlocked('gather:' + e.name) && !(gatherSet && (!g || g.toolOk === false)) && !atMax(e.name)) {
-          push({ ...(e.how === '낚시' ? L.fish(e.name) : L.gather(e.name, `레벨업: ${s.name} Lv${s.level}`)), step: 6, why: why(6), skill: s.name, levelUp: true });
+          push({ ...(e.how === '낚시' ? L.fish(e.name) : L.gather(e.name, `레벨업: ${s.name} Lv${s.level}`)), step: STEP.level, why: why(STEP.level), skill: s.name, levelUp: true });
         }
       } else {
         if (streak((e.how === '가공' ? 'alter:' : 'craft:') + e.name)) {
@@ -808,7 +868,7 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
           levelSkipped = true;
           continue;
         }
-        obtain(e.name, e.how === '가공' ? 1 : e.count || 1, 6, 0, extra);
+        obtain(e.name, e.how === '가공' ? 1 : e.count || 1, STEP.level, 0, extra);
       }
       if (lines.length > before) {
         levelSkipped = false;
@@ -821,32 +881,102 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
     }
   }
 
-  // 정렬: 자동 낚시 멈춤 → 가공(받기, 넣기: 교환 → 미션 → 후반 → 레벨업) → 나머지는 단계 순
+  // ⑤ 기본 재료 최소 보유량 (노동만): 최소 아래인 것 중 비율이 가장 낮은 것 하나, 돌아가며
+  function pickBase(forMission) {
+    const cands = baseList
+      .filter((b) => b && b.name && !isBlocked('gather:' + b.name) && !tooOften(b.name) && !atMax(b.name))
+      .filter((b) => (gatherSet ? gatherSet.has(b.name) && gatherSet.get(b.name).toolOk !== false : true))
+      .filter((b) => !FISH_RE.test(b.name))
+      .map((b) => ({ name: b.name, r: (bag(b.name) + 1) / Math.max(1, b.min) }))
+      .filter((b) => forMission || b.r <= 1)
+      .sort((a, b) => a.r - b.r);
+    return cands.length ? cands[0].name : null;
+  }
+  if (!prepOnly) {
+    const b = pickBase(false);
+    if (b) {
+      const e = baseOf(b);
+      push({ ...L.gather(b, `최소 ${e.min} 아래: ${bag(b)}개`), step: STEP.base, why: why(STEP.base) });
+    }
+  }
+
+  // ⑥ 후반 재료 목표 (노동만): 낮엔 긴 가공을 레벨업 재료 시설에 안 넣음(lateTooLong)
+  if (!prepOnly) {
+    for (const t of Array.isArray(settings.laborLate) ? settings.laborLate : []) {
+      if (!t || !t.name) continue;
+      const short = t.target - bag(t.name);
+      if (short > 0) obtain(t.name, short, STEP.late);
+    }
+  }
+
+  // 방문 전 짧게 할 레벨업 채집(채집 줄이 없을 때, 실행기가 방문 시각에 멈춤: 목표 개수를 줄인 셈)
+  let spare = null;
+  if (!prepOnly && read.skills.length && !lines.some((l) => l.kind === 'gather')) {
+    const table = levelTable(settings);
+    for (const s of skillOrder(read.skills, levelFirst(settings))) {
+      const e = table.find((x) => x && x.skill === s.name && x.how === '채집');
+      if (!e) continue;
+      const g = gatherSet ? gatherSet.get(e.name) : null;
+      if (isBlocked('gather:' + e.name) || (gatherSet && (!g || g.toolOk === false)) || atMax(e.name)) continue;
+      spare = { ...L.gather(e.name, `레벨업: ${s.name} Lv${s.level}`), step: STEP.level, why: why(STEP.level), skill: s.name, levelUp: true };
+      break;
+    }
+  }
+
+  // 정렬: 자동 낚시 멈춤 → 받기 → 가공 넣기(교환 → 레벨업 → 후반 재료 순으로 칸을 씀) → 나머지는 단계 순
   const rank = (l) => (l.kind === 'stop' ? 0 : l.kind === 'collect' ? 1 : l.kind === 'alter' ? 2 : 3);
   lines.sort((a, b) => rank(a) - rank(b) || a.step - b.step || a.seq - b.seq);
-  return { lines: lines.map(({ seq: _s, ...l }) => l), notes: [...new Set(notes)], blocks, unknown: [...unknown], manual: [...manual], buy: [...buy], levelSkipped, levelWhy };
+  return {
+    lines: lines.map(({ seq: _s, ...l }) => l), notes: [...new Set(notes)], blocks, unknown: [...unknown], manual: [...manual], buy: [...buy], levelSkipped, levelWhy,
+    visit, workshop: workshopRows(facs, visit), levelFacs: [...planLevelFacs], spare,
+  };
 }
 
+/** 채집 한 번의 최대 시간(게임 한도 9분) */
+export const GATHER_MAX_MS = 9 * 60_000;
+/** 다음 가공 시설 방문까지 이보다 짧으면 채집을 새로 시작하지 않는다(가는 데만 걸림) */
+export const MIN_GATHER_MS = 3 * 60_000;
+/** 요리·제작 한 줄 어림(짧음) */
+export const CRAFT_MS = 90_000;
+
 /**
- * 이번 묶음에 실제로 실행할 줄: 낚시 멈춤·받기·가공 넣기(최대 maxAlter) + 오래 걸리는 일 최대 maxLong.
+ * 이번 묶음에 실제로 실행할 줄: 낚시 멈춤·받기·가공 넣기(시설 빈칸만큼, 계획에서 정함) + 오래 걸리는 일 최대 maxLong.
  * 자동 낚시는 시작하면 끝나지 않으므로 그 뒤 줄은 다음 묶음으로 미룬다.
+ * nextAt(다음 가공 시설 방문 시각)이 가까우면(채집 2번 + 3분 안) 그 전에 끝날 일만: 요리·제작은 짧아서 먼저,
+ * 채집은 1번만 하고 방문 시각에 멈추도록 cutAt을 단다(하던 일을 끊지 않으려고 목표 개수를 줄인 셈).
+ * 채집 줄이 없으면 spare(레벨업 채집)를 쓴다. 남은 시간이 MIN_GATHER_MS보다 짧으면 채집은 안 함(실행기는 방문 시각까지 쉼).
  */
-export function execLines(lines, { maxLong = 2, maxAlter = 6 } = {}) {
-  const out = [];
-  let longs = 0;
-  let alters = 0;
+export function execLines(lines, { maxLong = 2, now = Date.now(), nextAt = null, spare = null } = {}) {
+  const budget = nextAt ? nextAt - now : Infinity;
+  const tight = budget < 2 * GATHER_MAX_MS + MIN_GATHER_MS;
+  const quick = [];
+  const longs = [];
   for (const l of lines) {
-    if (l.kind === 'alter') {
-      if (alters >= maxAlter) continue;
-      alters++;
-    } else if (l.kind === 'gather' || l.kind === 'craft' || l.kind === 'fish') {
-      if (longs >= maxLong) continue;
-      longs++;
+    if (l.kind === 'gather' || l.kind === 'craft' || l.kind === 'fish') {
+      if (longs.length >= maxLong) continue;
+      if (tight && l.kind === 'gather' && longs.some((x) => x.kind === 'gather')) continue; // 방문이 가까우면 채집은 1번만
+      longs.push(l);
+      if (l.kind === 'fish') break;
+      continue;
     }
-    out.push(l);
-    if (l.kind === 'fish') break;
+    quick.push(l);
   }
-  return out;
+  if (!tight) return [...quick, ...longs];
+  // 방문이 가까우면: 요리·제작(짧음)을 먼저 하고, 채집은 맨 뒤에서 방문 시각에 멈춤
+  if (!longs.some((x) => x.kind === 'gather' || x.kind === 'fish') && spare && longs.length < maxLong) longs.push(spare);
+  const crafts = [];
+  let left = budget;
+  for (const l of longs.filter((x) => x.kind === 'craft')) {
+    if (left < CRAFT_MS) break;
+    crafts.push(l);
+    left -= CRAFT_MS;
+  }
+  const tail = [];
+  const g = longs.find((x) => x.kind === 'gather');
+  if (g && left >= MIN_GATHER_MS) tail.push(left < GATHER_MAX_MS + 30_000 ? { ...g, cutAt: nextAt } : g);
+  const f = longs.find((x) => x.kind === 'fish');
+  if (f) tail.push(f); // 자동 낚시는 시작만 함(다음 묶음에서 멈춤)
+  return [...quick, ...crafts, ...tail];
 }
 
 /** 채집 중 공격받아 넘어지면(예: 달걀 채집 중 수탉) 다음 묶음에서 그 채집부터 다시. 연달아 이만큼 넘어지면 30분 쉼 */

@@ -2,7 +2,8 @@ import { ChevronDown, ChevronRight } from 'lucide-react';
 import { useCollapse } from '../hooks/useCollapse';
 import { KEYS } from '../lib/storage';
 import { whenLabel } from '../lib/status';
-import type { BuyRow, BuyShop, Dashboard } from '../lib/types';
+import { kstHHMM } from '../lib/period';
+import type { BuyRow, BuyShop, Dashboard, WorkshopRow } from '../lib/types';
 
 const fmt = (n: number | null | undefined) =>
   n == null || !Number.isFinite(n) ? '–' : n.toLocaleString('ko-KR');
@@ -86,8 +87,19 @@ function BuyList({ rows, bought, shops, onBuy }: { rows: BuyRow[]; bought: Set<s
   );
 }
 
+/** 가공 시설 한 줄: '4/7칸 · 실크 가공 중 · 다 끝남 14:20 · 다음 방문 12:05' (글자로만) */
+function workshopText(r: WorkshopRow, now: number): string {
+  if (r.total === 0) return `비어 있음 · ${r.slots}칸`;
+  const parts = [`${r.total}/${r.slots}칸`];
+  if (r.done > 0) parts.push(`받을 것 ${r.done}`);
+  if (r.busy) parts.push(`${r.busy} 가공 중`);
+  if (r.end != null) parts.push(`다 끝남 ${kstHHMM(r.end)}`);
+  if (r.visitAt != null) parts.push(r.visitAt <= now ? '지금 들름' : `다음 방문 ${kstHHMM(r.visitAt)}`);
+  return parts.join(' · ');
+}
+
 /**
- * 곳간·공방: 가방 무게(숫자와 막대만), 교환·구매에 필요한 재료·요리(필요 / 가방 / 부족), 골드, 가공 완료.
+ * 곳간·공방: 가방 무게(숫자와 막대만), 교환·구매에 필요한 재료·요리(필요 / 가방 / 부족), 골드, 가공 완료, 가공 시설별 상태.
  * 필요 수 = 1회 재료 수 × 이번 기간에 남은 교환 횟수. 가방만 센다(창고는 없는 셈).
  */
 export function Storehouse({
@@ -118,6 +130,7 @@ export function Storehouse({
   const buyRows = data.pc.buy;
   const bought = new Set(data.pc.bought);
   const openBuy = buyRows.filter((r) => r.buy > 0 && !bought.has(r.name)).length;
+  const shops = Array.isArray(data.pc.workshop) ? data.pc.workshop : [];
 
   return (
     <section className="border-b border-[#1F2229]">
@@ -247,6 +260,18 @@ export function Storehouse({
               {ready > 0 ? '받기' : '완료'}
             </button>
           </div>
+      )}
+
+      {/* 가공 시설별: 칸 · 가공 중 · 다 끝나는 시각 · 노동이 다음에 들르는 시각 */}
+      {!collapsed && shops.length > 0 && (
+        <ul className="px-4 pb-3 -mt-1 space-y-1">
+          {shops.map((r) => (
+            <li key={r.fac} className="text-[12.5px] leading-snug tabular-nums break-keep">
+              <span className="text-[#C9CBD1]">{r.fac}</span>
+              <span className="text-[#8A8F98]"> · {workshopText(r, now)}</span>
+            </li>
+          ))}
+        </ul>
       )}
     </section>
   );

@@ -116,6 +116,11 @@ const pc: PcState = {
     { name: '후추', need: 3, bag: 3, buy: 0, for: ['크림소스 스테이크'] },
   ],
   bought: ['생강'],
+  workshop: [
+    { fac: '옷감 가공 시설', slots: 7, total: 4, done: 1, busy: '실크', end: t0 + 95 * MIN, visitAt: t0 + 12 * MIN },
+    { fac: '금속 가공 시설', slots: 8, total: 2, done: 0, busy: '강철괴', end: t0 + 6 * MIN, visitAt: t0 + 12 * MIN },
+    { fac: '목재 가공 시설', slots: 7, total: 0, done: 0, busy: '', end: null, visitAt: null },
+  ],
 };
 
 const commands: Command[] = [
@@ -194,6 +199,7 @@ let settings: Settings = {
   modelLabor: '',
   modelChat: '',
   laborBlockHours: 3,
+  laborUnitMin: 20,
   laborFishMin: 10,
   laborLevelFirst: '중갑 제작, 경갑 제작',
   laborRecipes: [

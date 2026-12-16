@@ -3,8 +3,9 @@
 
 var PC_KEYS_ = ['마지막보고', '게임실행', '커넥터상태', '현재작업id', '진행도', '마지막점호',
   '마지막점호성공', '감독관확인까지분', '실행기시작', '실행기id', '마지막오류', '직접요리', '지금할일', '다음할일', '막힌일',
-  '사다주세요', '샀어요'];
+  '사다주세요', '샀어요', '공방'];
 var BUY_ROWS_MAX_ = 20;
+var WORKSHOP_FAC_MAX_ = 12;
 var BOUGHT_MAX_ = 40;
 var CONNECTORS_ = ['정상', '팝업', '끊김', '로그아웃', '알 수 없음'];
 
@@ -46,8 +47,34 @@ function readPc_(now) {
     planNext: pcText_(m, '다음할일'),
     blocked: pcText_(m, '막힌일').split('\n').map(function (x) { return x.trim(); }).filter(Boolean),
     buy: cleanBuyRows_(jsonOr_(pcText_(m, '사다주세요'), [])),
-    bought: boughtThisWeek_(pcText_(m, '샀어요'), wk)
+    bought: boughtThisWeek_(pcText_(m, '샀어요'), wk),
+    workshop: cleanWorkshopRows_(jsonOr_(pcText_(m, '공방'), []))
   };
+}
+
+/**
+ * 가공 시설 줄 정리(실행기가 보낸 것·시트에서 읽은 것 모두): 시설마다 칸 수·작업 수·끝난 수·가공 중인 것·다 끝나는 시각·다음 방문.
+ * 시각은 ms(없으면 null). 틀린 줄은 버린다.
+ */
+function cleanWorkshopRows_(list) {
+  if (!Array.isArray(list)) return [];
+  var cnt = function (v) { return typeof v === 'number' && isFinite(v) ? Math.max(0, Math.min(50, Math.round(v))) : null; };
+  var at = function (v) { return typeof v === 'number' && isFinite(v) && v > 0 && v < 1e14 ? Math.round(v) : null; };
+  var line = function (v) { return typeof v === 'string' ? v.replace(/[\u0000-\u001F\u007F]/g, ' ').trim().slice(0, 40) : ''; };
+  var out = [];
+  var seen = {};
+  for (var i = 0; i < list.length && out.length < WORKSHOP_FAC_MAX_; i++) {
+    var r = list[i];
+    if (!isPlainObject_(r)) continue;
+    var fac = line(r.fac);
+    var slots = cnt(r.slots);
+    var total = cnt(r.total);
+    var done = cnt(r.done);
+    if (!fac || slots === null || total === null || done === null || hasOwn_(seen, fac)) continue;
+    seen[fac] = true;
+    out.push({ fac: fac, slots: slots, total: total, done: Math.min(done, total), busy: line(r.busy), end: at(r.end), visitAt: at(r.visitAt) });
+  }
+  return out;
 }
 
 function jsonOr_(text, def) {
