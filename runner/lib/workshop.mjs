@@ -77,6 +77,29 @@ export function alterKnown(shop, name) {
   return { ...base, inputs: [], makes: e.makes || 0, src: '' };
 }
 
+/** 가공 시간을 모를 때 쓸 값(조사로 안 것, 12-16 가공 조사). 처음 넣을 때 실제 시간을 배우면 그걸 씀 */
+export const DEFAULT_ALTER_SEC = { '상급 실크': 2880 };
+const GRADE_RE = /^(최상급|상급|특급|고급|하급)\s*/;
+/** 가공품 등급: 앞말(상급 등)과 끝의 '+'. 예: '상급 옷감+' → '상급|+', '실크' → '|'(기본 등급) */
+export function gradeOf(name) {
+  const n = baseName(String(name || '')).trim();
+  const m = n.match(GRADE_RE);
+  return `${m ? m[1] : ''}|${n.endsWith('+') ? '+' : ''}`;
+}
+/**
+ * 모르는 가공 시간 어림(초, 모르면 0): 정해 둔 값 → 같은 등급의 확인된 시간 중 가운데 값(짝수면 짧은 쪽).
+ * 예: 실크(기본 등급) ← 철괴 30초·강철괴 5분·합금강괴 50분 → 5분(짧은 가공).
+ */
+export function estimateSec(shop, name) {
+  if (hasOwn(DEFAULT_ALTER_SEC, name)) return DEFAULT_ALTER_SEC[name];
+  const g = gradeOf(name);
+  const secs = Object.entries((shop && shop.alter) || {})
+    .filter(([n, e]) => e && e.sec > 0 && gradeOf(n) === g)
+    .map(([, e]) => e.sec)
+    .sort((a, b) => a - b);
+  return secs.length ? secs[Math.floor((secs.length - 1) / 2)] : 0;
+}
+
 /** 재료 목록 합치기: 같은 이름(띄어쓰기 무시)은 b의 개수로, 없던 건 더함 */
 export function mergeInputs(a = [], b = []) {
   const out = a.map((i) => ({ name: i.name, qty: i.qty }));

@@ -13,7 +13,7 @@ import { decide } from '../runner/guard.cjs';
 import { ALIAS_RE, BUNDLE_LIMIT, aliasCalls, aliasOf, exactPrompt, exactSpec, guessSize, packGroups, sizeClass, splitBundle } from '../runner/lib/bundle.mjs';
 import { resultIsError } from '../runner/lib/claude.mjs';
 import {
-  alterKnown, cleanShop, durText, emptyShop, facilityTimes, fillShop, hm, learnDiff, learnFull, learnRead, levelFacsOf, markLevelFacs, shopFromRows, shopRows, visitPlan, workshopRows,
+  alterKnown, cleanShop, durText, emptyShop, estimateSec, gradeOf, facilityTimes, fillShop, hm, learnDiff, learnFull, learnRead, levelFacsOf, markLevelFacs, shopFromRows, shopRows, visitPlan, workshopRows,
 } from '../runner/lib/workshop.mjs';
 import { toastForBag, toastForConnector, toastForResult, toastForTool } from '../runner/lib/toast.mjs';
 import {
@@ -998,8 +998,8 @@ eq(toastForResult({ id: 'N1', kind: '야근' }, '완료', '완료: 야근 걸었
   const needP = [{ name: '철괴', need: 30 }];
   const pP = buildPlan({ read: rdP, settings: ST, need: needP, now: KST(16, 12), shop: SHP });
   const alters = pP.lines.filter((l) => l.kind === 'alter');
-  eq(alters.map((l) => l.name), ['합금강괴', '합금강괴', ...Array(5).fill('철괴(철 광석)')], '중갑 재료 2칸 먼저, 교환은 남은 5칸');
-  ok(alters.slice(0, 2).every((l) => l.pri), '먼저 할 스킬 재료 표시');
+  eq(alters.map((l) => l.name), [...Array(5).fill('철괴(철 광석)'), '합금강괴', '합금강괴'], '중갑 재료 몫 2칸, 교환은 남은 5칸(짧은 철괴 30초가 긴 합금강괴 50분보다 먼저: 17번)');
+  ok(alters.slice(5).every((l) => l.pri), '먼저 할 스킬 재료 표시');
   // 먼저 할 스킬이 없으면 교환이 7칸을 다 쓰고 합금강괴는 자리 없음
   const pN0 = buildPlan({ read: rdP, settings: { ...ST, laborLevelFirst: '없음' }, need: needP, now: KST(16, 12), shop: SHP });
   eq(pN0.lines.filter((l) => l.kind === 'alter').map((l) => l.name), Array(7).fill('철괴(철 광석)'));
@@ -1007,7 +1007,7 @@ eq(toastForResult({ id: 'N1', kind: '야근' }, '완료', '완료: 야근 걸었
   // 비워 둘 칸은 실제로 넣을 만큼만(합금강괴 1번이면 1칸)
   const rdP1 = { ...rdP, bag: { ...rdP.bag, 강철괴: 3 } };
   eq(buildPlan({ read: rdP1, settings: ST, need: needP, now: KST(16, 12), shop: SHP }).lines.filter((l) => l.kind === 'alter').map((l) => l.name),
-    ['합금강괴', ...Array(6).fill('철괴(철 광석)')], '강철괴가 3개뿐이면 1칸만 비워 둠');
+    [...Array(6).fill('철괴(철 광석)'), '합금강괴'], '강철괴가 3개뿐이면 1칸만 비워 둠');
   // 남은 칸이 먼저 할 스킬 몫뿐이면 이유
   const rdP2 = { ...rdP, works: Array(5).fill(0).map(() => W('철괴(철 광석)', '금속 가공 시설', 'NotStarted', 30)) };
   const pP2 = buildPlan({ read: rdP2, settings: ST, need: [{ name: '철괴', need: 60 }], now: KST(16, 12) + 200_000, shop: SHP });
@@ -1063,6 +1063,57 @@ eq(toastForResult({ id: 'N1', kind: '야근' }, '완료', '완료: 야근 걸었
   // 실행기가 켠 자동 낚시만 멈춤(낚시 중이 아니면 stop 줄 없음)
   eq(pN.lines.filter((l) => l.kind === 'stop').length, 0);
   eq(buildPlan({ read: rdN, settings: ST, need: needN, now: night, shop: SHT, mode: '야근', fishing: '농어' }).lines[0].kind, 'stop');
+}
+
+// ---------- 17번: 짧은 가공 먼저, 긴 사슬 단계는 앞 단계가 다 모인 뒤, 모르는 가공 시간은 등급으로 어림 ----------
+{
+  const KST = (d, h, m = 0) => Date.UTC(2026, 11, d, h - 9, m);
+  const now = KST(16, 12);
+  // 모르는 가공 시간 어림: 정해 둔 값(상급 실크 48분) → 같은 등급의 확인된 시간 가운데 값
+  const shE = {
+    alter: {
+      '철괴(철 광석)': { sec: 30 }, 강철괴: { sec: 300 }, 합금강괴: { sec: 3000 },
+      '상급 옷감': { sec: 3000 }, '상급 옷감+': { sec: 9000 }, '목재+': { sec: 360 },
+    },
+    fac: {},
+  };
+  eq([gradeOf('상급 옷감+'), gradeOf('실크'), gradeOf('철괴(철 광석)'), gradeOf('최상급 목재')], ['상급|+', '|', '|', '최상급|']);
+  eq(estimateSec(shE, '실크'), 300, '실크는 기본 등급(철괴·강철괴·합금강괴 가운데 값 5분) → 짧은 가공');
+  eq(estimateSec(shE, '상급 실크'), 2880, '상급 실크는 가공 조사로 48분');
+  eq(estimateSec(shE, '상급 가죽'), 3000, '같은 등급(상급 옷감)');
+  eq(estimateSec(shE, '최상급 목재'), 0, '같은 등급이 없으면 모름');
+  eq(estimateSec({ alter: { ...shE.alter, 실크: { sec: 120 } }, fac: {} }, '실크'), 120, '배운 값은 그대로(어림은 alterKnown에 없을 때만)');
+
+  // 짧은 앞 단계(강철괴 5분)를 넣는 방문엔 같은 금속 시설에 긴 단계(합금강괴 50분)를 안 넣음 → 재료가 다 모인 다음 방문에 필요한 만큼
+  const SH7 = {
+    alter: {
+      합금강괴: { inputs: [{ name: '강철괴', qty: 3 }], makes: 1, src: '확인', fac: '금속 가공 시설', sec: 3000 },
+      강철괴: { inputs: [{ name: '철괴', qty: 3 }], makes: 3, src: '확인', fac: '금속 가공 시설', sec: 300 },
+    },
+    fac: { '금속 가공 시설': { slots: 7, src: '가득' } },
+  };
+  const ARM7 = { name: '사슬 갑옷 장갑S', variant: null, ok: false, reason: 'not_enough_ingredient', makes: 1, inputs: [{ name: '합금강괴', qty: 2 }, { name: '가죽', qty: 1 }] };
+  const rd7 = {
+    ...rd2, skills: [{ name: '중갑 제작', level: 10, ratio: 0.1 }], missions: [], completed: [], works: [], uses: {}, at: now,
+    alter: [{ name: '합금강괴', ok: true, makes: 1, reason: '', missing: [] }, { name: '강철괴', ok: true, makes: 3, reason: '', missing: [] }],
+    craft: { '사슬 갑옷 장갑S': [ARM7] }, bag: { ...rd2.bag, 합금강괴: 0, 가죽: 10, 강철괴: 3, 철괴: 60 },
+  };
+  const S7 = { ...ST, laborLevel: [{ skill: '중갑 제작', how: '제작', name: '사슬 갑옷 장갑S', variant: null, count: 1 }] };
+  const p7 = buildPlan({ read: rd7, settings: S7, need: [], now, shop: SH7 });
+  eq(p7.lines.filter((l) => l.kind === 'alter').map((l) => l.name), ['강철괴'], '합금강괴 2개에 강철괴 6개: 모자란 3개(1번)만 짧게 먼저');
+  ok(p7.notes.includes('합금강괴: 금속 가공 시설에 짧은 앞 단계를 먼저 넣고, 긴 가공은 재료가 다 모인 다음 방문에 넣어요'));
+  const p7b = buildPlan({ read: { ...rd7, bag: { ...rd7.bag, 강철괴: 6 } }, settings: S7, need: [], now, shop: SH7 });
+  eq(p7b.lines.filter((l) => l.kind === 'alter').map((l) => l.name), ['합금강괴', '합금강괴'], '다 모이면 필요한 2번만');
+  // 앞 단계가 다른 시설이거나 채집이면 되는 만큼 지금 넣음(지금과 같음)
+  const SH7o = { ...SH7, alter: { ...SH7.alter, 강철괴: { ...SH7.alter.강철괴, fac: '다른 시설' } } };
+  eq(buildPlan({ read: rd7, settings: S7, need: [], now, shop: SH7o }).lines.filter((l) => l.kind === 'alter').map((l) => l.name), ['강철괴', '합금강괴']);
+
+  // 실크(시간 모름 → 기본 등급이라 짧음): 낮에 레벨업 재료 시설(옷감)에 넣음
+  const SHS = { alter: { ...shE.alter, '상급 옷감': { sec: 3000, fac: '옷감 가공 시설' }, 실크: { inputs: [{ name: '양털', qty: 5 }], makes: 1, src: '확인', fac: '옷감 가공 시설' } }, fac: { '옷감 가공 시설': { lv: now - 1000 } } };
+  const rdS7 = { ...rd2, skills: [], missions: [], completed: [], works: [], uses: {}, at: now, alter: [{ name: '실크', ok: true, makes: 1, reason: '', missing: [] }], bag: { ...rd2.bag, 양털: 100, 실크: 0 } };
+  const pS7 = buildPlan({ read: rdS7, settings: { ...ST, laborLate: [{ name: '실크', target: 2 }] }, need: [], now, shop: SHS });
+  eq(pS7.lines.filter((l) => l.kind === 'alter').length, 2, '어림 5분이면 짧은 가공이라 레벨업 시설에도 넣음');
+  eq(pS7.lines.find((l) => l.kind === 'alter').sec, 300);
 }
 
 // ---------- 번호 명령(mbny): 정해진 일을 한 응답에 몰아 부르기 ----------

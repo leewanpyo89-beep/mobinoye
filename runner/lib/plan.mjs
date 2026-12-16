@@ -8,7 +8,7 @@
 import { CLI } from './config.mjs';
 import { isPopup, sumItems } from './rollcall.mjs';
 import {
-  DEFAULT_SLOTS, UNIT_MIN, VERIFY_RETRY_MS, alterKnown, baseName, facilityTimes, hm, levelFacsOf, mergeInputs, nameKey, visitPlan, workshopRows,
+  DEFAULT_SLOTS, UNIT_MIN, VERIFY_RETRY_MS, alterKnown, baseName, estimateSec, facilityTimes, hm, levelFacsOf, mergeInputs, nameKey, visitPlan, workshopRows,
 } from './workshop.mjs';
 
 export { baseName, nameKey };
@@ -465,8 +465,13 @@ function lookups(read, recipes, gatherable, shop = null) {
     if (craftBy(name, null)) return '제작';
     return null;
   };
-  /** 가공 하나의 재료·생산량(공방표, 없으면 기본값) */
-  const know = (name) => alterKnown(shop, name);
+  /** 가공 하나의 재료·생산량·시간(공방표, 없으면 기본값). 시간을 모르면 같은 등급으로 어림(est) */
+  const know = (name) => {
+    const k = alterKnown(shop, name);
+    if (k.sec > 0) return k;
+    const est = estimateSec(shop, name);
+    return est > 0 ? { ...k, sec: est, est: true } : k;
+  };
   // 시설에 넣어 둔 가공(가공 중·대기·끝났는데 안 받음)으로 곧 들어올 양: 가공품 이름(괄호 뗌) → 개수
   const incoming = new Map();
   for (const w of read.works || []) {
@@ -759,6 +764,7 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
       return false;
     }
     seen.add(line.key);
+    if (line.kind === 'alter' && line.sec == null) line = { ...line, sec: know(line.name).sec || 0 }; // 짧은 것 먼저 넣으려고
     lines.push({ ...line, seq: seq++ });
     return true;
   };
@@ -967,7 +973,17 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
         }
         // 재료로 되는 만큼만 넣고, 모자란 몫은 그 재료부터 구한다
         let n = Math.min(want, Math.min(...inputs.map((i) => Math.floor(avail(i.name) / i.qty))));
+        const mark = lines.length;
         const any = n < want ? getInputs(want) : false;
+        // 낮: 레벨업 사슬의 긴 단계(합금강괴 50분)는 앞 단계가 다 모인 뒤에, 필요한 만큼 한 번에.
+        // 이번에 같은 시설에 짧은 앞 단계(강철괴·철괴)를 넣으면 긴 단계는 다음 방문에(시설은 넣은 순서대로 하나씩 가공:
+        // 긴 것 뒤에서 짧은 단계가 기다리지 않게, 12-16 17:50 합금강괴 3건 뒤 강철괴·철괴가 20:26까지 기다림)
+        if (n > 0 && n < want && step === STEP.level && !prepOnly && !night && !(k.sec > 0 && k.sec * 1000 <= unitMs)
+          && lines.slice(mark).some((l) => l.kind === 'alter' && l.fac === k.fac && l.sec > 0 && l.sec * 1000 <= unitMs)) {
+          for (const i of inputs) use(i.name, i.qty * n); // 지금 있는 재료는 이 가공 몫으로 남겨 둠
+          notes.push(`${name}: ${k.fac}에 짧은 앞 단계를 먼저 넣고, 긴 가공은 재료가 다 모인 다음 방문에 넣어요`);
+          return any;
+        }
         if (n <= 0) {
           // 게임은 넣을 수 있다는데 알던 재료로는 모자람: 가방에 있는데 교환용·이번 목록 몫이면 안 넣고,
           // 가방에도 없으면 알던 재료가 틀린 것 → 1번만 넣어 보고 가방 차이로 다시 확인
@@ -1205,11 +1221,12 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
     }
   }
 
-  // 정렬: 자동 낚시 멈춤 → 받기 → 가공 넣기(먼저 할 스킬 레벨업 재료 → 교환 → 다른 레벨업 → 후반 재료: 시설은 넣은 순서대로 가공)
-  // → 나머지는 단계 순
+  // 정렬: 자동 낚시 멈춤 → 받기 → 가공 넣기 → 나머지는 단계 순. 가공은 시설이 넣은 순서대로 하나씩 하므로
+  // 짧은 가공(노동 한 단위 안) 먼저, 긴 가공(모르면 긴 것으로) 나중. 같은 길이끼리는 먼저 할 스킬 레벨업 재료 → 교환 → 다른 레벨업 → 후반 재료
   const rank = (l) => (l.kind === 'stop' ? 0 : l.kind === 'collect' ? 1 : l.kind === 'alter' ? 2 : 3);
+  const long = (l) => (l.kind === 'alter' && !(l.sec > 0 && l.sec * 1000 <= unitMs) ? 1 : 0);
   const first = (l) => (l.kind === 'alter' && l.pri ? 0 : 1);
-  lines.sort((a, b) => rank(a) - rank(b) || first(a) - first(b) || a.step - b.step || a.seq - b.seq);
+  lines.sort((a, b) => rank(a) - rank(b) || long(a) - long(b) || first(a) - first(b) || a.step - b.step || a.seq - b.seq);
   return {
     lines: lines.map(({ seq: _s, ...l }) => l), notes: [...new Set(notes)], blocks, unknown: [...unknown], manual: [...manual], buy: [...buy], tools: [...tools], levelUnknown: [...levelUnknown], levelSkipped, levelWhy,
     visit, workshop: workshopRows(facs, visit), levelFacs: [...new Set([...planLevelFacs, ...probeFacs])], spare, bagFull: bagFull ? read.bagPct : null, wakeAt,
