@@ -658,6 +658,14 @@ export function actionCleared(calls) {
   });
 }
 
+/** 커넥터 답의 설명 글(message), 없으면 ''. 기록용이라 짧게 자름 */
+export function messageOf(call, max = 80) {
+  const v = call ? parseJson(call.stdout) : undefined;
+  const body = v && typeof v === 'object' && v.body && typeof v.body === 'object' ? v.body : v;
+  const m = (body && typeof body.message === 'string' && body.message) || (v && typeof v.message === 'string' && v.message) || '';
+  return m.replace(/\s+/g, ' ').trim().slice(0, max);
+}
+
 /** 행동 결과의 '얼마나 했는지'(채집 gained). 없으면 null */
 export function gainedOf(call) {
   const v = call ? parseJson(call.stdout) : undefined;

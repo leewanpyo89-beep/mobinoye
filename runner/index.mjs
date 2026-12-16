@@ -31,7 +31,7 @@ import {
 import {
   ATTACK_TRIES, DEFAULT_LEVEL, isFood, blockText, buildPlan, classifyCall, defaultBase, defaultLate, execLines, matchCalls,
   parseRead, planReadCommands, planText, readTargets, recipeLookupCommands, recipesFromLookup, retryFirst, snapshotOf,
-  actionCleared, gainedOf, usageOf,
+  actionCleared, gainedOf, messageOf, usageOf,
 } from './lib/plan.mjs';
 
 const ONCE = process.argv.includes('--once');
@@ -981,11 +981,16 @@ async function laborBatch(settings, gameRunning) {
     }
     if (c.outcome === 'block') {
       // 가공품 받기는 막지 않는다(다음 묶음에 다시 확인)
-      if (line.kind === 'collect') log(`  ${line.text} 실패: ${blockText(c.code, line)}`);
+      if (line.kind === 'collect') log(`  ${line.text} 실패: ${blockText(c.code, line)}${messageOf(call) ? ' · ' + messageOf(call) : ''}`);
       else block(line.key, line.name || line.text, blockText(c.code, line), c.code === 'not_enough_ingredient' ? SHORT_BLOCK_MS : hours);
       continue;
     }
-    if (c.outcome !== 'ok') continue;
+    if (c.outcome !== 'ok') {
+      // 안 된 이유를 기록에 남김(다음에 원인을 찾을 수 있게)
+      const m = messageOf(call);
+      log(`  ${line.text}: ${c.reason || c.code || '안 됨'}${c.code ? ' (' + c.code + ')' : ''}${m ? ' · ' + m : ''}`);
+      continue;
+    }
     done.push(line.text);
     if (line.kind === 'gather') gathered.push(line.name);
     if (line.kind === 'stop') labor.fishing = null;

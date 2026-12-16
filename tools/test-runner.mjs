@@ -16,7 +16,7 @@ import { toastForConnector, toastForResult } from '../runner/lib/toast.mjs';
 import {
   DEFAULT_LEVEL, blockText, buildPlan, classifyCall, completedPicks, connectorCmd, defaultBase, defaultLate, execLines, matchCalls,
   parseRead, planReadCommands, planText, readTargets, recipeLookupCommands, recipesFromLookup, retryFirst, skillOrder, snapshotOf,
-  actionCleared, gainedOf, usageOf,
+  actionCleared, gainedOf, messageOf, usageOf,
 } from '../runner/lib/plan.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -425,6 +425,12 @@ eq(blockText('timeout'), '9분 안에 못 끝냄');
 eq(classifyCall({ exitCode: 0, stdout: '{"status":"accepted","body":{"result":"stopped","gained":0,"target":100}}' }).code, 'stopped', '중간에 끝남');
 eq(gainedOf({ stdout: '{"status":"accepted","body":{"result":"stopped","gained":7,"target":100}}' }), 7);
 eq(blockText('stopped'), '중간에 끝남');
+eq(messageOf({ stdout: JSON.stringify({ status: 'rejected', body: { error: 'not_completed_yet', message: '아직  가공 중\n이에요' } }) }), '아직 가공 중 이에요');
+eq(messageOf({ stdout: '{"error":"x","message":"top"}' }), 'top');
+eq(messageOf({ stdout: '{"status":"accepted","body":{"result":"completed"}}' }), '');
+eq(messageOf({ stdout: 'not json' }), '');
+eq(messageOf(null), '');
+eq(messageOf({ stdout: JSON.stringify({ body: { message: 'ㄱ'.repeat(200) } }) }).length, 80);
 // 커넥터 사용 시간: 겹친 건 한 번만, since 이전은 안 셈
 eq(usageOf([{ startedAt: 100, endedAt: 110 }, { startedAt: 105, endedAt: 120 }, { startedAt: 130, endedAt: 140 }]), 30);
 eq(usageOf([{ startedAt: 100, endedAt: 110 }, { startedAt: 105, endedAt: 120 }], 115), 5);
