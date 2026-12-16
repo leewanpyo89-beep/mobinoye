@@ -7,7 +7,7 @@ import { useNow } from '../hooks/useNow';
 import { errorText, pairStart } from '../lib/api';
 import { maskApiUrl, maskToken } from '../lib/connect';
 import { splitRemaining } from '../lib/period';
-import { baseToText, lateToText, levelToText, parseBase, parseLate, parseLevel, parseRecipes, recipesToText } from '../lib/laborText';
+import { baseToText, lateToText, levelToText, parseBase, parseLate, parseLevel, parseRecipes, parseShops, recipesToText, shopsToText } from '../lib/laborText';
 
 /** 레벨업 먼저 할 스킬: 서버의 '없음'은 빈칸으로 보여줌 */
 const firstOf = (v: string) => (v === '없음' ? '' : v || '');
@@ -263,6 +263,7 @@ export function SettingsModal({
   const [lateText, setLateText] = useState(() => lateToText(settings.laborLate));
   const [levelText, setLevelText] = useState(() => levelToText(settings.laborLevel));
   const [levelFirst, setLevelFirst] = useState(() => firstOf(settings.laborLevelFirst));
+  const [shopText, setShopText] = useState(() => shopsToText(settings.buyShops));
   const [err, setErr] = useState('');
   const [saving, setSaving] = useState(false);
   const [confirmOff, setConfirmOff] = useState(false);
@@ -323,6 +324,7 @@ export function SettingsModal({
       { text: baseText, from: baseToText(base.laborBase), parse: parseBase, key: 'laborBase' },
       { text: lateText, from: lateToText(base.laborLate), parse: parseLate, key: 'laborLate' },
       { text: levelText, from: levelToText(base.laborLevel), parse: parseLevel, key: 'laborLevel' },
+      { text: shopText, from: shopsToText(base.buyShops), parse: parseShops, key: 'buyShops' },
     ] as const;
     for (const x of lists) {
       if (x.text.trim() === x.from.trim()) continue;
@@ -469,6 +471,15 @@ export function SettingsModal({
               />
               <p className="mt-1 text-[11.5px] text-[#8A8F98]">쉼표로, 앞쪽부터 해요. 그다음은 레벨 낮은 순이에요. 비우면 레벨 낮은 순만.</p>
             </div>
+            <ListField
+              id="st-lshop"
+              label="사다 주세요 상점표"
+              hint="이름 | 상점 | 가격(골드). 아는 칸만 쓰면 곳간 '사다 주세요'에 같이 보여요."
+              value={shopText}
+              onChange={setShopText}
+              rows={3}
+              placeholder={'셀러리 | 던바튼 식료품점 | 120\n식용유 | | 300'}
+            />
             <div className="grid grid-cols-2 gap-3">
               <NumField id="st-lbh" label="막힌 일 쉬는 시간" suffix="시간" value={nums.laborBlockHours} onChange={setNum('laborBlockHours')} />
               <NumField id="st-lfm" label="자동 낚시 시간" suffix="분" value={nums.laborFishMin} onChange={setNum('laborFishMin')} />

@@ -3,6 +3,7 @@
 //   options = 대신 낼 수 있는 재료 묶음들('또는'), gold = 1회 골드(0 없음, null 가격 모름), times = 기간당 횟수
 // - 트레이시·말콤·코너(자동키 barter:/shop:)는 설정의 물물교환 값으로 만든다.
 // - 필요 수 = 1회 재료 수 × 이번 기간에 남은 횟수. 가방(inventory) 개수만 센다(창고는 없는 셈).
+// - 이번 주 필요 수(week, 사다 주세요용) = 1회 재료 수 × (이번 기간에 남은 횟수 + 일일 교환은 주간 초기화까지 남은 날 수 × 하루 횟수).
 // - 남은 횟수: 완료면 0, 트레이시는 자동 진행도 'n/한도'에서 n을 뺌, 그 밖에는 전체 횟수.
 // - 여러 항목이 같은 재료를 쓰면 화면 순서(매일→매주, 순서)대로 가방 수량을 나눠 준비됨/부족을 정한다.
 // - '또는'이 있으면 남은 가방 수량으로 다 되는 첫 번째 묶음, 없으면 첫 번째 묶음.
@@ -83,11 +84,16 @@ function remainingTimes_(item, trade, check) {
 /**
  * 준비물 계산.
  * items: 화면 순서의 항목, checks: 이번 기간 체크, bag: { 이름: 가방 개수 } 또는 null(아직 못 읽음),
- * gold: 가진 골드(모르면 null), manualCook: 커넥터로 못 만드는 요리 이름들
+ * gold: 가진 골드(모르면 null), manualCook: 커넥터로 못 만드는 요리 이름들,
+ * extraDays: 오늘 다음 날부터 주간 초기화까지 남은 날 수(일일 교환의 이번 주 필요 수용, 없으면 0)
  * 돌려줌: { rows: [{ name, need, bag, short, manualCook }], gold: { need, have, unknown },
- *          items: { 항목id: { ready: true|false|null, short: [{ name, qty }], goldShort, goldUnknown } }, names: [...] }
+ *          items: { 항목id: { ready: true|false|null, short: [{ name, qty }], goldShort, goldUnknown } }, names: [...],
+ *          week: [{ name, need }] }
  */
-function computePrep_(items, checks, s, bag, gold, manualCook) {
+function computePrep_(items, checks, s, bag, gold, manualCook, extraDays) {
+  var days = typeof extraDays === 'number' && extraDays > 0 ? Math.floor(extraDays) : 0;
+  var weekNeed = {};
+  var weekOrder = [];
   var stock = {};
   var need = {};
   var order = [];
@@ -116,6 +122,14 @@ function computePrep_(items, checks, s, bag, gold, manualCook) {
     var any = false;
     trades.forEach(function (tr) {
       var n = remainingTimes_(it, tr, check);
+      // 이번 주 필요 수: 오늘 남은 횟수 + (일일이면) 남은 날 × 하루 횟수. 고르는 묶음은 첫 번째('또는'은 아래에서 다시 고름)
+      var nWeek = n + (it.cycle === '매주' ? 0 : tr.times * days);
+      if (nWeek > 0 && tr.options.length) {
+        tr.options[0].forEach(function (inp) {
+          if (!hasOwn_(weekNeed, inp.name)) { weekNeed[inp.name] = 0; weekOrder.push(inp.name); }
+          weekNeed[inp.name] += inp.qty * nWeek;
+        });
+      }
       if (n <= 0) return;
       any = true;
       tr.options.forEach(function (o) {
@@ -172,7 +186,8 @@ function computePrep_(items, checks, s, bag, gold, manualCook) {
     rows: rows,
     gold: { need: goldNeed, have: typeof gold === 'number' ? gold : null, unknown: goldUnknown },
     items: perItem,
-    names: names
+    names: names,
+    week: weekOrder.map(function (name) { return { name: name, need: weekNeed[name] }; })
   };
 }
 
@@ -181,7 +196,8 @@ function currentPrep_(items, now, materials) {
   items = items || listItems_();
   var mat = materials === undefined ? latestMaterials_() : materials;
   var checks = currentChecks_(items, now);
-  return computePrep_(items, checks, readSettings_(), mat ? mat.bagItems : null, mat ? mat.gold : null, readManualCook_());
+  var extraDays = Math.max(0, Math.round((nextWeeklyReset_(now) - nextDailyReset_(now)) / DAY_MS));
+  return computePrep_(items, checks, readSettings_(), mat ? mat.bagItems : null, mat ? mat.gold : null, readManualCook_(), extraDays);
 }
 
 /** PC상태 '직접요리' (커넥터로 못 만드는 요리) */

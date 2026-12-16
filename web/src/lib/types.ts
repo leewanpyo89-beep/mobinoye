@@ -88,6 +88,28 @@ export interface PcState {
   planNext: string;
   /** 노동: 막혀서 쉬는 일 ('호박 수프 (요리 레벨 부족)') */
   blocked: string[];
+  /** 사다 주세요: 채집·가공·제작으로 못 구하는 교환 재료 (실행기가 계산) */
+  buy: BuyRow[];
+  /** 이번 주에 [샀어요]를 누른 이름 */
+  bought: string[];
+}
+
+/** 사다 주세요 한 줄: 이번 주 남은 교환에 필요한 양 − 가방 = 살 개수 (0이면 가방에 있음) */
+export interface BuyRow {
+  name: string;
+  need: number;
+  bag: number;
+  buy: number;
+  /** 어디에 쓰는지 ('크림소스 스테이크', 그대로 교환하면 '교환') */
+  for: string[];
+}
+
+/** 사다 주세요 상점표 한 줄 (상점·가격은 아는 것만) */
+export interface BuyShop {
+  name: string;
+  shop: string;
+  /** 골드 (모르면 null) */
+  price: number | null;
 }
 
 export interface Command {
@@ -153,6 +175,8 @@ export interface Settings {
   laborLate: LaborLate[];
   /** 생활 스킬별 레벨업 작업 */
   laborLevel: LaborLevel[];
+  /** 사다 주세요 상점표 */
+  buyShops: BuyShop[];
 }
 
 /** 만드는 방법 */

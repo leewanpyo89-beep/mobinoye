@@ -69,6 +69,8 @@ PcState = {
   manualCook: string[]                              // 커넥터로 못 만드는 요리(곳간에 '직접 요리 필요')
   planNow: string; planNext: string                 // 노동: 지금 하는 일 / 다음 할 일 (각 60자)
   blocked: string[]                                 // 노동: 막혀서 쉬는 일 '호박 수프 (요리 레벨 부족)' (5개)
+  buy: { name, need, bag, buy, for: string[] }[]    // 사다 주세요(20줄): 이번 주 남은 교환에 필요한 양 / 가방 / 살 개수(= 필요 − 가방, 0이면 가방에 있음) / 어디에 쓰는지(4개, 그대로 교환하면 '교환')
+  bought: string[]                                  // 이번 주에 [샀어요]를 누른 이름
 }
 Command = { id: string; text: string; kind: CmdKind; source: CmdSource; status: CmdStatus;
             result: string; progress: string; createdAt: number; startedAt: number|null; endedAt: number|null }
@@ -93,6 +95,7 @@ Settings = {
   laborBase: { name; min; max }[]                   // 기본 재료 최소·최대 보유량(40줄, max 기본 = min×2)
   laborLate: { name; target }[]                     // 후반 재료 목표 수량(60줄)
   laborLevel: { skill; how; name; variant: number|null; count: 1~20 }[]   // 레벨업 표(40줄, 스킬마다 하나)
+  buyShops: { name; shop: string; price: number|null }[]   // 사다 주세요 상점표(40줄, 상점 40자·가격(골드) 중 하나는 있어야)
 }
 // 노동 목록 설정은 설정 탭에 JSON 글자로 저장한다. settingsSave는 배열(또는 JSON 글자)을 받아 줄마다 검사하고,
 // 잘못되면 '교환 물품 제작표 2번째 줄: …'처럼 알려 준다. 시트 글자가 망가졌으면 빈 목록으로 읽는다.
@@ -109,6 +112,7 @@ Prep = {
   gold: { need: number; have: number|null; unknown: number };   // 골드 구매 합계, 가진 골드, 가격 모름 건수
   items: { [itemId]: { ready: boolean|null; short: { name, qty }[]; goldShort: number; goldUnknown: boolean } };
   names: string[]                        // 점호·노동이 가방 개수를 읽을 이름
+  week: { name, need }[]                 // 이번 주 남은 교환에 필요한 양(사다 주세요용, 아래)
 }
 ```
 
@@ -120,6 +124,13 @@ Prep = {
 - 여러 항목이 같은 재료를 쓰면 화면 순서(매일→매주, 순서)대로 가방 수량을 나눠 항목별 준비됨/부족을 정한다.
 - '또는'이 있으면 남은 가방 수량으로 다 되는 첫 묶음, 없으면 첫 묶음.
 - 준비됨(ready): 재료·골드가 다 있으면 true, 하나라도 모자라면 false, 가방을 아직 못 읽었거나 가격 모름이 섞이면 null.
+- 이번 주 필요 수(`week`) = 1회 재료 수 × (이번 기간에 남은 횟수 + 일일 교환은 주간 초기화까지 남은 날 수 × 하루 횟수). '또는'은 첫 묶음 기준.
+
+### 사다 주세요 (runner/lib/plan.mjs buyList)
+
+- 실행기가 가방 전체를 읽을 때(노동 묶음·'노동 계획' 미리보기)마다 `prep.week`에서 제작표를 따라 내려가며 센다. 가방에 있는 만큼 빼고 모자란 만큼만 재료로 내려가고, 제작표가 `직접`인데 요리가 아닌 재료(셀러리·식용유 등)만 모은다. 채집·낚시 재료와 직접 요리('직접 요리 필요')는 빠진다.
+- 살 개수 = 이번 주 필요 − 가방. 처음부터 가방에 넉넉한 재료는 넣지 않고, 모자랐다가 가방에 들어온 재료는 하루 동안 '가방에 있음'(자동 체크)으로 남긴다. 점호 때도 살 게 있는 재료(8개까지)의 가방 개수를 같이 읽어 고친다.
+- [샀어요](`buyCheck`)는 이번 주에만 유효하다(창고에 넣었을 때 등). 앱은 살 게 새로 생기면 이 기기에서 한 번 알린다.
 
 ### 자동키 (autoKey)
 
@@ -146,6 +157,7 @@ Prep = {
 | `command` | `id`(앱이 만든 uuid), `kind`, `text`, `source` | `{ command }` | 명령 탭에 `대기`로 추가('앱 열림' 표시도). 같은 id가 있으면 그걸 돌려줌(두 번 눌러도 하나). `점호`·`수거`·`팝업확인`은 같은 종류가 `대기` 중이면 새로 만들지 않고 그걸 돌려줌. `퇴근`을 넣으면 `대기` 중인 `노동`·`채집`은 `취소`(결과 '퇴근으로 취소됐어요.'). text는 500자까지 |
 | `commandCancel` | `id` | `{ command }` | `대기`일 때만 `취소`로. 아니면 그대로 돌려줌 |
 | `settingsSave` | `settings: Partial<Settings>` | `{ settings }` | 아는 키만, 숫자는 숫자로. remoteUrl은 `https://`만 허용(아니면 bad_request) |
+| `buyCheck` | `name`(40자), `done: boolean` | `{ bought: string[] }` | 사다 주세요 [샀어요] 표시(true)·취소(false). PC상태 `샀어요`에 { 이름: 주간키 }로 남기고 이번 주 것만 돌려준다(40개) |
 | `pairStart` | – | `{ code, expiresAt }` | 폰 연결용 일회용 코드(8자, 5분) 발급 |
 | `pairClaim` | `code` (**토큰 없이**) | `{ token }` | 코드가 맞으면 토큰을 주고 코드는 바로 지움. 실패가 10분에 20번 넘으면 `rate_limited` |
 
@@ -165,7 +177,7 @@ Prep = {
 
 | action | 인자 | 결과 | 동작 |
 |---|---|---|---|
-| `runnerSync` | `runnerId`, `startedAt`, `claim`, `holding?: string[]`, `status: { gameRunning, connector, currentCmdId, progress, popupMinutes, lastError, manualCook?, planNow?, planNext?, blocked? }` | `{ command: Command\|null, settings, serverNow, stopWaiting, memos: string[]\|null, prep: { names, need: {name, need}[] }\|null }` | PC상태 탭에 상태 기록(마지막보고=서버 시각). `claim=true`(실행기가 다음 지시를 받을 수 있음)면 남아 있던 `진행` 지시는 `실패`로 닫고(단 `holding`에 있는 id = 실행기가 이어서 하는 노동은 그대로), `대기` 중 다음 지시를 `진행`으로 바꿔 돌려준다. `stopWaiting`: `퇴근`이 `대기` 중인지(실행 중인 작업을 멈추라는 신호). `memos`: 돌려준 지시가 `노동`·`준비`·`자유`면 메모 탭에서 사용 칸이 빈 최근 메모 40개. `prep`: 돌려준 지시가 `점호`·`노동`·`준비`·`자유`이거나 `holding`이 있으면 교환 준비물 이름·필요 수. `manualCook`(보냈을 때만)은 PC상태 `직접요리`에, `planNow`·`planNext`·`blocked`(보냈을 때만)는 `지금할일`·`다음할일`·`막힌일`(줄바꿈으로 나눔)에 씀 |
+| `runnerSync` | `runnerId`, `startedAt`, `claim`, `holding?: string[]`, `status: { gameRunning, connector, currentCmdId, progress, popupMinutes, lastError, manualCook?, planNow?, planNext?, blocked?, buy? }` | `{ command: Command\|null, settings, serverNow, stopWaiting, memos: string[]\|null, prep: { names, need: {name, need}[], week: {name, need}[] }\|null }` | PC상태 탭에 상태 기록(마지막보고=서버 시각). `claim=true`(실행기가 다음 지시를 받을 수 있음)면 남아 있던 `진행` 지시는 `실패`로 닫고(단 `holding`에 있는 id = 실행기가 이어서 하는 노동은 그대로), `대기` 중 다음 지시를 `진행`으로 바꿔 돌려준다. `stopWaiting`: `퇴근`이 `대기` 중인지(실행 중인 작업을 멈추라는 신호). `memos`: 돌려준 지시가 `노동`·`준비`·`자유`면 메모 탭에서 사용 칸이 빈 최근 메모 40개. `prep`: 돌려준 지시가 `점호`·`노동`·`준비`·`자유`이거나 `holding`이 있으면 교환 준비물 이름·필요 수. `manualCook`(보냈을 때만)은 PC상태 `직접요리`에, `planNow`·`planNext`·`blocked`(보냈을 때만)는 `지금할일`·`다음할일`·`막힌일`(줄바꿈으로 나눔)에, `buy`(보냈을 때만, 20줄, 살 개수는 서버가 필요 − 가방으로 다시 셈)는 `사다주세요`(JSON)에 씀 |
 | `runnerPoll` | 없음, 또는 `runnerSync` 인자 전부(`claim: true`) | `{ waiting, stopWaiting, appActive, sync? }` | 시트를 안 읽고 캐시만 봄(캐시에 없으면 시트로 셈). `waiting`: `대기` 지시가 있는지, `stopWaiting`: `퇴근`이 `대기` 중인지, `appActive`: 2분 안에 앱이 `dashboard`를 읽었거나 지시를 넣었는지(실행기는 이때 1.5초, 아니면 5초마다 확인). `runnerSync` 인자와 `claim: true`를 같이 보내면 `waiting`일 때 같은 요청에서 잠금을 잡고 `runnerSync`까지 해서 `sync`에 그 결과를 준다(접수 왕복 한 번 줄임). 대기 지시가 없으면 잠금 없이 끝남 |
 | `runnerProgress` | `id`, `progress`(60자) | `{ command }` | 진행 중인 지시와 PC상태의 진행도 |
 | `runnerResult` | `id`, `status`(`완료`\|`실패`), `result`(500자), `rollCall?` | `{ command, applied }` | `진행`인 지시만 끝냄. 점호 자료가 있으면 지시가 없어도 반영(아래). 마지막점호(시도)·마지막점호성공(읽은 시각) 기록 |
@@ -225,7 +237,7 @@ RollCall = {
 |---|---|
 | 항목 | id, 제목, 설명, 주기, 구분, 자동키, 순서, 삭제됨, 마을, 교환(Trade[] JSON), 장소 |
 | 체크 | 항목id, 기간키, 자동상태, 자동진행도, 자동메모, 자동시각, 직접상태, 직접시각 |
-| PC상태 | 키, 값 (키: 마지막보고, 게임실행, 커넥터상태, 현재작업id, 진행도, 마지막점호, 마지막점호성공, 감독관확인까지분, 실행기시작, 실행기id, 마지막오류, 직접요리, 지금할일, 다음할일, 막힌일) |
+| PC상태 | 키, 값 (키: 마지막보고, 게임실행, 커넥터상태, 현재작업id, 진행도, 마지막점호, 마지막점호성공, 감독관확인까지분, 실행기시작, 실행기id, 마지막오류, 직접요리, 지금할일, 다음할일, 막힌일, 사다주세요, 샀어요) |
 | 명령 | id, 내용, 종류, 출처, 상태, 결과, 진행도, 만든시각, 시작시각, 끝난시각 |
 | 재료 | 시각, 게임일, 통나무, 생가죽, 상급 생가죽, 상급 생가죽+, 골드, 가방무게, 가방최대, 가공완료, 명령id, 읽은시각, 가방목록 |
 | 기준값 | 기준종류, 기간키, 종류, 시각, 통나무, 생가죽, 상급 생가죽, 상급 생가죽+, 골드, 명령id, 시작시각, 끝시각 |

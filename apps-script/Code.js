@@ -87,6 +87,7 @@ function actions_() {
     command: { write: true, run: function (b) { return commandAction_(b); } },
     commandCancel: { write: true, run: function (b) { return commandCancel_(b); } },
     settingsSave: { write: true, run: function (b) { return settingsSave_(b); } },
+    buyCheck: { write: true, run: function (b) { return buyCheck_(b); } },
     pairStart: { write: true, run: function () { return pairStart_(); } },
     // 실행기(runner/)용 (docs/API.md 5장)
     runnerSync: { write: true, run: function (b) { return runnerSync_(b); } },

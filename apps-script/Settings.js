@@ -37,7 +37,8 @@ function settingDefs_() {
     { key: 'laborRecipes', type: 'json', def: [], max: 80, label: '교환 물품 제작표', desc: '노동: 물품 → 방법(요리/제작/가공/채집/낚시/직접) → 재료 (JSON)' },
     { key: 'laborBase', type: 'json', def: [], max: 40, label: '기본 재료 보유량', desc: '노동: 기본 재료 최소·최대 보유량 (JSON)' },
     { key: 'laborLate', type: 'json', def: [], max: 60, label: '후반 재료 목표', desc: '노동: 후반 재료(가공품) 목표 수량 (JSON)' },
-    { key: 'laborLevel', type: 'json', def: [], max: 40, label: '레벨업 표', desc: '노동: 생활 스킬별 레벨업 작업 (JSON)' }
+    { key: 'laborLevel', type: 'json', def: [], max: 40, label: '레벨업 표', desc: '노동: 생활 스킬별 레벨업 작업 (JSON)' },
+    { key: 'buyShops', type: 'json', def: [], max: 40, label: '사다 주세요 상점표', desc: '사다 주세요: 재료별 상점·가격(골드) (JSON)' }
   ];
 }
 
@@ -83,6 +84,11 @@ function cleanLaborList_(d, v) {
       row = { name: name, min: min, max: max };
     } else if (d.key === 'laborLate') {
       row = { name: name, target: laborInt_(r.target, 1, 100000, at + ' 목표') };
+    } else if (d.key === 'buyShops') {
+      var shop = r.shop === undefined || r.shop === null ? '' : laborShop_(r.shop, at);
+      var price = r.price === undefined || r.price === null || r.price === '' ? null : laborInt_(r.price, 0, 1000000000, at + ' 가격');
+      if (!shop && price === null) throw badRequest_(at + ': 상점이나 가격 중 하나는 있어야 해요.');
+      row = { name: name, shop: shop, price: price };
     } else {
       var skill = laborName_(r.skill, at + ' 스킬');
       if (['요리', '제작', '가공', '채집', '낚시'].indexOf(r.how) < 0) throw badRequest_(at + ': 방법은 요리/제작/가공/채집/낚시 중 하나예요.');
@@ -103,6 +109,12 @@ function laborName_(v, what) {
   if (typeof v !== 'string' || !v.trim()) throw badRequest_(what + '이(가) 비어 있어요.');
   var s = v.replace(/[\u0000-\u001F\u007F]/g, ' ').trim();
   if (s.length > 40) throw badRequest_(what + '은(는) 40자까지예요.');
+  return s;
+}
+function laborShop_(v, at) {
+  if (typeof v !== 'string') throw badRequest_(at + ' 상점 형식이 잘못됐어요.');
+  var s = v.replace(/[\u0000-\u001F\u007F]/g, ' ').trim();
+  if (s.length > 40) throw badRequest_(at + ' 상점은 40자까지예요.');
   return s;
 }
 function laborInt_(v, min, max, what) {

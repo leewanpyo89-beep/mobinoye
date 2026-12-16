@@ -2,7 +2,10 @@
 // 값은 실행기(2단계)가 쓴다. 여기서는 읽어서 화면용 모양으로만 바꾼다.
 
 var PC_KEYS_ = ['마지막보고', '게임실행', '커넥터상태', '현재작업id', '진행도', '마지막점호',
-  '마지막점호성공', '감독관확인까지분', '실행기시작', '실행기id', '마지막오류', '직접요리', '지금할일', '다음할일', '막힌일'];
+  '마지막점호성공', '감독관확인까지분', '실행기시작', '실행기id', '마지막오류', '직접요리', '지금할일', '다음할일', '막힌일',
+  '사다주세요', '샀어요'];
+var BUY_ROWS_MAX_ = 20;
+var BOUGHT_MAX_ = 40;
 var CONNECTORS_ = ['정상', '팝업', '끊김', '로그아웃', '알 수 없음'];
 
 /** PC상태 탭 → { 키: 값 글자 } */
@@ -20,9 +23,10 @@ function pcText_(m, key) {
   return hasOwn_(m, key) ? String(m[key]) : '';
 }
 
-/** 화면용 PcState */
-function readPc_() {
+/** 화면용 PcState (now: [샀어요]가 이번 주 것인지 볼 때) */
+function readPc_(now) {
   var m = readPcMap_();
+  var wk = weekKey_(typeof now === 'number' ? now : now_());
   var game = pcText_(m, '게임실행').trim().toLowerCase();
   var connector = pcText_(m, '커넥터상태').trim();
   var popup = numOr_(pcText_(m, '감독관확인까지분'), null);
@@ -40,8 +44,64 @@ function readPc_() {
     manualCook: pcText_(m, '직접요리').split(',').map(function (x) { return x.trim(); }).filter(Boolean),
     planNow: pcText_(m, '지금할일'),
     planNext: pcText_(m, '다음할일'),
-    blocked: pcText_(m, '막힌일').split('\n').map(function (x) { return x.trim(); }).filter(Boolean)
+    blocked: pcText_(m, '막힌일').split('\n').map(function (x) { return x.trim(); }).filter(Boolean),
+    buy: cleanBuyRows_(jsonOr_(pcText_(m, '사다주세요'), [])),
+    bought: boughtThisWeek_(pcText_(m, '샀어요'), wk)
   };
+}
+
+function jsonOr_(text, def) {
+  var s = String(text || '').trim();
+  if (!s) return def;
+  try {
+    return JSON.parse(s);
+  } catch (e) {
+    return def;
+  }
+}
+
+/** 사다 주세요 줄 정리(실행기가 보낸 것·시트에서 읽은 것 모두). 틀린 줄은 버린다. */
+function cleanBuyRows_(list) {
+  if (!Array.isArray(list)) return [];
+  var int = function (v) { return typeof v === 'number' && isFinite(v) ? Math.max(0, Math.min(1000000, Math.round(v))) : null; };
+  var line = function (v) { return typeof v === 'string' ? v.replace(/[\u0000-\u001F\u007F]/g, ' ').trim().slice(0, 40) : ''; };
+  var out = [];
+  var seen = {};
+  for (var i = 0; i < list.length && out.length < BUY_ROWS_MAX_; i++) {
+    var r = list[i];
+    if (!isPlainObject_(r)) continue;
+    var name = line(r.name);
+    var need = int(r.need);
+    var bag = int(r.bag);
+    if (!name || need === null || bag === null || hasOwn_(seen, name)) continue;
+    seen[name] = true;
+    var uses = Array.isArray(r.for) ? r.for.map(line).filter(Boolean).slice(0, 4) : [];
+    out.push({ name: name, need: need, bag: bag, buy: Math.max(0, need - bag), for: uses });
+  }
+  return out;
+}
+
+/** PC상태 '샀어요'({ 이름: 주간키 }) → 이번 주에 [샀어요]를 누른 이름들 */
+function boughtThisWeek_(text, wk) {
+  var v = jsonOr_(text, {});
+  if (!isPlainObject_(v)) return [];
+  var out = [];
+  for (var k in v) if (hasOwn_(v, k) && v[k] === wk) out.push(k);
+  return out;
+}
+
+/** buyCheck: 사다 주세요 줄에 [샀어요] 표시(done=true)·취소(done=false). 이번 주에만 유효하다. */
+function buyCheck_(b) {
+  var name = textArg_(b.name, '이름', 40, { required: true });
+  if (typeof b.done !== 'boolean') throw badRequest_('done은 true나 false예요.');
+  var wk = weekKey_(now_());
+  var names = boughtThisWeek_(pcText_(readPcMap_(), '샀어요'), wk).filter(function (x) { return x !== name; });
+  if (b.done) names.push(name);
+  names = names.slice(-BOUGHT_MAX_);
+  var map = {};
+  names.forEach(function (x) { map[x] = wk; });
+  writePcFields_({ '샀어요': JSON.stringify(map) });
+  return { bought: names };
 }
 
 /** setup용: PC상태 탭에 없는 키만 빈 값으로 넣는다. 넣은 개수를 돌려준다. */

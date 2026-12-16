@@ -155,6 +155,11 @@ export function cancelCommand(conn: Conn, id: string) {
   return post<{ command: Command }>(conn, 'commandCancel', { id });
 }
 
+/** 사다 주세요 [샀어요] 표시·취소 (이번 주만) */
+export function buyCheck(conn: Conn, name: string, done: boolean) {
+  return post<{ bought: string[] }>(conn, 'buyCheck', { name, done });
+}
+
 export function saveSettings(conn: Conn, settings: Partial<Settings>) {
   return post<{ settings: Settings }>(conn, 'settingsSave', { settings });
 }

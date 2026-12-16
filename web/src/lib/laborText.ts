@@ -3,7 +3,8 @@
 // - 기본 재료: 통나무 20~40                          (최대를 안 쓰면 최소의 2배)
 // - 후반 재료: 특급 목재 20
 // - 레벨업 표: 요리 | 요리 | 야채볶음 | 2             (스킬 | 방법 | 대상 | 횟수)
-import { LABOR_HOWS, type LaborBase, type LaborHow, type LaborLate, type LaborLevel, type LaborRecipe } from './types';
+// - 사다 주세요 상점표: 셀러리 | 던바튼 식료품점 | 120   (이름 | 상점 | 가격(골드), 모르는 칸은 비움)
+import { LABOR_HOWS, type BuyShop, type LaborBase, type LaborHow, type LaborLate, type LaborLevel, type LaborRecipe } from './types';
 
 type Parsed<T> = { list: T[]; error: string | null };
 
@@ -140,5 +141,33 @@ export function parseLevel(text: string): Parsed<LaborLevel> {
     list.push({ skill: cols[0], how: cols[1] as LaborLevel['how'], name: nv.name, variant: nv.variant, count });
   }
   if (list.length > 40) return { list, error: '레벨업 표는 40줄까지만 돼요.' };
+  return { list, error: null };
+}
+
+export function shopsToText(list: BuyShop[]): string {
+  return list.map((s) => [s.name, s.shop, s.price == null ? '' : String(s.price)].join(' | ').replace(/(\s\|\s)+$/, '')).join('\n');
+}
+
+export function parseShops(text: string): Parsed<BuyShop> {
+  const list: BuyShop[] = [];
+  const seen = new Set<string>();
+  for (const { n, l } of lines(text)) {
+    const at = `상점표 ${n}번째 줄`;
+    const cols = l.split('|').map((c) => c.trim());
+    if (cols.length < 2 || cols.length > 3) return { list, error: `${at}: '셀러리 | 식료품점 | 120'(이름 | 상점 | 가격)처럼 써 주세요.` };
+    const name = cols[0];
+    if (!nameOk(name)) return { list, error: `${at}: 이름은 1~40자예요.` };
+    const shop = cols[1] ?? '';
+    if (shop.length > 40) return { list, error: `${at}: 상점은 40자까지예요.` };
+    const raw = (cols[2] ?? '').replace(/[,\s]|골드/g, '');
+    if (raw && !/^\d{1,10}$/.test(raw)) return { list, error: `${at}: 가격은 골드 숫자만 써 주세요.` };
+    const price = raw ? Number(raw) : null;
+    if (!shop && price === null) return { list, error: `${at}: 상점이나 가격 중 하나는 써 주세요.` };
+    if (price !== null && price > 1_000_000_000) return { list, error: `${at}: 가격이 너무 커요.` };
+    if (seen.has(name)) return { list, error: `${at}: ${name}이(가) 두 번 있어요.` };
+    seen.add(name);
+    list.push({ name, shop, price });
+  }
+  if (list.length > 40) return { list, error: '상점표는 40줄까지만 돼요.' };
   return { list, error: null };
 }

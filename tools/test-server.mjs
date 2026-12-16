@@ -439,8 +439,8 @@ test('setup: 탭 8개·머리글·처음 항목 9개, 두 번 실행해도 그�
   const first = s.setup();
   eq(first.renamedFirstSheet, true);
   eq(first.itemsSeeded, 9);
-  eq(first.settingsAdded, 28);
-  eq(first.pcKeysAdded, 15);
+  eq(first.settingsAdded, 29);
+  eq(first.pcKeysAdded, 17);
   eq(first.tokenSet, true);
   const names = s.state.ss.getSheets().map((x) => x.getName());
   eq(names, ['항목', '체크', 'PC상태', '명령', '재료', '기준값', '설정', '메모']);
@@ -465,11 +465,11 @@ test('setup: 탭 8개·머리글·처음 항목 9개, 두 번 실행해도 그�
     'shop:connor_fineplus', '', 'mission:weekly', 'growth:abyss', 'growth:raid']);
   eq(items[5]['구분'], '직접');
   eq(new Set(items.map((r) => r.id)).size, 9);
-  eq(s.rows('설정').length, 28);
+  eq(s.rows('설정').length, 29);
   ok(s.rows('설정').every((r) => r['설명']), '설정 설명');
   eq(s.rows('설정').find((r) => r['키'] === 'popupLimitMin')['값'], '60');
   eq(s.rows('PC상태').map((r) => r['키']), ['마지막보고', '게임실행', '커넥터상태', '현재작업id', '진행도', '마지막점호',
-    '마지막점호성공', '감독관확인까지분', '실행기시작', '실행기id', '마지막오류', '직접요리', '지금할일', '다음할일', '막힌일']);
+    '마지막점호성공', '감독관확인까지분', '실행기시작', '실행기id', '마지막오류', '직접요리', '지금할일', '다음할일', '막힌일', '사다주세요', '샀어요']);
   eq(s.rows('설정').find((r) => r['키'] === 'laborRecipes')['값'], '[]', '목록 설정은 JSON 글자');
 
   // 두 번째 실행
@@ -477,8 +477,8 @@ test('setup: 탭 8개·머리글·처음 항목 9개, 두 번 실행해도 그�
   eq(second, { tabsCreated: [], renamedFirstSheet: false, itemsSeeded: 0, settingsAdded: 0, pcKeysAdded: 0, tokenSet: true });
   eq(s.state.ss.getSheets().length, 8);
   eq(s.rows('항목').length, 9);
-  eq(s.rows('설정').length, 28);
-  eq(s.rows('PC상태').length, 15);
+  eq(s.rows('설정').length, 29);
+  eq(s.rows('PC상태').length, 17);
   eq(s.headers('항목').length, 11);
 
   // 로그: 토큰은 '설정됨'만, 값은 절대 안 나옴
@@ -528,14 +528,14 @@ test('dashboard: 모양과 기본값', () => {
   eq(d.commands, []);
   eq(d.materials, null);
   eq(d.pc, { lastReport: null, gameRunning: null, connector: '알 수 없음', currentCmdId: '', progress: '', lastRollCall: null,
-    lastRollCallOk: null, popupMinutes: null, runnerStart: null, lastError: '', manualCook: [], planNow: '', planNext: '', blocked: [] });
+    lastRollCallOk: null, popupMinutes: null, runnerStart: null, lastError: '', manualCook: [], planNow: '', planNext: '', blocked: [], buy: [], bought: [] });
   eq(d.settings, {
     remoteName: 'Chrome 원격 데스크톱', remoteUrl: 'https://remotedesktop.google.com/access', rollCallAlertHour: 22,
     popupLimitMin: 60, tracyHideLimit: 10, tracyHideLogs: 1, tracyFineLimit: 10, tracyFineLogs: 10, malcolmQty: 30,
     malcolmGold: 7500, connorQty: 30, connorGold: 18000, goldTolerance: 5000, nameLogs: '통나무', nameHide: '생가죽',
     nameFineHide: '상급 생가죽', nameFineHidePlus: '상급 생가죽+', modelRollCall: 'haiku', modelCollect: 'haiku',
     modelLabor: 'haiku', modelChat: 'sonnet', laborBlockHours: 3, laborFishMin: 10, laborLevelFirst: '중갑 제작, 경갑 제작',
-    laborRecipes: [], laborBase: [], laborLate: [], laborLevel: [],
+    laborRecipes: [], laborBase: [], laborLate: [], laborLevel: [], buyShops: [],
   });
 });
 
@@ -579,7 +579,7 @@ test('dashboard: 현재 기간 체크만, PC상태·재료 읽기', () => {
   const d2 = good(s.api('dashboard'));
   eq(d2.pc, { lastReport: kst('2026-12-15T11:59:30'), gameRunning: true, connector: '로그아웃', currentCmdId: '',
     progress: '경갑 제작 12/30', lastRollCall: null, lastRollCallOk: kst('2026-12-15T11:00:00'), popupMinutes: 12,
-    runnerStart: null, lastError: '팝업 확인 필요', manualCook: [], planNow: '', planNext: '', blocked: [] });
+    runnerStart: null, lastError: '팝업 확인 필요', manualCook: [], planNow: '', planNext: '', blocked: [], buy: [], bought: [] });
   eq(d2.materials, { at: kst('2026-12-15T11:30:00'), dayKey: 'D2026-12-15', logs: 120, hide: 7, fineHide: 3, fineHidePlus: 1,
     gold: 123456, bagWeight: 850, bagMax: 1000, alteringDone: 2, bagItems: null });
   s.writeDirect('PC상태', pcRow('게임실행'), { '값': 'FALSE' });
@@ -929,12 +929,17 @@ test('settingsSave: 아는 키만, 숫자 변환, https만', () => {
   ok(!('hacker' in r));
   ok(!s.rows('설정').some((x) => x['키'] === 'hacker'), '모르는 키는 시트에도 안 씀');
   eq(s.rows('설정').find((x) => x['키'] === 'popupLimitMin')['값'], '40', '시트에는 글자로');
-  eq(s.rows('설정').length, 28);
+  eq(s.rows('설정').length, 29);
   eq(good(s.api('dashboard')).settings.popupLimitMin, 40);
   // 레벨업 먼저 할 스킬: 글자 그대로, 빈 글은 안 됨('없음'으로 끔)
   eq(good(s.api('settingsSave', { settings: { laborLevelFirst: '경갑 제작' } })).settings.laborLevelFirst, '경갑 제작');
   eq(good(s.api('settingsSave', { settings: { laborLevelFirst: '없음' } })).settings.laborLevelFirst, '없음');
   eq(s.api('settingsSave', { settings: { laborLevelFirst: '' } }).error, 'bad_request');
+  // 사다 주세요 상점표: 이름 | 상점 | 가격(골드), 상점이나 가격 하나는 있어야
+  eq(good(s.api('settingsSave', { settings: { buyShops: [{ name: '셀러리', shop: '던바튼 식료품점', price: 120 }, { name: '생강', shop: '', price: 80 }, { name: '식용유', shop: '식료품점' }] } })).settings.buyShops,
+    [{ name: '셀러리', shop: '던바튼 식료품점', price: 120 }, { name: '생강', shop: '', price: 80 }, { name: '식용유', shop: '식료품점', price: null }]);
+  ok(/사다 주세요 상점표 1번째 줄/.test(s.api('settingsSave', { settings: { buyShops: [{ name: '셀러리' }] } }).message), '상점·가격 둘 다 없으면 안 됨');
+  eq(s.api('settingsSave', { settings: { buyShops: [{ name: '셀러리', shop: 'x'.repeat(41) }] } }).error, 'bad_request');
 
   const okUrl = good(s.api('settingsSave', { settings: { remoteUrl: 'https://example.com/remote?a=1' } })).settings;
   eq(okUrl.remoteUrl, 'https://example.com/remote?a=1');
@@ -1657,6 +1662,32 @@ test('prep: 필요 / 가방 / 부족, 항목별 준비됨·부족, 골드, 남�
   sync(s, false, { planNow: '', planNext: '', blocked: [] });
   d = good(s.api('dashboard'));
   eq([d.pc.planNow, d.pc.planNext, d.pc.blocked], ['', '', []]);
+
+  // 사다 주세요: 실행기가 계산한 줄(이번 주 필요 − 가방) → PC상태, 틀린 줄은 버림, 살 개수는 서버가 다시 셈
+  sync(s, false, { buy: [
+    { name: '셀러리', need: 6, bag: 2, buy: 99, for: ['크림소스 스테이크', 3, 'x'.repeat(50)] },
+    { name: '생강\n', need: 3, bag: 5, for: [] },
+    { name: '', need: 1, bag: 0 }, { name: '식용유', need: 'a', bag: 0 }, '셀러리', { name: '셀러리', need: 1, bag: 0 },
+  ] });
+  d = good(s.api('dashboard'));
+  eq(d.pc.buy, [
+    { name: '셀러리', need: 6, bag: 2, buy: 4, for: ['크림소스 스테이크', 'x'.repeat(40)] },
+    { name: '생강', need: 3, bag: 5, buy: 0, for: [] },
+  ]);
+  sync(s, false, {});
+  eq(good(s.api('dashboard')).pc.buy.length, 2, '안 보내면 그대로');
+  // [샀어요]: 이번 주에만, 다시 누르면 취소, 다음 주엔 사라짐
+  eq(good(s.api('buyCheck', { name: '셀러리', done: true })).bought, ['셀러리']);
+  eq(good(s.api('buyCheck', { name: '생강', done: true })).bought, ['셀러리', '생강']);
+  eq(good(s.api('buyCheck', { name: '셀러리', done: false })).bought, ['생강']);
+  eq(good(s.api('dashboard')).pc.bought, ['생강']);
+  eq(s.api('buyCheck', { name: '', done: true }).error, 'bad_request');
+  eq(s.api('buyCheck', { name: '생강', done: 'yes' }).error, 'bad_request');
+  s.clock.now = kst('2026-12-22T07:00:00');
+  eq(good(s.api('dashboard')).pc.bought, [], '다음 주에는 지난주 [샀어요]가 없음');
+  s.clock.now = kst('2026-12-15T12:00:00');
+  sync(s, false, { buy: [] });
+  eq(good(s.api('dashboard')).pc.buy, []);
 });
 
 test('runnerSync: 점호·노동·교환 준비에 준비물을 주고, 퇴근은 대기 중 교환 준비를 취소', () => {
@@ -1666,6 +1697,7 @@ test('runnerSync: 점호·노동·교환 준비에 준비물을 주고, 퇴근�
   let r = sync(s, true);
   eq(r.prep.names, ['통나무', '야채볶음']);
   eq(r.prep.need, [{ name: '통나무', need: 110 }, { name: '야채볶음', need: 2 }]);
+  eq(r.prep.week, [{ name: '통나무', need: 110 + 110 * 5 }, { name: '야채볶음', need: 2 }], '이번 주: 일일 교환은 남은 날 수(수~일 5일)만큼 더');
   result(s, 'cmd-roll-01', null);
   addCmd(s, 'cmd-collect-1', '수거');
   eq(sync(s, true).prep, null, '수거엔 안 줌');

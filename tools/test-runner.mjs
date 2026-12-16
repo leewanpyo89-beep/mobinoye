@@ -16,7 +16,7 @@ import { toastForConnector, toastForResult } from '../runner/lib/toast.mjs';
 import {
   DEFAULT_LEVEL, blockText, buildPlan, classifyCall, completedPicks, connectorCmd, defaultBase, defaultLate, execLines, matchCalls,
   parseRead, planReadCommands, planText, readTargets, recipeLookupCommands, recipesFromLookup, retryFirst, skillOrder, snapshotOf,
-  actionCleared, gainedOf, levelFirst, messageOf, usageOf,
+  actionCleared, gainedOf, levelFirst, messageOf, usageOf, buyList, keepBuy, refreshBuyBag, BUY_KEEP_MS,
 } from '../runner/lib/plan.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -644,5 +644,46 @@ eq(decA({ ...asp.policy, once: false }, 'mbny 1', () => false), true, 'once가 �
 eq(decide({ tool_name: 'Bash', tool_input: { command: 'mbny 1' } }, asp.policy).ok, false, '한 번만인지 확인 못 하면 거절');
 eq(decide({ tool_name: 'Bash', tool_input: { command: 'mbny 1', run_in_background: true } }, asp.policy, { once: () => true }).ok, false, '백그라운드 거절');
 fs.rmSync(ad, { recursive: true, force: true });
+
+// 사다 주세요: 이번 주 남은 교환 기준, 직접 구할 재료만(요리·채집 재료는 빼고), 살 개수 = 필요 − 가방
+{
+  const R = (name, how, inputs = [], makes = 1) => ({ name, how, makes, variant: null, inputs: inputs.map(([n2, q]) => ({ name: n2, qty: q })) });
+  const BS = { laborRecipes: [
+    R('크림소스 스테이크', '요리', [['고기', 10], ['생크림', 2], ['마늘', 2], ['후추', 3]]),
+    R('가든 샐러드', '요리', [['양배추', 8], ['파스닙', 10], ['셀러리', 2], ['마요네즈', 4], ['허브', 10]]),
+    R('마요네즈', '가공', [['달걀', 10], ['식용유', 2]], 3),
+    R('고기', '직접'), R('마늘', '직접'), R('후추', '직접'), R('셀러리', '직접'), R('식용유', '직접'), R('연금술 부스러기', '직접'), R('야채볶음', '직접'),
+  ] };
+  const bread = { bag: { 고기: 4, 셀러리: 2, '가든 샐러드': 1, 마요네즈: 3, '연금술 부스러기': 33745 }, alter: [], craft: {}, cats: {} };
+  const bg = ['양배추', '파스닙', '허브', '달걀'].map((name) => ({ name, toolOk: true }));
+  const week = [{ name: '크림소스 스테이크', need: 1 }, { name: '가든 샐러드', need: 4 }, { name: '연금술 부스러기', need: 15 }, { name: '야채볶음', need: 2 }];
+  const bl = buyList({ read: bread, settings: BS, week, gatherable: bg });
+  eq(bl, [
+    { name: '고기', need: 10, bag: 4, buy: 6, for: ['크림소스 스테이크'] },
+    { name: '마늘', need: 2, bag: 0, buy: 2, for: ['크림소스 스테이크'] },
+    { name: '후추', need: 3, bag: 0, buy: 3, for: ['크림소스 스테이크'] },
+    { name: '셀러리', need: 6, bag: 2, buy: 4, for: ['가든 샐러드'] },
+    { name: '식용유', need: 6, bag: 0, buy: 6, for: ['가든 샐러드'] },
+    { name: '연금술 부스러기', need: 15, bag: 33745, buy: 0, for: ['교환'] },
+  ], '샐러드 3개(가방 1) → 셀러리 6, 마요네즈 12 − 가방 3 = 9 → 가공 3번 → 식용유 6, 채집·직접 요리(야채볶음)는 빠짐');
+  // 가공 재료가 제작표에 없으면 가공 목록의 모자란 재료로
+  const BS2 = { laborRecipes: BS.laborRecipes.map((r) => (r.name === '마요네즈' ? R('마요네즈', '가공') : r)) };
+  const bl2 = buyList({ read: { ...bread, alter: [{ name: '마요네즈', ok: false, makes: 3, reason: '', missing: [{ name: '식용유', req: 2, own: 0 }] }] }, settings: BS2, week, gatherable: bg });
+  eq(bl2.find((r) => r.name === '식용유').need, 6);
+  eq(buyList({ read: { ...bread, alter: [{ name: '마요네즈', ok: true, makes: 3, reason: '', missing: [] }] }, settings: BS2, week, gatherable: bg }).some((r) => r.name === '식용유'), false, '넣을 수 있는 가공은 재료를 몰라서 셈하지 않음');
+  eq(buyList({ read: bread, settings: BS, week: [], gatherable: bg }), []);
+  // 다듬기: 처음부터 넉넉한 건 빼고, 모자랐다가 들어온 건 하루 동안 자동 체크로 남김
+  const T0 = 1_000_000_000;
+  const k1 = keepBuy(bl, {}, T0);
+  eq(k1.rows.map((r) => r.name), ['고기', '마늘', '후추', '셀러리', '식용유'], '연금술 부스러기는 처음부터 있어서 안 보임');
+  const fresh = refreshBuyBag(k1.rows, { 셀러리: 6, '식용 유': 1, 양파: 3 }, ['셀러리', '식용유', '고기']);
+  eq(fresh.map((r) => [r.name, r.bag, r.buy]), [['고기', 0, 10], ['마늘', 0, 2], ['후추', 0, 3], ['셀러리', 6, 0], ['식용유', 1, 5]], '점호로 읽은 이름만 고침(없으면 0)');
+  const k2 = keepBuy(fresh, k1.short, T0 + 60 * 60_000);
+  eq(k2.rows.find((r) => r.name === '셀러리').buy, 0, '가방에 들어온 셀러리는 자동 체크로 남음');
+  const k3 = keepBuy(fresh, k2.short, T0 + BUY_KEEP_MS + 1);
+  eq(k3.rows.some((r) => r.name === '셀러리'), false, '하루 지나면 빠짐');
+  ok(!('셀러리' in k3.short));
+  eq(refreshBuyBag(fresh, null, ['셀러리']), fresh, '가방을 못 읽으면 그대로');
+}
 
 console.log(`실행기 테스트: 확인 ${n}개 모두 통과`);

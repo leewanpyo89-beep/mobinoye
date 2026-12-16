@@ -17,6 +17,8 @@ export function normalizeDashboard(d: Dashboard): Dashboard {
     planNow: typeof d.pc?.planNow === 'string' ? d.pc.planNow : '',
     planNext: typeof d.pc?.planNext === 'string' ? d.pc.planNext : '',
     blocked: Array.isArray(d.pc?.blocked) ? d.pc.blocked : [],
+    buy: Array.isArray(d.pc?.buy) ? d.pc.buy.map((r) => ({ ...r, for: Array.isArray(r.for) ? r.for : [] })) : [],
+    bought: Array.isArray(d.pc?.bought) ? d.pc.bought : [],
   };
   const arr = <T,>(v: T[] | undefined): T[] => (Array.isArray(v) ? v : []);
   const settings = {
@@ -28,6 +30,7 @@ export function normalizeDashboard(d: Dashboard): Dashboard {
     laborBase: arr(d.settings?.laborBase),
     laborLate: arr(d.settings?.laborLate),
     laborLevel: arr(d.settings?.laborLevel),
+    buyShops: arr(d.settings?.buyShops),
   };
   const materials = d.materials ? { ...d.materials, bagItems: d.materials.bagItems ?? null } : null;
   const prep = d.prep && Array.isArray(d.prep.rows) ? d.prep : EMPTY_PREP;

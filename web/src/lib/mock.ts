@@ -109,6 +109,13 @@ const pc: PcState = {
   planNow: '야채볶음 2개 요리',
   planNext: '통나무 채집',
   blocked: ['호박 수프 (요리 레벨 부족)', '특급 목재 (시설 레벨 부족)'],
+  buy: [
+    { name: '셀러리', need: 6, bag: 2, buy: 4, for: ['가든 샐러드'] },
+    { name: '식용유', need: 6, bag: 0, buy: 6, for: ['가든 샐러드'] },
+    { name: '생강', need: 4, bag: 1, buy: 3, for: ['호박 수프'] },
+    { name: '후추', need: 3, bag: 3, buy: 0, for: ['크림소스 스테이크'] },
+  ],
+  bought: ['생강'],
 };
 
 const commands: Command[] = [
@@ -201,6 +208,7 @@ let settings: Settings = {
     { skill: '요리', how: '요리', name: '야채볶음', variant: null, count: 2 },
     { skill: '목공', how: '제작', name: '라이트 크로스보우S', variant: null, count: 3 },
   ],
+  buyShops: [{ name: '셀러리', shop: '던바튼 식료품점', price: 120 }, { name: '식용유', shop: '', price: 300 }],
 };
 
 let pair: { code: string; expiresAt: number } | null = null;
@@ -453,6 +461,13 @@ function settingsSave(req: Req): Res {
   return { ok: true, settings: clone(settings) };
 }
 
+function buyCheck(req: Req): Res {
+  const name = str(req.name).trim();
+  if (!name || typeof req.done !== 'boolean') return fail('bad_request', '이름과 done이 필요해요');
+  pc.bought = req.done ? [...pc.bought.filter((n) => n !== name), name] : pc.bought.filter((n) => n !== name);
+  return { ok: true, bought: clone(pc.bought) };
+}
+
 function pairStart(): Res {
   const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   const code = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => abc[b % abc.length]).join('');
@@ -490,6 +505,8 @@ export async function mockRequest(req: Req): Promise<Res> {
       return commandCancel(req);
     case 'settingsSave':
       return settingsSave(req);
+    case 'buyCheck':
+      return buyCheck(req);
     case 'pairStart':
       return pairStart();
     default:

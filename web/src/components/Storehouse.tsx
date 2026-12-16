@@ -2,18 +2,105 @@ import { ChevronDown, ChevronRight } from 'lucide-react';
 import { useCollapse } from '../hooks/useCollapse';
 import { KEYS } from '../lib/storage';
 import { whenLabel } from '../lib/status';
-import type { Dashboard } from '../lib/types';
+import type { BuyRow, BuyShop, Dashboard } from '../lib/types';
 
 const fmt = (n: number | null | undefined) =>
   n == null || !Number.isFinite(n) ? '–' : n.toLocaleString('ko-KR');
 
 const CELL = 'px-2 py-2 text-right tabular-nums';
 
+const key = (s: string) => s.replace(/\s+/g, '');
+
+/** 상점표에서 그 재료 찾기(띄어쓰기는 무시) */
+function shopOf(list: BuyShop[], name: string): BuyShop | null {
+  return list.find((s) => s.name === name) ?? list.find((s) => key(s.name) === key(name)) ?? null;
+}
+
+/** 어디에 쓰는지 · 상점 · 가격 (아는 것만) */
+function buyDetail(r: BuyRow, shop: BuyShop | null): string {
+  const parts: string[] = [];
+  if (r.for.length) parts.push(`${r.for.join(', ')}에 써요`);
+  if (shop?.shop) parts.push(shop.shop);
+  if (shop && shop.price != null) {
+    parts.push(`개당 ${fmt(shop.price)}골드${r.buy > 0 ? ` (${fmt(shop.price * r.buy)}골드)` : ''}`);
+  }
+  return parts.join(' · ');
+}
+
+/**
+ * 사다 주세요: 채집·가공·제작으로 못 구하는 교환 재료(실행기가 이번 주 남은 교환 기준으로 계산).
+ * 살 개수 = 필요 − 가방. 가방에 들어오면 자동 체크, [샀어요]로 직접 체크(이번 주만).
+ */
+function BuyList({ rows, bought, shops, onBuy }: { rows: BuyRow[]; bought: Set<string>; shops: BuyShop[]; onBuy: (name: string, done: boolean) => void }) {
+  const rank = (r: BuyRow) => (r.buy === 0 ? 2 : bought.has(r.name) ? 1 : 0);
+  const list = [...rows].sort((a, b) => rank(a) - rank(b));
+  const open = rows.filter((r) => rank(r) === 0).length;
+  return (
+    <div className="border-b border-[#1F2229]">
+      <div className="px-4 pt-3 pb-1.5 flex items-baseline justify-between text-[13px]">
+        <span className="font-semibold text-[#EDEDEF]">사다 주세요</span>
+        <span className={`text-[12.5px] tabular-nums ${open ? 'text-[#F59E0B]' : 'text-[#34D399]'}`}>
+          {open ? `${open}개 남음` : '다 챙겼어요'}
+        </span>
+      </div>
+      <ul>
+        {list.map((r) => {
+          const inBag = r.buy === 0;
+          const did = !inBag && bought.has(r.name);
+          const detail = buyDetail(r, shopOf(shops, r.name));
+          return (
+            <li key={r.name} className="px-4 py-1.5 flex items-center justify-between gap-3 border-t border-[#1F2229]">
+              <div className="min-w-0 py-0.5">
+                <div className={`text-[13.5px] break-keep ${inBag || did ? 'text-[#8A8F98]' : 'text-[#EDEDEF]'}`}>
+                  <span className="font-medium">{r.name}</span>
+                  <span className="tabular-nums">{inBag ? ` · 가방 ${fmt(r.bag)}/${fmt(r.need)}` : ` ${fmt(r.buy)}개`}</span>
+                </div>
+                {detail && <div className="text-[12px] text-[#8A8F98] mt-0.5 break-keep">{detail}</div>}
+              </div>
+              {inBag ? (
+                <span className="flex-shrink-0 text-[12.5px] text-[#34D399]">✓ 가방에 있음</span>
+              ) : did ? (
+                <button
+                  type="button"
+                  onClick={() => onBuy(r.name, false)}
+                  aria-label={`${r.name} 샀어요 되돌리기`}
+                  className="flex-shrink-0 min-h-[44px] px-2 text-[12.5px] text-[#34D399] hover:text-[#EDEDEF] transition-colors"
+                >
+                  ✓ 샀어요 · 되돌리기
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onBuy(r.name, true)}
+                  className="flex-shrink-0 min-h-[44px] px-4 rounded border border-[#2A2D35] bg-[#17191E] text-[13px] font-medium text-[#EDEDEF] hover:bg-[#1F2229] transition-colors"
+                >
+                  샀어요
+                </button>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      <div className="px-4 pb-2.5 pt-1 text-[12px] text-[#5C616B]">이번 주 남은 교환 기준 · 가방에 들어오면 자동 체크 · 창고는 세지 않아요</div>
+    </div>
+  );
+}
+
 /**
  * 곳간·공방: 가방 무게(숫자와 막대만), 교환·구매에 필요한 재료·요리(필요 / 가방 / 부족), 골드, 가공 완료.
  * 필요 수 = 1회 재료 수 × 이번 기간에 남은 교환 횟수. 가방만 센다(창고는 없는 셈).
  */
-export function Storehouse({ data, now, onCollect }: { data: Dashboard; now: number; onCollect: () => void }) {
+export function Storehouse({
+  data,
+  now,
+  onCollect,
+  onBuy,
+}: {
+  data: Dashboard;
+  now: number;
+  onCollect: () => void;
+  onBuy: (name: string, done: boolean) => void;
+}) {
   const m = data.materials;
   const prep = data.prep;
   const bagPct = m && m.bagMax > 0 ? Math.round((m.bagWeight / m.bagMax) * 100) : null;
@@ -28,6 +115,9 @@ export function Storehouse({ data, now, onCollect }: { data: Dashboard; now: num
   const allDone = total > 0 && known && done === total;
   const [collapsed, toggle] = useCollapse(KEYS.collapseStore, allDone);
   const Chevron = collapsed ? ChevronRight : ChevronDown;
+  const buyRows = data.pc.buy;
+  const bought = new Set(data.pc.bought);
+  const openBuy = buyRows.filter((r) => r.buy > 0 && !bought.has(r.name)).length;
 
   return (
     <section className="border-b border-[#1F2229]">
@@ -46,7 +136,10 @@ export function Storehouse({ data, now, onCollect }: { data: Dashboard; now: num
             </span>
           )}
         </span>
-        <span className="text-[12.5px] text-[#8A8F98] tabular-nums">가방 {bagPct == null ? '–' : `${bagPct}%`}</span>
+        <span className="text-[12.5px] text-[#8A8F98] tabular-nums">
+          {openBuy > 0 && <span className="text-[#F59E0B] mr-2">사다 주세요 {openBuy}</span>}
+          가방 {bagPct == null ? '–' : `${bagPct}%`}
+        </span>
       </button>
 
       {!collapsed && (
@@ -123,6 +216,11 @@ export function Storehouse({ data, now, onCollect }: { data: Dashboard; now: num
             </div>
           </div>
         </>
+      )}
+
+      {/* 사다 주세요 (접혀 있어도 살 게 있으면 보임) */}
+      {buyRows.length > 0 && (!collapsed || openBuy > 0) && (
+        <BuyList rows={buyRows} bought={bought} shops={data.settings.buyShops} onBuy={onBuy} />
       )}
 
       {/* 가공 완료 + 받기 (접혀 있어도 받을 게 있으면 보임) */}

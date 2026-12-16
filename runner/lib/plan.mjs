@@ -325,6 +325,139 @@ export function blockText(code, line) {
 }
 
 /**
+ * 이름으로 찾기 도우미(계획·사다 주세요 공용). 게임 목록마다 띄어쓰기가 다를 수 있어서('철 괴'·'철괴') 띄어쓰기는 무시하고 찾는다.
+ * recipes: 제작표 Map(이름 → 줄)
+ */
+function lookups(read, recipes, gatherable) {
+  const bagByKey = new Map();
+  for (const [k, v] of Object.entries(read.bag || {})) bagByKey.set(nameKey(k), (bagByKey.get(nameKey(k)) || 0) + (v || 0));
+  const bag = (n) => (Object.prototype.hasOwnProperty.call(read.bag || {}, n) ? read.bag[n] : bagByKey.get(nameKey(n))) || 0;
+  const gatherSet = gatherable ? new Map(gatherable.map((g) => [g.name, g])) : null;
+  const gatherByKey = gatherable ? new Map(gatherable.map((g) => [nameKey(g.name), g])) : null;
+  /** 채집 목록의 그 재료(정확한 이름으로 명령을 보내려고) */
+  const gatherOf = (n) => (gatherSet ? gatherSet.get(n) || gatherByKey.get(nameKey(n)) || null : null);
+  // 같은 이름 가공이 여럿이면 execute_altering은 목록의 첫 번째를 실행한다(이름만 받음) → 첫 번째 기준
+  const alterBy = new Map();
+  for (const a of read.alter || []) if (!alterBy.has(a.name)) alterBy.set(a.name, a);
+  /**
+   * 재료 이름으로 가공 찾기. 가공 목록은 '철괴(철 광석)'·'철괴(광석)'처럼 괄호로 재료를 밝힌 이름이 있어서
+   * 정확한 이름이 없으면 괄호 앞 이름으로 찾고, 여럿이면 지금 넣을 수 있는 것 → 모자란 재료가 가장 적은 것.
+   */
+  const alterOf = (name) => {
+    if (alterBy.has(name)) return alterBy.get(name);
+    const k = nameKey(name);
+    const cands = [...alterBy.values()].filter((a) => nameKey(a.name) === k || nameKey(baseName(a.name)) === k);
+    if (!cands.length) return null;
+    const short = (a) => (a.missing || []).reduce((t, m) => t + Math.max(0, m.req - bag(m.name)), 0);
+    return cands.find((a) => a.ok) || [...cands].sort((x, y) => short(x) - short(y))[0];
+  };
+  const craftBy = (name, variant) => {
+    for (const list of Object.values(read.craft || {})) {
+      for (const r of list) if (r.name === name && (variant == null || r.variant === variant)) return r;
+    }
+    return null;
+  };
+  /** 어떻게 얻는지: 제작표 → 가공 목록 → 채집 목록 → 제작 목록 순 */
+  const howOf = (name) => {
+    const row = recipes.get(name);
+    if (row && HOWS.includes(row.how)) return row.how;
+    if (alterOf(name)) return '가공';
+    if (gatherOf(name)) return FISH_RE.test(name) ? '낚시' : '채집';
+    if (craftBy(name, null)) return '제작';
+    return null;
+  };
+  return { bag, gatherSet, gatherOf, alterBy, alterOf, craftBy, howOf };
+}
+
+export const BUY_MAX = 20;
+
+/**
+ * 사다 주세요: 이번 주 남은 교환에 필요한데 채집·가공·제작으로 못 구하는 재료(제작표 '직접', 요리가 아닌 것).
+ * week: 서버 prep.week [{ name, need }](일일 교환은 남은 날 수만큼) → [{ name, need, bag, buy, for: [교환 물품] }]
+ * 위에서부터 '필요 − 가방'으로 내려가며 세고(같은 재료는 합침), 직접 구할 재료는 가방에 있어도 총 필요 수로 센다
+ * (살 개수 = 필요 − 가방, 0이면 자동 체크).
+ */
+export function buyList({ read, settings = {}, week = [], gatherable = null }) {
+  const recipes = recipeMap(settings);
+  const { bag, alterOf, craftBy, howOf } = lookups(read, recipes, gatherable);
+  const cats = read.cats || {};
+  const left = new Map(); // 가방에서 아직 다른 곳에 안 쓴 양(여러 교환이 같은 재료를 쓸 때 나눔)
+  const take = (n, q) => {
+    const k = nameKey(n);
+    const have = left.has(k) ? left.get(k) : bag(n);
+    const u = Math.min(have, q);
+    left.set(k, have - u);
+    return q - u;
+  };
+  const out = new Map();
+  const direct = (n) => howOf(n) === '직접' && !isFood(n, cats);
+  const add = (name, q, top) => {
+    const k = nameKey(name);
+    if (!out.has(k)) out.set(k, { name, need: 0, for: new Set() });
+    const x = out.get(k);
+    x.need += q;
+    x.for.add(top);
+  };
+  // name이 q개 필요: 직접 구할 재료면 총량을 세고, 아니면 가방에서 빼고 모자란 만큼 만드는 재료로 내려간다.
+  // top: 어디에 쓰는지(교환 물품 바로 아래 단계의 이름, 교환 물품을 그대로 사는 거면 '교환')
+  const need = (name, q, top, depth) => {
+    if (q <= 0 || depth > MAX_DEPTH) return;
+    if (direct(name)) return add(name, q, depth === 0 ? '교환' : top);
+    const short = take(name, q);
+    if (short <= 0) return;
+    const how = howOf(name);
+    const row = recipes.get(name);
+    const rowInputs = row && Array.isArray(row.inputs) ? row.inputs : [];
+    if (how === '요리' || how === '제작') {
+      const live = craftBy(name, row && row.variant != null ? row.variant : null);
+      const makes = (live && live.makes) || (row && row.makes) || 1;
+      const inputs = live ? live.inputs : rowInputs;
+      const count = Math.ceil(short / makes);
+      for (const i of inputs) need(i.name, i.qty * count, top, depth + 1);
+    } else if (how === '가공') {
+      // 제작표에 재료가 적혀 있으면 그것으로, 아니면 가공 목록의 모자란 재료로(넣을 수 있는 가공은 재료 목록이 안 나옴)
+      const a = rowInputs.length ? null : alterOf(name);
+      const works = Math.ceil(short / ((rowInputs.length ? row.makes : a && a.makes) || 1));
+      const inputs = rowInputs.length ? rowInputs.map((i) => ({ name: i.name, qty: i.qty }))
+        : a && !a.ok ? (a.missing || []).map((m) => ({ name: m.name, qty: m.req })) : [];
+      for (const i of inputs) need(i.name, i.qty * works, top, depth + 1);
+    }
+    // 채집·낚시는 직접 캐니 사다 주세요가 아님
+  };
+  for (const r of week || []) if (r && typeof r.name === 'string' && r.need > 0) need(r.name, r.need, r.name, 0);
+  return [...out.values()].slice(0, BUY_MAX).map((x) => {
+    const b = bag(x.name);
+    return { name: x.name, need: x.need, bag: b, buy: Math.max(0, x.need - b), for: [...x.for].slice(0, 4) };
+  });
+}
+
+export const BUY_KEEP_MS = 24 * 60 * 60_000;
+
+/**
+ * 사다 주세요 목록 다듬기: 살 게 있는 줄 + 모자랐다가 가방에 들어온 줄(하루 동안 '자동 체크'로 남김).
+ * 처음부터 가방에 넉넉했던 재료는 넣지 않는다. short: 이름 → 마지막으로 모자랐던 시각. 돌려줌 { rows, short }
+ */
+export function keepBuy(rows, short = {}, now = Date.now()) {
+  const s = { ...(short && typeof short === 'object' ? short : {}) };
+  for (const r of rows) if (r.buy > 0) s[r.name] = now;
+  for (const k of Object.keys(s)) if (!(now - s[k] < BUY_KEEP_MS)) delete s[k];
+  return { rows: rows.filter((r) => r.buy > 0 || s[r.name]), short: s };
+}
+
+/** 점호로 읽은 가방 개수(검색한 이름 names만)로 사다 주세요 줄의 가방·살 개수를 고친다 */
+export function refreshBuyBag(rows, bagItems, names) {
+  if (!bagItems || !Array.isArray(rows)) return rows || [];
+  const asked = new Set(names.map(nameKey));
+  const byKey = new Map();
+  for (const [k, v] of Object.entries(bagItems)) byKey.set(nameKey(k), (byKey.get(nameKey(k)) || 0) + (v || 0));
+  return rows.map((r) => {
+    if (!asked.has(nameKey(r.name))) return r;
+    const b = byKey.get(nameKey(r.name)) || 0;
+    return { ...r, bag: b, buy: Math.max(0, r.need - b) };
+  });
+}
+
+/**
  * 할 일 목록 만들기.
  * input: { read, settings, need: [{name, need}], mode: '노동'|'준비', blocked: { key: { until, reason } }, now,
  *          gatherLog: [[이번 묶음에 채집한 이름들], ...], fishing: 낚시 중인 이름|null, gatherable: [{name, toolOk}]|null }
@@ -346,41 +479,13 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
   const seen = new Set();
   let seq = 0;
 
-  // 이름 맞추기: 게임 목록마다 띄어쓰기가 다를 수 있어서('철 괴'·'철괴') 띄어쓰기는 무시하고 찾는다
-  const bagByKey = new Map();
-  for (const [k, v] of Object.entries(read.bag || {})) bagByKey.set(nameKey(k), (bagByKey.get(nameKey(k)) || 0) + (v || 0));
-  const bag = (n) => (Object.prototype.hasOwnProperty.call(read.bag, n) ? read.bag[n] : bagByKey.get(nameKey(n))) || 0;
+  const { bag, gatherSet, gatherOf, alterBy, alterOf, craftBy, howOf } = lookups(read, recipes, gatherable);
   const reserved = new Map((need || []).filter((r) => r && r.need > 0).map((r) => [r.name, r.need]));
   const reservedByKey = new Map([...reserved].map(([n, q]) => [nameKey(n), q]));
   /** 다른 일에 써도 되는 양 = 가방 − 교환용 몫 − 이번 목록에서 이미 쓰기로 한 양 */
   const avail = (n) => Math.max(0, bag(n) - (reserved.get(n) ?? reservedByKey.get(nameKey(n)) ?? 0) - (used.get(nameKey(n)) || 0));
   const use = (n, q) => used.set(nameKey(n), (used.get(nameKey(n)) || 0) + q);
   const isBlocked = (key) => blocked[key] && blocked[key].until > now;
-  const gatherSet = gatherable ? new Map(gatherable.map((g) => [g.name, g])) : null;
-  const gatherByKey = gatherable ? new Map(gatherable.map((g) => [nameKey(g.name), g])) : null;
-  /** 채집 목록의 그 재료(정확한 이름으로 명령을 보내려고) */
-  const gatherOf = (n) => (gatherSet ? gatherSet.get(n) || gatherByKey.get(nameKey(n)) || null : null);
-  // 같은 이름 가공이 여럿이면 execute_altering은 목록의 첫 번째를 실행한다(이름만 받음) → 첫 번째 기준
-  const alterBy = new Map();
-  for (const a of read.alter) if (!alterBy.has(a.name)) alterBy.set(a.name, a);
-  /**
-   * 재료 이름으로 가공 찾기. 가공 목록은 '철괴(철 광석)'·'철괴(광석)'처럼 괄호로 재료를 밝힌 이름이 있어서
-   * 정확한 이름이 없으면 괄호 앞 이름으로 찾고, 여럿이면 지금 넣을 수 있는 것 → 모자란 재료가 가장 적은 것.
-   */
-  const alterOf = (name) => {
-    if (alterBy.has(name)) return alterBy.get(name);
-    const k = nameKey(name);
-    const cands = [...alterBy.values()].filter((a) => nameKey(a.name) === k || nameKey(baseName(a.name)) === k);
-    if (!cands.length) return null;
-    const short = (a) => (a.missing || []).reduce((t, m) => t + Math.max(0, m.req - bag(m.name)), 0);
-    return cands.find((a) => a.ok) || [...cands].sort((x, y) => short(x) - short(y))[0];
-  };
-  const craftBy = (name, variant) => {
-    for (const list of Object.values(read.craft)) {
-      for (const r of list) if (r.name === name && (variant == null || r.variant === variant)) return r;
-    }
-    return null;
-  };
   const baseList = Array.isArray(settings.laborBase) ? settings.laborBase : [];
   const baseOf = (n) => baseList.find((b) => b && b.name === n) || null;
   const atMax = (n) => {
@@ -414,16 +519,6 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
     gather: (name, tail) => ({ key: 'gather:' + name, kind: 'gather', name, how: '채집', text: `${name} 채집${tail ? ' (' + tail + ')' : ''}`, cmd: connectorCmd('execute_gathering', { displayName: name }) }),
     fish: (name) => ({ key: 'gather:' + name, kind: 'fish', name, how: '낚시', text: `${name} 자동 낚시`, cmd: connectorCmd('execute_gathering', { displayName: name }) }),
     stop: () => ({ key: 'stop', kind: 'stop', name: '', how: '', text: '자동 낚시 멈춤', cmd: connectorCmd('stop_action') }),
-  };
-
-  /** 어떻게 얻는지: 제작표 → 가공 목록 → 채집 목록 → 제작 목록 순 */
-  const howOf = (name) => {
-    const row = recipes.get(name);
-    if (row && HOWS.includes(row.how)) return row.how;
-    if (alterOf(name)) return '가공';
-    if (gatherOf(name)) return FISH_RE.test(name) ? '낚시' : '채집';
-    if (craftBy(name, null)) return '제작';
-    return null;
   };
 
   /** 교환용 재료를 쓸 수 있는 가공인데 그 재료에 여유가 없으면 [재료, 교환용 몫], 아니면 null (쓰는 양을 몰라서) */

@@ -1,8 +1,10 @@
 // Windows(브라우저) 알림: 앱이 열려 있지만 다른 창을 보고 있을 때만 띄운다.
 // - 결근·로그아웃·감독관 팝업·미점호 배너가 새로 생길 때
 // - 지시가 실패로 끝났을 때(앱을 켠 뒤 끝난 것만)
+// - 사다 주세요에 새 재료가 생겼을 때(이 기기에서 이름마다 한 번, 앱을 보고 있으면 토스트로)
 // 폰 푸시는 하지 않는다(서버가 보내는 푸시 없음). 알림 글은 텍스트로만 넣는다.
 import { useEffect, useRef } from 'react';
+import { KEYS, getStr, setStr } from '../lib/storage';
 import type { BannerKind } from '../lib/status';
 import { cmdLabel } from '../lib/status';
 import type { Dashboard } from '../lib/types';
@@ -80,4 +82,42 @@ export function useDesktopNotify(data: Dashboard | null, banner: BannerKind | nu
       if (!lookingAtApp()) void showNotify(`${cmdLabel(c)} · ${c.result || '실패'}`, 'cmd-' + c.id);
     }
   }, [data, banner]);
+}
+
+function readSeen(): string[] | null {
+  const raw = getStr(KEYS.buySeen);
+  if (raw === null) return null;
+  try {
+    const v: unknown = JSON.parse(raw);
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 사다 주세요 알림: 살 게 있는(아직 [샀어요] 안 누른) 재료가 새로 생기면 한 번.
+ * 목록에서 빠지면 '본 것'에서도 지워서, 나중에 다시 생기면 또 알린다. 이 기기에서 처음 켤 때는 지금 목록을 본 것으로.
+ */
+export function useBuyNotify(data: Dashboard | null, toast: (text: string) => void) {
+  useEffect(() => {
+    if (!data) return;
+    const rows = data.pc.buy;
+    const bought = new Set(data.pc.bought);
+    const open = rows.filter((r) => r.buy > 0 && !bought.has(r.name));
+    const seen = readSeen();
+    if (seen === null) {
+      setStr(KEYS.buySeen, JSON.stringify(open.map((r) => r.name)));
+      return;
+    }
+    const inList = new Set(rows.map((r) => r.name));
+    const fresh = open.filter((r) => !seen.includes(r.name));
+    const next = [...seen.filter((n) => inList.has(n)), ...fresh.map((r) => r.name)];
+    if (fresh.length) {
+      const text = '사다 주세요: ' + fresh.map((r) => `${r.name} ${r.buy.toLocaleString('ko-KR')}개`).join(', ');
+      if (lookingAtApp()) toast(text);
+      else void showNotify(text, 'buy');
+    }
+    if (JSON.stringify(next) !== JSON.stringify(seen)) setStr(KEYS.buySeen, JSON.stringify(next));
+  }, [data, toast]);
 }

@@ -39,6 +39,8 @@ function runnerStatusFields_(b, now) {
     out['막힌일'] = st.blocked.filter(function (x) { return typeof x === 'string'; })
       .map(function (x) { return runnerLine_(x, 60); }).filter(Boolean).slice(0, 5).join('\n');
   }
+  // 사다 주세요(채집·가공·제작으로 못 구하는 교환 재료, 이번 주 필요 수와 가방). 보낸 때만 바꾼다.
+  if (Array.isArray(st.buy)) out['사다주세요'] = JSON.stringify(cleanBuyRows_(st.buy));
   return out;
 }
 
@@ -145,7 +147,7 @@ function runnerSync_(b) {
   var prep = null;
   if ((command && (command.kind === '점호' || command.kind === '노동' || command.kind === '준비' || command.kind === '자유')) || holding.length) {
     var p = currentPrep_(null, now);
-    prep = { names: p.names, need: p.rows.map(function (r) { return { name: r.name, need: r.need }; }) };
+    prep = { names: p.names, need: p.rows.map(function (r) { return { name: r.name, need: r.need }; }), week: p.week };
   }
   // 쓰기는 여기서 한 번에
   dirty.forEach(function (row) { writeRow_(t, row); });

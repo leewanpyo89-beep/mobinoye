@@ -176,6 +176,18 @@ export function useActions(conn: Conn, dash: DashboardApi, toastApi: ToastApi) {
       });
     }
 
+    /** 사다 주세요 [샀어요]·되돌리기 */
+    function buyCheck(name: string, done: boolean) {
+      return mutate({
+        optimistic: (x) => ({
+          ...x,
+          pc: { ...x.pc, bought: done ? [...x.pc.bought.filter((n) => n !== name), name] : x.pc.bought.filter((n) => n !== name) },
+        }),
+        run: () => api.buyCheck(conn, name, done),
+        commit: (x, r) => ({ ...x, pc: { ...x.pc, bought: r.bought } }),
+      });
+    }
+
     function saveSettings(patch: Partial<Settings>) {
       return mutate({
         run: () => api.saveSettings(conn, patch),
@@ -183,7 +195,7 @@ export function useActions(conn: Conn, dash: DashboardApi, toastApi: ToastApi) {
       });
     }
 
-    return { check, command, cancel, saveItem, deleteItem, restoreItem, moveItem, saveSettings };
+    return { check, command, cancel, saveItem, deleteItem, restoreItem, moveItem, buyCheck, saveSettings };
   }, [conn, mutate, show, showUndo, hide]);
 }
 

@@ -14,7 +14,7 @@ function dashboard_() {
     nextWeeklyReset: nextWeeklyReset_(now),
     items: items,
     checks: currentChecks_(items, now),
-    pc: readPc_(),
+    pc: readPc_(now),
     commands: recentCommands_(),
     materials: mat,
     settings: readSettings_(),

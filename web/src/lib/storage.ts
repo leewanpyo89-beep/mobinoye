@@ -15,6 +15,8 @@ export const KEYS = {
   collapseDaily: 'collapse.daily',
   collapseWeekly: 'collapse.weekly',
   collapseStore: 'collapse.store',
+  /** 사다 주세요: 이미 알린 이름(새로 생긴 것만 한 번 알림) */
+  buySeen: 'buySeen',
 } as const;
 
 type KeyName = (typeof KEYS)[keyof typeof KEYS];

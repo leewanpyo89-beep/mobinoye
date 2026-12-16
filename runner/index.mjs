@@ -29,7 +29,7 @@ import {
   parseSnapshot, preparedText, rulesSystem, snapshotCommands, summaryOf, tagLines,
 } from './lib/jobs.mjs';
 import {
-  ATTACK_TRIES, DEFAULT_LEVEL, isFood, blockText, buildPlan, classifyCall, defaultBase, defaultLate, execLines, matchCalls,
+  ATTACK_TRIES, DEFAULT_LEVEL, isFood, blockText, buildPlan, buyList, classifyCall, defaultBase, defaultLate, execLines, keepBuy, matchCalls, refreshBuyBag,
   parseRead, planReadCommands, planText, readTargets, recipeLookupCommands, recipesFromLookup, retryFirst, snapshotOf,
   actionCleared, gainedOf, messageOf, usageOf,
 } from './lib/plan.mjs';
@@ -68,6 +68,8 @@ const state = {
   last0540Day: '',
   toasts: {}, // 알림 키 → 마지막으로 띄운 시각(같은 알림은 3시간에 한 번)
   manualCook: [], // 커넥터로 못 만드는 요리(곳간에 '직접 요리 필요')
+  buy: null, // 사다 주세요 [{ name, need, bag, buy, for }] (null이면 아직 안 셈 → 서버 값 그대로)
+  buyShort: {}, // 사다 주세요: 이름 → 마지막으로 모자랐던 시각(가방에 들어와도 하루 동안 자동 체크로 남김)
   blocked: {}, // 막힌 일: 키 → { until, name, reason } (몇 시간 쉬고 다시)
   gatherList: null, // 채집 목록 { at, items }
   skills: null, // 마지막으로 읽은 생활 스킬
@@ -271,6 +273,7 @@ function syncBody(claim, gameRunning) {
       planNow: live.planNow,
       planNext: live.planNext,
       blocked: blockedNow(),
+      ...(Array.isArray(state.buy) ? { buy: state.buy } : {}),
     },
   };
 }
@@ -553,7 +556,8 @@ function noCallsReason(r) {
 async function doRollCall(cmd, settings, gameRunning) {
   const pre = preflight(gameRunning);
   if (pre) return { status: '실패', result: pre };
-  const list = rollCallCommands(settings, prepNames(lastPrep));
+  const buyNames = (state.buy || []).filter((r) => r.buy > 0).map((r) => r.name).slice(0, 8);
+  const list = rollCallCommands(settings, [...prepNames(lastPrep), ...buyNames]);
   const at = Date.now();
   const r = await runExact({ kind: '점호', cmdId: cmd.id, model: settings.modelRollCall || 'haiku', reads: list.map((x) => x.cmd), timeoutMs: 240_000 });
   if (!r.calls.length) return { status: '실패', result: '실패: ' + noCallsReason(r) };
@@ -564,6 +568,7 @@ async function doRollCall(cmd, settings, gameRunning) {
     state.lastRollCallAt = Date.now();
     saveState();
   }
+  if (b.rollCall && b.rollCall.bagItems && buyNames.length) setBuy(refreshBuyBag(state.buy, b.rollCall.bagItems, buyNames));
   return { status: b.ok ? '완료' : '실패', result: b.result, rollCall: b.rollCall };
 }
 
@@ -602,6 +607,31 @@ function workNames(settings, need) {
 }
 
 /** 서버가 준 교환 준비물 필요 수 → [{ name, need }] */
+/** 이번 주 남은 교환에 필요한 양(서버 prep.week, 일일 교환은 남은 날 수만큼). 예전 서버면 null */
+function prepWeek() {
+  const v = lastPrep && Array.isArray(lastPrep.week) ? lastPrep.week : null;
+  return v ? v.filter((r) => r && typeof r.name === 'string' && typeof r.need === 'number' && r.need > 0).slice(0, 40) : null;
+}
+
+/** 사다 주세요 목록을 바꾸고, 살 게 달라졌으면 기록에 남긴다 */
+function setBuy(rows) {
+  const k = keepBuy(rows, state.buyShort, Date.now());
+  const text = (list) => (list || []).filter((r) => r.buy > 0).map((r) => `${r.name} ${r.buy}개(${r.for.join('·')})`).join(', ');
+  const before = text(state.buy);
+  state.buyShort = k.short;
+  state.buy = k.rows;
+  const after = text(state.buy);
+  if (after !== before) log('  사다 주세요: ' + (after || '없음(다 있어요)'));
+  saveState();
+}
+
+/** 사다 주세요: 가방 전체를 읽었을 때 이번 주 남은 교환 기준으로 다시 센다 */
+function updateBuy(read, settings) {
+  const week = prepWeek();
+  if (!week || !read || !read.ok) return;
+  setBuy(buyList({ read, settings, week, gatherable: read.gather || (state.gatherList && state.gatherList.items) || null }));
+}
+
 function prepNeed() {
   const n = lastPrep && Array.isArray(lastPrep.need) ? lastPrep.need : [];
   return n.filter((r) => r && typeof r.name === 'string' && typeof r.need === 'number' && r.need > 0).slice(0, 30);
@@ -830,11 +860,14 @@ async function doPlanPreview(cmd, settings, gameRunning) {
   if (!read.ok) return { status: '실패', result: '실패: 게임 상태를 못 읽었어요(' + read.problems.join(', ') + ')' };
   const s2 = await ensureRecipes(settings, need, read, cmd.id, '자유');
   const plan = makePlan(read, s2, need, '노동');
+  updateBuy(read, s2);
   const bl = blockedNow();
   const bag = typeof read.bagPct === 'number' ? ` · 가방 ${read.bagPct}%` : '';
   const extra = [];
   if (plan.manual.length) extra.push('직접 요리 필요: ' + plan.manual.join(', '));
-  if (plan.buy.length) extra.push('직접 구할 것: ' + plan.buy.join(', '));
+  const toBuy = (state.buy || []).filter((r) => r.buy > 0);
+  if (toBuy.length) extra.push('사다 주세요: ' + toBuy.map((r) => `${r.name} ${r.buy}개`).join(', '));
+  else if (plan.buy.length) extra.push('직접 구할 것: ' + plan.buy.join(', '));
   if (plan.unknown.length) extra.push('만드는 법 모름: ' + plan.unknown.join(', '));
   if (plan.levelWhy.length) extra.push('레벨업 못 한 스킬: ' + plan.levelWhy.join(' / '));
   return { status: '완료', result: `노동 계획: ${planText(plan, 8)}${bl.length ? ' · 막힌 일: ' + bl.join(', ') : ''}${extra.length ? ' · ' + extra.join(' · ') : ''}${bag}` };
@@ -883,6 +916,7 @@ async function laborBatch(settings, gameRunning) {
     return endLabor('완료', need.length ? '완료: 교환 준비 끝(부족한 게 없어요)' : '완료: 이번 기간에 준비할 교환 재료가 없어요');
   }
   const plan = makePlan(read, settings, need, mode);
+  updateBuy(read, settings);
   // 같은 레벨업 제작을 연달아 해서 이번엔 레벨업이 없으면, 한 번 쉰 것으로 쳐서 다음엔 다시 할 수 있게
   if (plan.levelSkipped) labor.levelLog = [...labor.levelLog, ''].slice(-6);
   // 지난 묶음에서 공격받아 넘어진 채집은 이번 묶음에서 먼저 다시
