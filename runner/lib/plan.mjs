@@ -1127,6 +1127,21 @@ export function classifyCall(call) {
   return { outcome: 'block', code, reason: blockText(code) };
 }
 
+// 중간에 멈춰서 끝난 결과(실행기의 stop_action·게임에서 멈춤)
+const STOPPED_CODES = new Set(['stopped', 'stopped_by_user', 'canceled']);
+/**
+ * 멈춰서 끝난 줄을 어떻게 셀지(실행 결과 c = classifyCall):
+ * - 'cut': 가공 시설 방문 시각에 실행기가 멈춘 채집(그 사이 다 캐서 성공으로 끝났어도)
+ * - 'quit': 퇴근으로 멈춘 줄. 사람이 멈춘 것이라 막지도 않고 '9분 한도·중간에 끝남' 횟수에도 안 셈
+ * - null: 그 밖(원래 처리)
+ */
+export function stoppedBy(c, { cut = false, quitting = false } = {}) {
+  if (!c) return null;
+  if (cut && (STOPPED_CODES.has(c.code) || c.outcome === 'ok')) return 'cut';
+  if (quitting && STOPPED_CODES.has(c.code)) return 'quit';
+  return null;
+}
+
 // 캐릭터를 움직이는 명령(채집·낚시·가공·제작·요리·받기)
 const ACTION_RE = /\s(execute_gathering|execute_altering|execute_crafting|complete_altering_work)(\s|$)/;
 // 행동이 실제로 시작됐다는 뜻의 오류(공격받아 넘어짐, 9분 한도, 게임에서 사용자가 멈춤)

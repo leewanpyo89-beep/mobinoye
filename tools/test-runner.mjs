@@ -19,7 +19,7 @@ import { toastForConnector, toastForResult, toastForTool } from '../runner/lib/t
 import {
   DEFAULT_LEVEL, blockText, buildPlan, classifyCall, completedPicks, connectorCmd, defaultBase, defaultLate, execLines, matchCalls,
   parseRead, planReadCommands, planText, readTargets, recipeLookupCommands, recipesFromLookup, retryFirst, skillOrder, snapshotOf,
-  actionCleared, gainedOf, levelFirst, messageOf, usageOf, buyList, keepBuy, refreshBuyBag, BUY_KEEP_MS, isFood, bagOfCall, ITEMS_CMD, STEP, toolNameOf,
+  actionCleared, gainedOf, levelFirst, messageOf, usageOf, buyList, keepBuy, refreshBuyBag, BUY_KEEP_MS, isFood, bagOfCall, ITEMS_CMD, STEP, toolNameOf, stoppedBy,
 } from '../runner/lib/plan.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -668,6 +668,27 @@ eq(buildPlan({ read: rd4, settings: ST4, need: [], now: 1000 }).lines.filter((l)
   ok(pP.lines.some((l) => l.key === 'craft:가죽 갑옷 장갑S' && l.levelUp), '경갑: 가죽 갑옷 장갑S 제작(같은 묶음)');
   ok(!pP.lines.some((l) => l.key === 'craft:야채볶음'), '먼저 할 스킬이 줄을 넣었으면 요리는 안 함');
   eq(pP.levelFacs, ['금속 가공 시설']);
+}
+
+// ---------- 멈춰서 끝난 줄(16번): 방문 시각·퇴근으로 멈춘 건 막지 않음 ----------
+{
+  const res = (body) => classifyCall({ command: 'x execute_gathering', exitCode: 0, stdout: JSON.stringify({ status: 'accepted', body }) });
+  const stoppedRes = res({ result: 'stopped', gained: 12, target: 100, message: 'stopped' });
+  const canceled = res({ error: 'canceled', message: 'c', gained: 0, target: 100 });
+  const done = res({ result: 'completed', gained: 100, target: 100 });
+  const timeout = res({ error: 'timeout', message: 't', gained: 0, target: 100 });
+  eq(stoppedRes.code, 'stopped');
+  eq(stoppedBy(stoppedRes, { quitting: true }), 'quit', '12-16 17:52 퇴근으로 멈춘 진정초');
+  eq(stoppedBy(canceled, { quitting: true }), 'quit');
+  eq(stoppedBy(res({ result: 'stopped_by_user', gained: 0, target: 100 }), { quitting: true }), 'quit');
+  eq(stoppedBy(stoppedRes, {}), null, '퇴근이 아니면 원래대로(중간에 끝남)');
+  eq(stoppedBy(timeout, { quitting: true }), null, '9분 한도는 퇴근과 상관없음');
+  eq(stoppedBy(done, { quitting: true }), null, '다 캤으면 그냥 성공');
+  eq(stoppedBy(stoppedRes, { cut: true, quitting: true }), 'cut', '방문 시각 멈춤이 먼저');
+  eq(stoppedBy(done, { cut: true }), 'cut');
+  eq(stoppedBy(canceled, { cut: true }), 'cut');
+  eq(stoppedBy(timeout, { cut: true }), null);
+  eq(stoppedBy(null, { quitting: true }), null);
 }
 
 // ---------- 도구(5번): 채집 목록에서 도구 없음·고장인 채집을 하려 하면 계획이 알려 줌(실행기가 사다 주세요·알림) ----------

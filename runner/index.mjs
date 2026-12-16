@@ -31,7 +31,7 @@ import {
 import {
   ATTACK_TRIES, DEFAULT_LEVEL, isFood, blockText, buildPlan, buyList, classifyCall, defaultBase, defaultLate, execLines, keepBuy, matchCalls, refreshBuyBag,
   parseRead, planReadCommands, planText, readTargets, recipeLookupCommands, recipesFromLookup, retryFirst, snapshotOf, bagOfCall, ITEMS_CMD,
-  actionCleared, gainedOf, messageOf, usageOf, toolNameOf,
+  actionCleared, gainedOf, messageOf, usageOf, toolNameOf, stoppedBy,
 } from './lib/plan.mjs';
 import { cleanShop, emptyShop, fillShop, learnDiff, learnFull, learnRead, markLevelFacs, shopFromRows, shopRows } from './lib/workshop.mjs';
 
@@ -1211,15 +1211,16 @@ async function laborBatch(settings, gameRunning) {
       continue;
     }
     if (labor.attacks[line.key]) delete labor.attacks[line.key];
-    if (cutDone.has(line.key) && (c.code === 'stopped' || c.code === 'stopped_by_user' || c.outcome === 'ok')) {
-      // 가공 시설 방문 시각에 맞춰 멈춘 채집: 캔 만큼 한 일로 셈, 못 캤어도 막지 않음
+    const stopped = stoppedBy(c, { cut: cutDone.has(line.key), quitting: !!labor.stop });
+    if (stopped) {
+      // 가공 시설 방문 시각·퇴근으로 멈춘 줄: 캔 만큼 한 일로 셈, 못 캤어도 막지 않음(12-16 17:52 퇴근 뒤 진정초 30분 막힘)
       const got = gainedOf(call);
-      log(`  ${line.text}: 방문 시각이라 멈춤(${got || 0}개)`);
+      log(`  ${line.text}: ${stopped === 'cut' ? '방문 시각이라' : '퇴근이라'} 멈춤(${got || 0}개)`);
       if (got > 0) {
         done.push(`${line.text}(${got}개)`);
         if (line.kind === 'gather') gathered.push(line.name);
         if (line.levelUp) labor.levelLog = [...labor.levelLog, line.key].slice(-6);
-      } else again = true;
+      } else if (stopped === 'cut') again = true;
       continue;
     }
     if (c.code === 'timeout' || c.code === 'stopped') {
