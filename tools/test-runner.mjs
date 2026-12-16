@@ -422,6 +422,9 @@ eq(gainedOf({ stdout: 'not json' }), null);
 eq(gainedOf(null), null);
 eq(classifyCall({ exitCode: 0, stdout: '{"status":"accepted","body":{"error":"timeout","gained":0}}' }).code, 'timeout');
 eq(blockText('timeout'), '9분 안에 못 끝냄');
+eq(classifyCall({ exitCode: 0, stdout: '{"status":"accepted","body":{"result":"stopped","gained":0,"target":100}}' }).code, 'stopped', '중간에 끝남');
+eq(gainedOf({ stdout: '{"status":"accepted","body":{"result":"stopped","gained":7,"target":100}}' }), 7);
+eq(blockText('stopped'), '중간에 끝남');
 // 커넥터 사용 시간: 겹친 건 한 번만, since 이전은 안 셈
 eq(usageOf([{ startedAt: 100, endedAt: 110 }, { startedAt: 105, endedAt: 120 }, { startedAt: 130, endedAt: 140 }]), 30);
 eq(usageOf([{ startedAt: 100, endedAt: 110 }, { startedAt: 105, endedAt: 120 }], 115), 5);

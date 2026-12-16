@@ -41,7 +41,7 @@ const MIN = 60_000;
 const POPUP_LIMIT_MIN = 60; // 감독관 팝업 한도 기본값(커넥터 사용 시간 합, 쉬어도 다시 세지 않음)
 const POPUP_RETRY_MS = 10 * MIN; // 팝업 대기 중인 노동이 행동 명령을 다시 해 보는 간격
 const READ_FAIL_MAX = 2; // 게임 상태를 연달아 이만큼 못 읽으면 잠깐 쉼
-const IDLE_MAX = 3; // 할 일은 있는데 아무것도 못 한 묶음이 연달아 이만큼이면 잠깐 쉼
+const IDLE_MAX = 3; // 할 일은 있는데 아무것도 못 한 묶음이 연달아 이만큼이면 그동안 해 본 일을 30분 쉬게 함
 const REST_MIN_MS = 2 * MIN; // 할 일이 없을 때 쉬는 시간: 막힌 일이 먼저 풀리면 그때까지(최소)
 const REST_MAX_MS = 10 * MIN; // (최대)
 const RETRY_REST_MS = 5 * MIN; // 상태를 못 읽었거나 Claude가 커넥터를 못 불렀을 때 쉬는 시간
@@ -249,7 +249,7 @@ function kstNow() {
 
 let api;
 let lastSettings = {};
-let labor = null; // { cmd, mode, batch, history, idle, stop, first, last, waitUntil, pending, gatherLog, fishing, readFails, attacks, retryFirst, popupRetryAt, restUntil, restText, timeouts, noCalls }
+let labor = null; // { cmd, mode, batch, history, idle, stop, first, last, waitUntil, pending, gatherLog, fishing, readFails, attacks, retryFirst, popupRetryAt, restUntil, restText, timeouts, noCalls, idleLines }
 let lastPrep = null; // 서버가 준 교환 준비물 { names, need }
 let current = null; // { kind, cmdId, handle, stopping }
 
@@ -960,22 +960,23 @@ async function laborBatch(settings, gameRunning) {
       continue;
     }
     if (labor.attacks[line.key]) delete labor.attacks[line.key];
-    if (c.code === 'timeout') {
-      // 9분 한도로 끝남: 캔 게 있으면 한 일로 셈. 하나도 못 했으면 그 일은 30분 쉼(같은 노동에서 또 그러면 막힌 일처럼 오래)
+    if (c.code === 'timeout' || c.code === 'stopped') {
+      // 9분 한도로 끝남·중간에 끝남: 캔 게 있으면 한 일로 셈. 하나도 못 했으면 그 일은 30분 쉼(같은 노동에서 또 그러면 막힌 일처럼 오래)
+      const why = blockText(c.code);
       const got = gainedOf(call);
       if (got > 0) {
-        log(`  ${line.text}: 9분 한도로 끝남(${got}개)`);
+        log(`  ${line.text}: ${why}(${got}개)`);
         done.push(`${line.text}(${got}개)`);
         if (line.kind === 'gather') gathered.push(line.name);
         continue;
       }
       if (line.kind === 'collect') {
-        log(`  ${line.text}: 9분 한도로 끝남`);
+        log(`  ${line.text}: ${why}`);
         continue;
       }
       const t = (labor.timeouts[line.key] || 0) + 1;
       labor.timeouts[line.key] = t;
-      block(line.key, line.name || line.text, blockText('timeout'), t >= 2 ? hours : SHORT_BLOCK_MS);
+      block(line.key, line.name || line.text, why, t >= 2 ? hours : SHORT_BLOCK_MS);
       continue;
     }
     if (c.outcome === 'block') {
@@ -1026,8 +1027,25 @@ async function laborBatch(settings, gameRunning) {
     return restLabor(cmdId, why, RETRY_REST_MS);
   }
   labor.noCalls = 0;
-  labor.idle = done.length || again ? 0 : labor.idle + 1;
-  if (labor.idle >= IDLE_MAX) return restLabor(cmdId, '연달아 한 일이 없어요');
+  if (done.length || again) {
+    labor.idle = 0;
+    labor.idleLines = {};
+  } else {
+    labor.idle++;
+    for (const l of run) if (l.kind !== 'collect' && l.kind !== 'stop') labor.idleLines[l.key] = l.name || l.text;
+  }
+  if (labor.idle >= IDLE_MAX) {
+    // 연달아 한 일이 없음: 그동안 해 본 일은 30분 쉬게 해서 다음 묶음은 다른 일부터(해 본 일이 없으면 잠깐 쉼)
+    const tried = Object.entries(labor.idleLines);
+    for (const [key, name] of tried) {
+      const old = (state.blocked || {})[key];
+      if (!(old && old.until > Date.now())) block(key, name, '연달아 한 일 없음', SHORT_BLOCK_MS); // 이미 더 길게 막힌 건 그대로
+    }
+    saveState();
+    labor.idleLines = {};
+    labor.idle = 0;
+    if (!tried.length) return restLabor(cmdId, '연달아 한 일이 없어요');
+  }
 }
 
 async function doStop(cmd, settings, gameRunning) {
@@ -1087,7 +1105,7 @@ async function execute(cmd, settings, memos, gameRunning) {
       await sendResult(cmd.id, '실패', pre);
       return;
     }
-    labor = { cmd, mode: cmd.kind, batch: 0, history: [], idle: 0, stop: false, first: null, last: null, waitUntil: 0, pending: null, gatherLog: [], fishing: null, readFails: 0, attacks: {}, retryFirst: null, popupRetryAt: 0, restUntil: 0, restText: '', timeouts: {}, noCalls: 0 };
+    labor = { cmd, mode: cmd.kind, batch: 0, history: [], idle: 0, stop: false, first: null, last: null, waitUntil: 0, pending: null, gatherLog: [], fishing: null, readFails: 0, attacks: {}, retryFirst: null, popupRetryAt: 0, restUntil: 0, restText: '', timeouts: {}, noCalls: 0, idleLines: {} };
     log(cmd.kind === '노동' ? '노동 시작: 묶음으로 계속 돌려요(퇴근할 때까지)' : '교환 준비 시작: 부족분을 다 채우거나 퇴근할 때까지');
     return;
   }

@@ -286,6 +286,7 @@ const BLOCK_TEXT = {
   not_enough_ingredient: '재료 부족',
   interrupted_by_attack: '공격받아 넘어짐',
   timeout: '9분 안에 못 끝냄',
+  stopped: '중간에 끝남',
 };
 /** 막힌 이유 글: 요리면 '요리 레벨 부족'처럼 */
 export function blockText(code, line) {
