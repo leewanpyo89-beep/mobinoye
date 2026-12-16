@@ -199,6 +199,7 @@ let settings: Settings = {
   modelLabor: '',
   modelChat: '',
   laborBlockHours: 3,
+  laborLevelKeep: 20,
   laborUnitMin: 20,
   laborFishMin: 10,
   laborLevelFirst: '중갑 제작, 경갑 제작',

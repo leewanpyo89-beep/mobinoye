@@ -33,6 +33,7 @@ type NumKey =
   | 'rollCallAlertHour'
   | 'laborBlockHours'
   | 'laborUnitMin'
+  | 'laborLevelKeep'
   | 'laborFishMin';
 
 const NUM_KEYS: NumKey[] = [
@@ -48,6 +49,7 @@ const NUM_KEYS: NumKey[] = [
   'rollCallAlertHour',
   'laborBlockHours',
   'laborUnitMin',
+  'laborLevelKeep',
   'laborFishMin',
 ];
 
@@ -65,6 +67,7 @@ const NUM_RULE: Record<NumKey, { label: string; max: number; min?: number }> = {
   rollCallAlertHour: { label: '점호 알림 시작 시각', max: 23 },
   laborBlockHours: { label: '막힌 일 쉬는 시간', max: 48, min: 1 },
   laborUnitMin: { label: '노동 한 단위', max: 120, min: 5 },
+  laborLevelKeep: { label: '레벨업 결과물 최대', max: 999, min: 1 },
   laborFishMin: { label: '자동 낚시 시간', max: 60, min: 1 },
 };
 
@@ -486,6 +489,7 @@ export function SettingsModal({
             <div className="grid grid-cols-2 gap-3">
               <NumField id="st-lbh" label="막힌 일 쉬는 시간" suffix="시간" value={nums.laborBlockHours} onChange={setNum('laborBlockHours')} />
               <NumField id="st-lum" label="노동 한 단위" suffix="분" value={nums.laborUnitMin} onChange={setNum('laborUnitMin')} />
+              <NumField id="st-llk" label="레벨업 결과물 최대" suffix="개" value={nums.laborLevelKeep} onChange={setNum('laborLevelKeep')} />
               <NumField id="st-lfm" label="자동 낚시 시간" suffix="분" value={nums.laborFishMin} onChange={setNum('laborFishMin')} />
             </div>
           </Section>

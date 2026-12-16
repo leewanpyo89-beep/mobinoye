@@ -46,6 +46,8 @@ export const STEP = { collect: 1, mission: 2, trade: 3, level: 4, base: 5, late:
 const STEP_WHY = ['', '가공', '미션', '교환', '레벨업', '기본 재료', '후반 재료'];
 const MAX_DEPTH = 5; // 재료의 재료로 내려가는 깊이(제작 → 가공 → 교환용 재료 더 만들기 → 가공 → 채집)
 export const LEVEL_STREAK_MAX = 3; // 같은 레벨업 제작은 연달아 이만큼까지
+export const LEVEL_KEEP = 20; // 레벨업으로 만든 것이 가방에 이보다 많으면(이번 주 교환에 쓸 양은 빼고) 그 레시피는 쉼(설정 laborLevelKeep)
+const LEVEL_COOK_MAX = 5; // 요리 레벨업으로 교환 요리를 만들 때 한 번에 최대
 /** 레벨업을 먼저 할 스킬 기본값(설정 laborLevelFirst, 쉼표로 앞쪽부터) */
 export const DEFAULT_LEVEL_FIRST = '중갑 제작, 경갑 제작';
 
@@ -254,12 +256,17 @@ export function snapshotOf(read, names, at = Date.now()) {
 }
 
 /** 이번 묶음에 레시피를 볼 이름: 교환 물품 중 요리·제작 + 레벨업 표에서 낮은 스킬 몇 개(스킬을 모르면 전부) */
-export function readTargets(settings, need, skills) {
+export function readTargets(settings, need, skills, week = null) {
   const recipes = recipeMap(settings);
   const craftNames = [];
   for (const r of need || []) {
     const row = recipes.get(r.name);
     if (row && (row.how === '요리' || row.how === '제작')) craftNames.push(r.name);
+  }
+  // 요리 레벨업은 이번 주 교환 요리 중 모자란 것을 돌아가며 만듦 → 그 레시피도 봄
+  for (const r of week || []) {
+    const row = r && recipes.get(r.name);
+    if (row && row.how === '요리' && !craftNames.includes(r.name)) craftNames.push(r.name);
   }
   const level = levelTable(settings);
   const first = levelFirst(settings);
@@ -507,7 +514,7 @@ export function refreshBuyBag(rows, bagItems, names) {
  * levelLog: 최근 레벨업으로 한 줄의 key(연달아 같은 제작 막기용, 오래된 것부터)
  * collectAvoid: { 시설: 최근 받기에 실패한 가공품 이름 } (다른 이름으로 받기)
  */
-export function buildPlan({ read, settings = {}, need = [], mode = '노동', blocked = {}, now = Date.now(), gatherLog = [], fishing = null, gatherable = null, levelLog = [], shop = null, collectAvoid = {} }) {
+export function buildPlan({ read, settings = {}, need = [], week = null, mode = '노동', blocked = {}, now = Date.now(), gatherLog = [], fishing = null, gatherable = null, levelLog = [], shop = null, collectAvoid = {} }) {
   const prepOnly = mode === '준비';
   const recipes = recipeMap(settings);
   const lines = [];
@@ -585,6 +592,27 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
   /** 다른 일에 써도 되는 양 = 가방 − 교환용 몫 − 이번 목록에서 이미 쓰기로 한 양 */
   const avail = (n) => Math.max(0, bag(n) - (reserved.get(n) ?? reservedByKey.get(nameKey(n)) ?? 0) - (used.get(nameKey(n)) || 0));
   const use = (n, q) => used.set(nameKey(n), (used.get(nameKey(n)) || 0) + q);
+  // 이번 주 남은 교환에 쓸 양(서버 prep.week)
+  const weekNeed = new Map();
+  for (const r of Array.isArray(week) ? week : []) if (r && r.name && r.need > 0) weekNeed.set(nameKey(r.name), r.need);
+  const keep = Number(settings.laborLevelKeep) > 0 ? Number(settings.laborLevelKeep) : LEVEL_KEEP;
+  /** 레벨업으로 만든 것이 가방에 너무 많음: 이번 주 교환에 쓸 양 + keep 넘음 → 그 레시피는 쉼 */
+  const tooMany = (n) => bag(n) > keep + (weekNeed.get(nameKey(n)) || 0);
+  const keepNote = (n) => `${n}: 가방에 ${bag(n)}개(레벨업으로 ${keep}개 넘게 있음)라 쉬어요`;
+  /**
+   * 요리 후보: 이번 주 교환 요리 중 모자란 것(최근 레벨업에 덜 쓴 것 → 많이 모자란 것 먼저) → 레벨업 표 요리(table).
+   * 교환 요리를 만들면 경험치도 얻고 교환 준비도 된다.
+   */
+  const cookChoices = (tableFood) => {
+    const recent = (n) => levelLog.filter((k) => k === 'craft:' + n).length;
+    const foods = (Array.isArray(week) ? week : [])
+      .filter((r) => r && r.name && r.need > 0 && (recipes.get(r.name) || {}).how === '요리')
+      .map((r) => ({ name: r.name, short: r.need - bag(r.name) }))
+      .filter((x) => x.short > 0)
+      .sort((a, b) => recent(a.name) - recent(b.name) || b.short - a.short);
+    if (tableFood && !foods.some((x) => x.name === tableFood)) foods.push({ name: tableFood, short: 0, table: true });
+    return foods;
+  };
   const isBlocked = (key) => blocked[key] && blocked[key].until > now;
   const baseList = Array.isArray(settings.laborBase) ? settings.laborBase : [];
   const baseOf = (n) => baseList.find((b) => b && b.name === n) || null;
@@ -819,8 +847,12 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
         const pick = pickBase(true);
         if (pick) push({ ...L.gather(pick, label), step: STEP.mission, why: why(STEP.mission) });
       } else if (/요리/.test(m.desc)) {
+        // 이번 주 교환 요리 중 모자란 것 먼저, 없으면 레벨업 표 요리(미션이라 가방 개수는 안 봄)
         const e = levelTable(settings).find((x) => x.how === '요리');
-        if (e) obtain(e.name, left, STEP.mission, 0, { count: Math.min(left, MAX_CRAFT_COUNT), how: '요리' });
+        for (const c of cookChoices(e ? e.name : '')) {
+          const n = Math.min(left, MAX_CRAFT_COUNT, c.table ? left : c.short);
+          if (obtain(c.name, n, STEP.mission, 0, { count: n, how: '요리' })) break;
+        }
       } else if (/가공/.test(m.desc)) {
         // 아무 가공 1건: 후반 재료 먼저, 낮엔 레벨업 재료 시설에 긴 가공은 안 넣음
         const late = (Array.isArray(settings.laborLate) ? settings.laborLate : []).map((x) => x.name);
@@ -841,15 +873,21 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
     if (short > 0) obtain(r.name, short, STEP.trade);
   }
 
-  // ④ 레벨업 (노동만, 교환 다음): 먼저 할 스킬(설정, 기본 중갑·경갑 제작) → 나머지는 레벨 낮은 순으로, 줄을 하나라도 넣은 스킬 하나.
+  // ④ 레벨업 (노동만, 교환 다음): 먼저 할 스킬(설정, 기본 중갑·경갑 제작)은 모두 해 보고, 그중 하나라도 줄을 넣었으면 끝.
+  //    아니면 나머지를 레벨 낮은 순으로 보다가 줄을 넣은 스킬 하나.
   //    재료가 없으면 다음 스킬로 넘어가지 않고 그 재료부터 채집·가공한다(교환용 몫은 안 건드림, 모자라면 따로 더 만듦).
-  //    다음 스킬로 넘어가는 건 막혔거나(레벨·도구·레시피) 재료를 구할 길이 없을 때, 또는 같은 제작을 연달아 3번 했을 때뿐.
+  //    다음 스킬로 넘어가는 건 막혔거나(레벨·도구·레시피) 재료를 구할 길이 없을 때, 같은 제작을 연달아 3번 했을 때,
+  //    레벨업으로 만든 것이 가방에 너무 많을 때(tooMany)뿐. 요리는 이번 주 교환 요리 중 모자란 것을 돌아가며 만든다.
   let levelSkipped = false;
   const levelWhy = []; // 앞에서 못 한 레벨업 스킬과 이유(기록용, 4개까지)
   if (!prepOnly && read.skills.length) {
     const table = levelTable(settings);
     const streak = (key) => levelLog.length >= LEVEL_STREAK_MAX && levelLog.slice(-LEVEL_STREAK_MAX).every((k) => k === key);
+    const firsts = new Set(levelFirst(settings));
+    let priDone = false; // 먼저 할 스킬 중 줄을 넣은 게 있음
     for (const s of skillOrder(read.skills, levelFirst(settings))) {
+      const isPri = firsts.has(s.name);
+      if (priDone && !isPri) break;
       const e = table.find((x) => x && x.skill === s.name);
       if (!e) continue;
       const before = lines.length;
@@ -861,6 +899,23 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
         if (!isBlocked('gather:' + e.name) && !(gatherSet && (!g || g.toolOk === false)) && !atMax(e.name)) {
           push({ ...(e.how === '낚시' ? L.fish(e.name) : L.gather(e.name, `레벨업: ${s.name} Lv${s.level}`)), step: STEP.level, why: why(STEP.level), skill: s.name, levelUp: true });
         }
+      } else if (e.how === '요리') {
+        // 교환 요리(모자란 것) → 레벨업 표 요리. 연달아 3번 한 요리·가방에 너무 많은 표 요리는 건너뜀
+        for (const c of cookChoices(e.name)) {
+          if (streak('craft:' + c.name)) {
+            notes.push(`${c.name}: 레벨업으로 연달아 ${LEVEL_STREAK_MAX}번 해서 이번엔 다른 것`);
+            levelSkipped = true;
+            continue;
+          }
+          if (c.table && tooMany(c.name)) {
+            notes.push(keepNote(c.name));
+            continue;
+          }
+          const ok = c.table
+            ? obtain(c.name, e.count || 1, STEP.level, 0, extra)
+            : obtain(c.name, Math.min(c.short, LEVEL_COOK_MAX), STEP.level, 0, { ...extra, count: 0 });
+          if (ok) break;
+        }
       } else {
         if (streak((e.how === '가공' ? 'alter:' : 'craft:') + e.name)) {
           notes.push(`${e.name}: 레벨업으로 연달아 ${LEVEL_STREAK_MAX}번 해서 이번엔 다른 스킬`);
@@ -868,10 +923,19 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
           levelSkipped = true;
           continue;
         }
+        if (tooMany(e.name)) {
+          notes.push(keepNote(e.name));
+          if (levelWhy.length < 4) levelWhy.push(`${s.name}(${e.name}): 가방에 ${bag(e.name)}개라 쉼`);
+          continue;
+        }
         obtain(e.name, e.how === '가공' ? 1 : e.count || 1, STEP.level, 0, extra);
       }
       if (lines.length > before) {
         levelSkipped = false;
+        if (isPri) {
+          priDone = true; // 먼저 할 스킬은 둘 다(모두) 해 봄
+          continue;
+        }
         break;
       }
       if (levelWhy.length < 4) {

@@ -183,6 +183,8 @@ export interface Settings {
   modelChat: string;
   /** 노동: 막힌 일을 쉬는 시간(시간) */
   laborBlockHours: number;
+  /** 노동: 레벨업으로 만든 것이 가방에 이보다 많으면(이번 주 교환에 쓸 양은 빼고) 그 레시피는 쉼 */
+  laborLevelKeep: number;
   /** 노동 한 단위(분): 가공이 이보다 짧으면 다 끝난 뒤, 길면 마지막 작업이 시작할 때 들름 */
   laborUnitMin: number;
   /** 노동: 자동 낚시를 켜고 기다리는 시간(분) */

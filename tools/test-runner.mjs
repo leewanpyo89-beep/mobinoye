@@ -372,7 +372,7 @@ eq(pL.lines.filter((l) => l.key === 'alter:강철괴').every((l) => l.verify), t
 ok(!pL.lines.some((l) => l.key === 'alter:합금강괴'), '교환용 몫이 모자라는 동안 합금강괴 가공은 안 함');
 ok(!pL.lines.some((l) => l.key === 'craft:야채볶음'), '재료가 없다고 요리로 넘어가지 않음');
 ok(pL.notes.includes('합금강괴: 강철괴는 교환용이라 강철괴부터 따로 더 만들어요'));
-eq(pL.levelWhy, [], '먼저 할 스킬이 줄을 넣으면 못 한 스킬 없음');
+eq(pL.levelWhy, ['경갑 제작(가죽 갑옷 장갑S): 가죽 갑옷 장갑S: 재료를 몰라요(제작표)'], '먼저 할 스킬은 둘 다 해 봄(경갑은 레시피를 몰라 못 함)');
 // 재료가 있으면 레벨업 제작, 줄에 이유
 const bagOk = { ...rdL.bag, 합금강괴: 6 };
 const pL2 = buildPlan({ read: { ...rdL, bag: bagOk }, settings: ST, need: [], gatherable: rd.gather, now: 1000 });
@@ -584,6 +584,61 @@ eq(buildPlan({ read: rd4, settings: ST4, need: [], now: 1000 }).lines.filter((l)
   const rdB = { ...rdS, alter: [{ name: '상급 목재', ok: true, makes: 1, reason: '', missing: [] }], bag: { ...rdS.bag, 접착제: 0 } };
   eq(buyList({ read: rdB, settings: { ...ST, laborRecipes: [...ST.laborRecipes, { name: '접착제', how: '직접', makes: 1, variant: null, inputs: [] }] }, week: [{ name: '상급 목재', need: 2 }], shop: SHB }),
     [{ name: '접착제', need: 2, bag: 0, buy: 2, for: ['상급 목재'] }], '넣을 수 있는 가공도 배운 재료로 셈');
+}
+
+// ---------- 레벨업(6번): 요리는 이번 주 교환 요리 중 모자란 것을 돌아가며, 레벨업 결과물이 가방에 너무 많으면 쉼, 먼저 할 스킬은 둘 다 ----------
+{
+  const SOUP = { name: '감자 수프', variant: null, ok: true, reason: '', makes: 1, inputs: [{ name: '감자', qty: 2 }] };
+  const STEW = { name: '양파 스튜', variant: null, ok: true, reason: '', makes: 1, inputs: [{ name: '양파', qty: 2 }] };
+  const ST6 = {
+    ...ST, laborLevelFirst: '',
+    laborRecipes: [...ST.laborRecipes, { name: '감자 수프', how: '요리', makes: 1, variant: null, inputs: [{ name: '감자', qty: 2 }] }, { name: '양파 스튜', how: '요리', makes: 1, variant: null, inputs: [{ name: '양파', qty: 2 }] }],
+  };
+  const rd6 = { ...rd2, skills: [{ name: '요리', level: 24, ratio: 0.1 }], missions: [], works: [], completed: [], uses: {}, alter: [],
+    bag: { ...rd2.bag, 감자: 100, 양파: 100, 야채볶음: 66, '감자 수프': 1 }, craft: { 야채볶음: rd.craft.야채볶음, '감자 수프': [SOUP], '양파 스튜': [STEW] } };
+  const WEEK = [{ name: '감자 수프', need: 4 }, { name: '양파 스튜', need: 8 }, { name: '야채볶음', need: 6 }];
+  const lv = (p) => p.lines.filter((l) => l.levelUp).map((l) => l.text);
+  eq(lv(buildPlan({ read: rd6, settings: ST6, need: [], week: WEEK, now: 1000 })), ['양파 스튜 5개 요리 (레벨업: 요리 Lv24)'], '교환 요리 중 많이 모자란 것 먼저(한 번에 5개까지)');
+  eq(lv(buildPlan({ read: rd6, settings: ST6, need: [], week: WEEK, now: 1000, levelLog: ['craft:양파 스튜'] })), ['감자 수프 3개 요리 (레벨업: 요리 Lv24)'], '최근에 한 건 뒤로(돌아가며)');
+  // 교환 요리가 다 있으면 레벨업 표 요리. 야채볶음 66개 > 이번 주 6 + 20 → 쉼
+  const full = { ...rd6, bag: { ...rd6.bag, '감자 수프': 4, '양파 스튜': 8 } };
+  const p6 = buildPlan({ read: full, settings: ST6, need: [], week: WEEK, now: 1000 });
+  eq(lv(p6), [], '레벨업 결과물이 가방에 너무 많으면 그 레시피는 쉼');
+  ok(p6.notes.includes('야채볶음: 가방에 66개(레벨업으로 20개 넘게 있음)라 쉬어요'));
+  eq(lv(buildPlan({ read: full, settings: { ...ST6, laborLevelKeep: 100 }, need: [], week: WEEK, now: 1000 })), ['야채볶음 2개 요리 (레벨업: 요리 Lv24)'], '개수는 설정으로');
+  eq(lv(buildPlan({ read: { ...full, bag: { ...full.bag, 야채볶음: 26 } }, settings: ST6, need: [], week: WEEK, now: 1000 })), ['야채볶음 2개 요리 (레벨업: 요리 Lv24)'], '26개 = 이번 주 6 + 20 이하');
+  eq(lv(buildPlan({ read: full, settings: ST6, need: [], now: 1000 })), [], '이번 주 필요 수를 모르면 20개만 봄');
+  // 교환 요리 하나만 모자라고 연달아 3번 했으면 건너뜀(표 요리는 너무 많아 쉼)
+  const one = { ...rd6, bag: { ...rd6.bag, '감자 수프': 4 } };
+  const p6s = buildPlan({ read: one, settings: ST6, need: [], week: WEEK, now: 1000, levelLog: ['craft:양파 스튜', 'craft:양파 스튜', 'craft:양파 스튜'] });
+  eq([lv(p6s), p6s.levelSkipped], [[], true]);
+  ok(p6s.notes.includes('양파 스튜: 레벨업으로 연달아 3번 해서 이번엔 다른 것'));
+  // 미션 '요리'도 교환 요리 먼저(미션이라 가방 개수는 안 봄), 레벨업은 그다음 교환 요리
+  const MIS = [{ cycle: 'daily', title: '요리하기', desc: '요리 3회', cur: 0, goal: 3, done: false }];
+  const pm = buildPlan({ read: { ...rd6, missions: MIS }, settings: ST6, need: [], week: WEEK, now: 1000 });
+  eq(pm.lines.filter((l) => l.kind === 'craft').map((l) => [l.step, l.text]), [[2, '양파 스튜 3개 요리'], [4, '감자 수프 3개 요리 (레벨업: 요리 Lv24)']]);
+  eq(buildPlan({ read: { ...full, missions: MIS }, settings: ST6, need: [], week: WEEK, now: 1000 }).lines.filter((l) => l.kind === 'craft').map((l) => l.text), ['야채볶음 3개 요리'], '교환 요리가 다 있으면 미션은 표 요리(가방 개수 상관없음)');
+  // 레시피 읽기: 이번 주 교환 요리도
+  ok(readTargets(ST6, [], rd6.skills, WEEK).craftNames.includes('양파 스튜'));
+  ok(!readTargets(ST6, [], rd6.skills).craftNames.includes('양파 스튜'));
+  // 요리가 아닌 레벨업 결과물(숏소드)도 가방에 너무 많으면 쉼
+  const SW = { ...SWORD, ok: true, reason: '' };
+  const rdS6 = { ...rd2, skills: [{ name: '대장 기술', level: 5, ratio: 0.1 }], missions: [], works: [], completed: [], uses: {}, alter: [], bag: { ...rd2.bag, 철괴: 30, 통나무: 50, 숏소드: 25 }, craft: { 숏소드: [SW] } };
+  const pS6 = buildPlan({ read: rdS6, settings: { ...ST6, laborLevelFirst: '' }, need: [], now: 1000 });
+  eq([lv(pS6), pS6.levelWhy], [[], ['대장 기술(숏소드): 가방에 25개라 쉼']]);
+  eq(lv(buildPlan({ read: { ...rdS6, bag: { ...rdS6.bag, 숏소드: 20 } }, settings: ST6, need: [], now: 1000 })), ['숏소드 3개 제작 (레벨업: 대장 기술 Lv5)']);
+  // 먼저 할 스킬은 둘 다(중갑은 합금강괴 가공, 경갑은 가죽 갑옷 장갑S 제작), 그 뒤 스킬(요리)은 안 함
+  const GLOVE = { name: '가죽 갑옷 장갑S', variant: null, ok: true, reason: '', makes: 1, inputs: [{ name: '가죽', qty: 1 }] };
+  const ARM3 = { ...ARMOR, inputs: [{ name: '합금강괴', qty: 2 }] };
+  const rdP = { ...rd2, skills: [{ name: '요리', level: 3, ratio: 0.1 }, { name: '중갑 제작', level: 10, ratio: 0.2 }, { name: '경갑 제작', level: 12, ratio: 0.5 }],
+    missions: [], works: [], completed: [], uses: {}, alter: [{ name: '합금강괴', ok: true, makes: 3, reason: '', missing: [] }],
+    bag: { ...rd2.bag, 합금강괴: 0, 강철괴: 30, 가죽: 10 }, craft: { '사슬 갑옷 장갑S': [ARM3], '가죽 갑옷 장갑S': [GLOVE], 야채볶음: rd.craft.야채볶음 } };
+  const SHP = { alter: { 합금강괴: { inputs: [{ name: '강철괴', qty: 3 }], makes: 3, src: '확인', fac: '금속 가공 시설' } }, fac: {} };
+  const pP = buildPlan({ read: rdP, settings: ST, need: [], now: 1000, shop: SHP });
+  ok(pP.lines.some((l) => l.key === 'alter:합금강괴' && l.step === STEP.level), '중갑: 합금강괴 가공');
+  ok(pP.lines.some((l) => l.key === 'craft:가죽 갑옷 장갑S' && l.levelUp), '경갑: 가죽 갑옷 장갑S 제작(같은 묶음)');
+  ok(!pP.lines.some((l) => l.key === 'craft:야채볶음'), '먼저 할 스킬이 줄을 넣었으면 요리는 안 함');
+  eq(pP.levelFacs, ['금속 가공 시설']);
 }
 
 // ---------- 가공 시설 방문 규칙(lib/workshop.mjs facilityTimes·visitPlan, 계획의 받기·넣기) ----------

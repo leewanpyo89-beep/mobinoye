@@ -360,6 +360,8 @@ async function runStopAction(why) {
   const c = r.calls.find((x) => x.command === STOP_COMMANDS[0]);
   const out = c ? (/accepted/.test(c.stdout) ? 'accepted' : /invalid_state/.test(c.stdout) ? 'none' : 'error') : 'error';
   if (out !== 'error') lastStop = { at: Date.now(), out };
+  // 원인 찾기(12-16 '확인 못 함' 3번): 커넥터가 돌려준 글 앞부분
+  else log(`  stop_action 결과를 못 알아봄: ${c ? `종료 코드 ${c.exitCode} · ${String(c.stdout || '').replace(/\s+/g, ' ').trim().slice(0, 160) || '(빈 출력)'}` : '호출 없음'}`);
   return out;
 }
 let lastStop = { at: 0, out: '' };
@@ -511,6 +513,9 @@ async function runExact({ kind, cmdId, model, lines = [], reads = [], timeoutMs,
       if (slow) break;
       slow = true;
       log(`  ${kind}: 번호 명령을 하나도 못 불러서 하나씩 하는 방식으로 다시 해요`);
+      // 원인 찾기(12-16 점호 첫 시도 0개 3번): Claude 답 앞부분과 끝난 모양
+      const said = String(r.final || r.text || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+      log(`    Claude 답: ${said || '(없음)'}${r.isError ? ' · 오류로 끝남' : ''}${r.warm ? ' · 미리 켜 둔 것' : ''}`);
     } else if (round >= retry) {
       log(`  ${kind}: 끝까지 못 한 명령 ${n}개`);
       break;
@@ -783,7 +788,7 @@ function popupWait(cmdId) {
 function readList(settings, need) {
   const now = Date.now();
   const fresh = (c) => c && now - c.at < RECIPE_CACHE_MS;
-  const { craftNames, useNames } = readTargets(settings, need, state.skills);
+  const { craftNames, useNames } = readTargets(settings, need, state.skills, prepWeek());
   return planReadCommands({
     withGather: !state.gatherList || now - state.gatherList.at > GATHER_LIST_MS,
     withMissions: !state.missions || now - state.missions.at > MISSION_MS,
@@ -901,7 +906,7 @@ function makePlan(read, settings, need, mode) {
   blockedNow();
   for (const [k, v] of Object.entries(state.blocked)) blockedMap[k] = v;
   const plan = buildPlan({
-    read, settings, need, mode, blocked: blockedMap, now: Date.now(),
+    read, settings, need, week: prepWeek(), mode, blocked: blockedMap, now: Date.now(),
     gatherLog: labor ? labor.gatherLog : [], fishing: labor ? labor.fishing : null, levelLog: labor ? labor.levelLog || [] : [],
     gatherable: read.gather || (state.gatherList && state.gatherList.items) || null, shop: state.shop,
     collectAvoid: collectAvoid(),

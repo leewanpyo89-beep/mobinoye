@@ -24,6 +24,7 @@ export function normalizeDashboard(d: Dashboard): Dashboard {
   const settings = {
     ...d.settings,
     laborBlockHours: Number.isFinite(d.settings?.laborBlockHours) ? d.settings.laborBlockHours : 3,
+    laborLevelKeep: Number.isFinite(d.settings?.laborLevelKeep) ? d.settings.laborLevelKeep : 20,
     laborUnitMin: Number.isFinite(d.settings?.laborUnitMin) ? d.settings.laborUnitMin : 20,
     laborFishMin: Number.isFinite(d.settings?.laborFishMin) ? d.settings.laborFishMin : 10,
     laborLevelFirst: typeof d.settings?.laborLevelFirst === 'string' && d.settings.laborLevelFirst ? d.settings.laborLevelFirst : '중갑 제작, 경갑 제작',
