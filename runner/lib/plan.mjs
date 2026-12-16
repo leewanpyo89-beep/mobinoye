@@ -69,6 +69,48 @@ export const DEFAULT_LEVEL = [
   { skill: '천옷 제작', how: '제작', name: '전투복 장갑S', variant: null, count: 3 },
 ];
 export const DEFAULT_BASE_MIN = 20;
+export const BAG_FULL_PCT = 85; // 가방이 이만큼(%) 차면 레벨업·기본 재료 채집은 쉼(설정 laborBagMax)
+export const LEVEL_GATHER = 30; // 채집 스킬 레벨업으로 한 번에 캘 개수(설정 laborLevelGather)
+export const GATHER_FULL = 90; // 목표가 이보다 많으면 멈추지 않음(커넥터는 한 번에 100개까지 캠)
+export const GATHER_PER_S = 4; // 처음 캐는 채집물의 개당 시간(초) 어림
+export const GATHER_TRAVEL_S = 60; // 처음 캐는 채집물의 이동 시간(초) 어림
+
+/** 채집 목표 개수: 모자란 양 + 여유(20%, 최소 5개). 많으면 null(100개까지 다 캠) */
+export function gatherTarget(qty) {
+  if (!(qty > 0)) return null;
+  const t = Math.ceil(qty) + Math.max(5, Math.ceil(qty * 0.2));
+  return t > GATHER_FULL ? null : t;
+}
+
+/**
+ * 채집 개당 시간 배우기(채집물마다): rate { per: 초/개, travel: 이동 초, n, t }
+ * 많이 캔 결과(30개 이상)로 개당 시간을, 적게 캔 결과로 이동 시간을 고친다(지수 평균, 처음 값은 그대로 씀).
+ */
+export function learnGatherRate(rate, gained, sec) {
+  if (!(gained > 0) || !(sec > 0)) return rate || null;
+  const r = rate && rate.per > 0 ? { ...rate } : { per: GATHER_PER_S, travel: GATHER_TRAVEL_S, n: 0, t: 0 };
+  const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+  if (gained >= 30) {
+    const per = clamp((sec - r.travel) / gained, 0.5, 60);
+    r.per = r.n ? r.per * 0.6 + per * 0.4 : per;
+    r.n = (r.n || 0) + 1;
+  } else {
+    const travel = clamp(sec - gained * r.per, 0, 300);
+    r.travel = r.t ? r.travel * 0.6 + travel * 0.4 : travel;
+    r.t = (r.t || 0) + 1;
+  }
+  r.per = Math.round(r.per * 100) / 100;
+  r.travel = Math.round(r.travel);
+  return r;
+}
+
+/** 목표 개수에 닿을 시각(ms): 시작 + 이동 + 목표 × 개당 시간. 목표가 없으면 null */
+export function gatherDueAt(startedAt, target, rate) {
+  if (!(target > 0) || !Number.isFinite(startedAt)) return null;
+  const per = rate && rate.per > 0 ? rate.per : GATHER_PER_S;
+  const travel = rate && rate.travel >= 0 ? rate.travel : GATHER_TRAVEL_S;
+  return startedAt + Math.round((travel + target * per) * 1000);
+}
 export const DEFAULT_LATE_TARGET = 20;
 
 function parseJson(s) {
@@ -629,6 +671,11 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
   const weekNeed = new Map();
   for (const r of Array.isArray(week) ? week : []) if (r && r.name && r.need > 0) weekNeed.set(nameKey(r.name), r.need);
   const keep = Number(settings.laborLevelKeep) > 0 ? Number(settings.laborLevelKeep) : LEVEL_KEEP;
+  // 가방이 차면 레벨업·기본 재료 채집은 쉼(교환·미션 부족분만 캠)
+  const bagLimit = Number(settings.laborBagMax) > 0 ? Number(settings.laborBagMax) : BAG_FULL_PCT;
+  const bagFull = typeof read.bagPct === 'number' && read.bagPct >= bagLimit;
+  const bagNote = () => notes.push(`가방 ${read.bagPct}%: 레벨업·기본 재료 채집은 쉬어요(가방 정리 필요)`);
+  const levelGather = Number(settings.laborLevelGather) > 0 ? Number(settings.laborLevelGather) : LEVEL_GATHER;
   /** 레벨업으로 만든 것이 가방에 너무 많음: 이번 주 교환에 쓸 양 + keep 넘음 → 그 레시피는 쉼 */
   const tooMany = (n) => bag(n) > keep + (weekNeed.get(nameKey(n)) || 0);
   const keepNote = (n) => `${n}: 가방에 ${bag(n)}개(레벨업으로 ${keep}개 넘게 있음)라 쉬어요`;
@@ -657,7 +704,15 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
   const tooOften = (n) => gatherLog.length >= 2 && gatherLog.slice(-2).every((g) => Array.isArray(g) && g.includes(n));
 
   const push = (line) => {
-    if (line.kind !== 'alter' && seen.has(line.key)) return false; // 가공 넣기는 여러 번(시설 빈칸만큼)
+    if (line.kind !== 'alter' && seen.has(line.key)) {
+      // 같은 채집이 다른 곳에도 필요: 목표를 더함(어느 한쪽이 끝까지면 끝까지)
+      const old = line.kind === 'gather' ? lines.find((l) => l.key === line.key) : null;
+      if (old && 'target' in old) {
+        const sum = old.target == null || line.target == null ? null : old.target + line.target;
+        old.target = sum == null || sum > GATHER_FULL ? null : sum;
+      }
+      return false;
+    }
     seen.add(line.key);
     lines.push({ ...line, seq: seq++ });
     return true;
@@ -739,7 +794,12 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
       }
       // 레벨업 재료는 모자란 만큼이라 최대치를 넘겨도 캔다
       if (step !== STEP.trade && !(step === STEP.level && depth > 0) && atMax(name)) return false;
-      return push(how === '낚시' ? { ...L.fish(name), ...tag } : { ...L.gather(name, step === STEP.trade || step === STEP.mission ? `부족 ${qty}개` : lvTail), ...tag });
+      if (bagFull && step !== STEP.trade && step !== STEP.mission) {
+        bagNote();
+        return false;
+      }
+      if (how === '낚시') return push({ ...L.fish(name), ...tag });
+      return push({ ...L.gather(name, step === STEP.trade || step === STEP.mission ? `부족 ${qty}개` : lvTail), ...tag, target: gatherTarget(qty) });
     }
     if (how === '가공') {
       const a = alterOf(name);
@@ -936,8 +996,10 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
           notes.push(`${e.name}: 도구 없음·고장`);
           tools.add(e.name);
         }
-        if (!isBlocked('gather:' + e.name) && !(gatherSet && (!g || g.toolOk === false)) && !atMax(e.name)) {
-          push({ ...(e.how === '낚시' ? L.fish(e.name) : L.gather(e.name, `레벨업: ${s.name} Lv${s.level}`)), step: STEP.level, why: why(STEP.level), skill: s.name, levelUp: true });
+        if (bagFull) bagNote();
+        else if (!isBlocked('gather:' + e.name) && !(gatherSet && (!g || g.toolOk === false)) && !atMax(e.name)) {
+          const gl = e.how === '낚시' ? L.fish(e.name) : { ...L.gather(e.name, `레벨업: ${s.name} Lv${s.level}`), target: levelGather };
+          push({ ...gl, step: STEP.level, why: why(STEP.level), skill: s.name, levelUp: true });
         }
       } else if (e.how === '요리') {
         // 교환 요리(모자란 것) → 레벨업 표 요리. 연달아 3번 한 요리·가방에 너무 많은 표 요리는 건너뜀
@@ -997,10 +1059,10 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
     return cands.length ? cands[0].name : null;
   }
   if (!prepOnly) {
-    const b = pickBase(false);
+    const b = bagFull ? null : pickBase(false);
     if (b) {
       const e = baseOf(b);
-      push({ ...L.gather(b, `최소 ${e.min} 아래: ${bag(b)}개`), step: STEP.base, why: why(STEP.base) });
+      push({ ...L.gather(b, `최소 ${e.min} 아래: ${bag(b)}개`), step: STEP.base, why: why(STEP.base), target: gatherTarget((e.max || e.min * 2) - bag(b)) });
     }
   }
 
@@ -1015,14 +1077,14 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
 
   // 방문 전 짧게 할 레벨업 채집(채집 줄이 없을 때, 실행기가 방문 시각에 멈춤: 목표 개수를 줄인 셈)
   let spare = null;
-  if (!prepOnly && read.skills.length && !lines.some((l) => l.kind === 'gather')) {
+  if (!prepOnly && !bagFull && read.skills.length && !lines.some((l) => l.kind === 'gather')) {
     const table = levelTable(settings);
     for (const s of skillOrder(read.skills, levelFirst(settings))) {
       const e = table.find((x) => x && x.skill === s.name && x.how === '채집');
       if (!e) continue;
       const g = gatherSet ? gatherSet.get(e.name) : null;
       if (isBlocked('gather:' + e.name) || (gatherSet && (!g || g.toolOk === false)) || atMax(e.name)) continue;
-      spare = { ...L.gather(e.name, `레벨업: ${s.name} Lv${s.level}`), step: STEP.level, why: why(STEP.level), skill: s.name, levelUp: true };
+      spare = { ...L.gather(e.name, `레벨업: ${s.name} Lv${s.level}`), step: STEP.level, why: why(STEP.level), skill: s.name, levelUp: true, target: levelGather };
       break;
     }
   }
@@ -1032,7 +1094,7 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
   lines.sort((a, b) => rank(a) - rank(b) || a.step - b.step || a.seq - b.seq);
   return {
     lines: lines.map(({ seq: _s, ...l }) => l), notes: [...new Set(notes)], blocks, unknown: [...unknown], manual: [...manual], buy: [...buy], tools: [...tools], levelUnknown: [...levelUnknown], levelSkipped, levelWhy,
-    visit, workshop: workshopRows(facs, visit), levelFacs: [...planLevelFacs], spare,
+    visit, workshop: workshopRows(facs, visit), levelFacs: [...planLevelFacs], spare, bagFull: bagFull ? read.bagPct : null,
   };
 }
 

@@ -22,7 +22,7 @@ import { log, pruneLogs, setSecrets } from './lib/log.mjs';
 import { makeApi } from './lib/api.mjs';
 import { startClaude, warmDown, warmUp } from './lib/claude.mjs';
 import { exactPrompt, exactSpec, sizeClass } from './lib/bundle.mjs';
-import { showToast, toastForConnector, toastForResult, toastForTool } from './lib/toast.mjs';
+import { showToast, toastForBag, toastForConnector, toastForResult, toastForTool } from './lib/toast.mjs';
 import { buildRollCall, prepNames, rollCallCommands } from './lib/rollcall.mjs';
 import {
   EXECUTE_RE, POLICY, STOP_COMMANDS, collectPrompt, connectorFromCalls, freePrompt, gatherPrompt,
@@ -31,7 +31,7 @@ import {
 import {
   ATTACK_TRIES, DEFAULT_LEVEL, isFood, blockText, buildPlan, buyList, classifyCall, defaultBase, defaultLate, execLines, keepBuy, matchCalls, refreshBuyBag,
   parseRead, planReadCommands, planText, readTargets, recipeLookupCommands, recipesFromLookup, retryFirst, snapshotOf, bagOfCall, ITEMS_CMD,
-  actionCleared, gainedOf, messageOf, usageOf, toolNameOf, stoppedBy,
+  actionCleared, gainedOf, messageOf, usageOf, toolNameOf, stoppedBy, gatherDueAt, learnGatherRate,
 } from './lib/plan.mjs';
 import { cleanShop, emptyShop, fillShop, learnDiff, learnFull, learnRead, markLevelFacs, shopFromRows, shopRows } from './lib/workshop.mjs';
 
@@ -585,6 +585,22 @@ function syncShop(force = false) {
   });
 }
 
+/** 채집 결과로 그 채집물의 개당 시간·이동 시간을 배운다(끝까지·9분·멈춤만, 공격받아 넘어진 건 빼고) */
+function learnGather(name, c, call) {
+  if (!(c.outcome === 'ok' || ['timeout', 'stopped', 'stopped_by_user', 'canceled'].includes(c.code))) return;
+  const got = gainedOf(call);
+  const sec = (call.endedAt - call.startedAt) / 1000;
+  if (!(got > 0) || !(sec > 0)) return;
+  if (!state.gatherRate || typeof state.gatherRate !== 'object') state.gatherRate = {};
+  const next = learnGatherRate(state.gatherRate[name], got, sec);
+  if (!next) return;
+  delete state.gatherRate[name];
+  state.gatherRate[name] = next; // 최근 것을 뒤로(오래된 것부터 버림)
+  const keys = Object.keys(state.gatherRate);
+  for (const k of keys.slice(0, Math.max(0, keys.length - 60))) delete state.gatherRate[k];
+  log(`  ${name} 채집 시간: ${got}개 ${Math.round(sec)}초 → 개당 ${next.per}초 · 이동 ${next.travel}초`);
+}
+
 /** 작업분 기록(기다리지 않음) */
 function recordWork(cmdId, kind, before, after) {
   if (!before || !after) {
@@ -976,6 +992,7 @@ function makePlan(read, settings, need, mode) {
   const hours = (settings.laborBlockHours || 3) * 60 * MIN;
   for (const b of plan.blocks) if (!state.blocked[b.key]) block(b.key, b.key.split(':').slice(1).join(':'), b.reason, hours);
   for (const item of plan.tools || []) needTool(item, '채집 목록에서 도구 없음·고장');
+  if (plan.bagFull != null) notify(toastForBag(plan.bagFull));
   // 레벨업 재료인데 구하는 방법을 모르는 것: 다음 묶음의 제작표 찾기에서 찾아봄(하루에 한 번)
   if (!state.lvAsked || typeof state.lvAsked !== 'object') state.lvAsked = {};
   for (const [k, at] of Object.entries(state.lvAsked)) if (!(Date.now() - at < LV_ASK_MS)) delete state.lvAsked[k];
@@ -1114,8 +1131,12 @@ async function laborBatch(settings, gameRunning) {
       : `  가공 시설 다음 방문: ${hhmm(visit.at)} (${visit.group.join(', ')})`);
   }
   if (verifyLine) log(`  가공 재료 확인: ${verifyLine.name} 넣기 바로 전후로 가방을 읽어 비교해요`);
-  const cutLine = run.find((l) => l.cutAt) || null;
-  if (cutLine) log(`  ${cutLine.text}: 가공 시설 방문(${hhmm(cutLine.cutAt)})에 맞춰 그때 멈춰요`);
+  // 채집 멈춤: 가공 시설 방문 시각(cutAt)이나 목표 개수(target, 배운 개당 시간으로 어림한 시각) 중 먼저 오는 때
+  const cutLines = run.filter((l) => l.kind === 'gather' && (l.cutAt || l.target));
+  for (const l of cutLines) {
+    const parts = [l.target ? `목표 ${l.target}개` : '', l.cutAt ? `가공 시설 방문(${hhmm(l.cutAt)})` : ''].filter(Boolean);
+    log(`  ${l.text}: ${parts.join(' 또는 ')}에 맞춰 멈춰요`);
+  }
   if (plan.notes.length) log('  참고: ' + plan.notes.slice(0, 6).join(' / '));
   if (plan.levelWhy && plan.levelWhy.length) log('  레벨업 못 한 스킬: ' + plan.levelWhy.join(' / '));
   const rest = plan.lines.filter((l) => !run.includes(l));
@@ -1130,20 +1151,29 @@ async function laborBatch(settings, gameRunning) {
   let stopWhy = null;
   // 방문 시각에 채집 멈춤: 그때 그 채집이 실행 중이면 stop_action(아직 전이면 5초마다 다시 봄)
   const cutDone = new Set();
+  const cutWhy = new Map(); // key → '방문 시각이라' | '목표 n개라'
+  const cutSent = []; // stop_action을 보낸 시각(그사이 다음 채집이 시작돼 같이 멈춘 경우를 가리려고)
   let cutTimer = null;
-  if (cutLine) {
+  if (cutLines.length) {
     const tick = () => {
       cutTimer = null;
-      if (!labor || cutDone.size || !current) return;
+      if (!labor || !current) return;
       const inf = current.handle.inflight();
-      if (inf && inf.command === cutLine.cmd) {
-        cutDone.add(cutLine.key);
-        runStopAction(`가공 시설 방문 시각(${hhmm(cutLine.cutAt)}): 채집 멈춤`).catch((e) => log('채집 멈춤 실패: ' + e.message));
-        return;
+      const l = inf ? cutLines.find((x) => x.cmd === inf.command && !cutDone.has(x.key)) : null;
+      if (l) {
+        const byTarget = l.target ? gatherDueAt(inf.startedAt, l.target, state.gatherRate && state.gatherRate[l.name]) : null;
+        const due = Math.min(l.cutAt || Infinity, byTarget ?? Infinity);
+        if (Date.now() >= due) {
+          const visit = !!l.cutAt && l.cutAt <= (byTarget ?? Infinity);
+          cutDone.add(l.key);
+          cutWhy.set(l.key, visit ? '방문 시각이라' : `목표 ${l.target}개라`);
+          cutSent.push(Date.now());
+          runStopAction(visit ? `가공 시설 방문 시각(${hhmm(l.cutAt)}): 채집 멈춤` : `${l.name} 목표 ${l.target}개: 채집 멈춤`).catch((e) => log('채집 멈춤 실패: ' + e.message));
+        }
       }
-      cutTimer = setTimeout(tick, 5000);
+      if (cutLines.some((x) => !cutDone.has(x.key))) cutTimer = setTimeout(tick, 5000);
     };
-    cutTimer = setTimeout(tick, Math.max(0, cutLine.cutAt - Date.now()));
+    cutTimer = setTimeout(tick, 5000);
   }
   // 실행이 끝나면 같은 Claude가 다음 묶음용 상태도 읽는다(Claude를 한 번만 띄워 빠르게)
   const nextList = readList(settings, need);
@@ -1211,11 +1241,14 @@ async function laborBatch(settings, gameRunning) {
       continue;
     }
     if (labor.attacks[line.key]) delete labor.attacks[line.key];
-    const stopped = stoppedBy(c, { cut: cutDone.has(line.key), quitting: !!labor.stop });
+    if (line.kind === 'gather') learnGather(line.name, c, call);
+    // 멈춤을 보낸 바로 뒤에 시작한 채집이 같이 멈췄으면 그것도 실행기가 멈춘 것으로 봄
+    const caught = line.kind === 'gather' && cutSent.some((t) => Number.isFinite(call.startedAt) && call.startedAt >= t - 1000 && call.startedAt <= t + 20_000);
+    const stopped = stoppedBy(c, { cut: cutDone.has(line.key) || caught, quitting: !!labor.stop });
     if (stopped) {
-      // 가공 시설 방문 시각·퇴근으로 멈춘 줄: 캔 만큼 한 일로 셈, 못 캤어도 막지 않음(12-16 17:52 퇴근 뒤 진정초 30분 막힘)
+      // 가공 시설 방문 시각·목표 개수·퇴근으로 멈춘 줄: 캔 만큼 한 일로 셈, 못 캤어도 막지 않음(12-16 17:52 퇴근 뒤 진정초 30분 막힘)
       const got = gainedOf(call);
-      log(`  ${line.text}: ${stopped === 'cut' ? '방문 시각이라' : '퇴근이라'} 멈춤(${got || 0}개)`);
+      log(`  ${line.text}: ${stopped === 'cut' ? cutWhy.get(line.key) || '실행기가 멈춘 채집이라' : '퇴근이라'} 멈춤(${got || 0}개)`);
       if (got > 0) {
         done.push(`${line.text}(${got}개)`);
         if (line.kind === 'gather') gathered.push(line.name);

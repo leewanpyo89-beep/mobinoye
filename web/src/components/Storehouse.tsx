@@ -116,6 +116,9 @@ export function Storehouse({
   const m = data.materials;
   const prep = data.prep;
   const bagPct = m && m.bagMax > 0 ? Math.round((m.bagWeight / m.bagMax) * 100) : null;
+  // 실행기와 같은 기준(설정 '가방 정리 기준'): 넘으면 노동이 레벨업·기본 재료 채집을 쉼
+  const bagLimit = data.settings.laborBagMax;
+  const bagFull = bagPct != null && bagPct >= bagLimit;
   const ready = m?.alteringDone ?? 0;
   const rows = prep.rows;
   const known = rows.every((r) => r.short !== null);
@@ -151,7 +154,7 @@ export function Storehouse({
         </span>
         <span className="text-[12.5px] text-[#8A8F98] tabular-nums">
           {openBuy > 0 && <span className="text-[#F59E0B] mr-2">사다 주세요 {openBuy}</span>}
-          가방 {bagPct == null ? '–' : `${bagPct}%`}
+          <span className={bagFull ? 'text-[#F87171]' : undefined}>가방 {bagPct == null ? '–' : `${bagPct}%`}</span>
         </span>
       </button>
 
@@ -229,6 +232,16 @@ export function Storehouse({
             </div>
           </div>
         </>
+      )}
+
+      {/* 가방 정리 필요 (접혀 있어도 보임): 사다 주세요 바로 위 한 줄 */}
+      {bagFull && (
+        <div className="border-b border-[#1F2229] px-4 py-2.5 flex items-baseline justify-between gap-3 text-[13px]">
+          <span className="font-semibold text-[#F87171]">가방 정리 필요</span>
+          <span className="text-[12.5px] text-[#8A8F98] tabular-nums text-right">
+            가방 {bagPct}% · {bagLimit}%부터 레벨업 채집을 쉬어요
+          </span>
+        </div>
       )}
 
       {/* 사다 주세요 (접혀 있어도 살 게 있으면 보임) */}

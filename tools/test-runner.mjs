@@ -15,11 +15,11 @@ import { resultIsError } from '../runner/lib/claude.mjs';
 import {
   alterKnown, cleanShop, durText, emptyShop, facilityTimes, fillShop, hm, learnDiff, learnFull, learnRead, levelFacsOf, markLevelFacs, shopFromRows, shopRows, visitPlan, workshopRows,
 } from '../runner/lib/workshop.mjs';
-import { toastForConnector, toastForResult, toastForTool } from '../runner/lib/toast.mjs';
+import { toastForBag, toastForConnector, toastForResult, toastForTool } from '../runner/lib/toast.mjs';
 import {
   DEFAULT_LEVEL, blockText, buildPlan, classifyCall, completedPicks, connectorCmd, defaultBase, defaultLate, execLines, matchCalls,
   parseRead, planReadCommands, planText, readTargets, recipeLookupCommands, recipesFromLookup, retryFirst, skillOrder, snapshotOf,
-  actionCleared, gainedOf, levelFirst, messageOf, usageOf, buyList, keepBuy, refreshBuyBag, BUY_KEEP_MS, isFood, bagOfCall, ITEMS_CMD, STEP, toolNameOf, stoppedBy,
+  actionCleared, gainedOf, levelFirst, messageOf, usageOf, buyList, keepBuy, refreshBuyBag, BUY_KEEP_MS, isFood, bagOfCall, ITEMS_CMD, STEP, toolNameOf, stoppedBy, gatherTarget, gatherDueAt, learnGatherRate,
 } from '../runner/lib/plan.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -293,6 +293,7 @@ eq(skillOrder(rd.skills).map((x) => x.name), ['일상 채집', '요리', '대장
 eq(skillOrder([{ name: '일상 채집', level: 5, ratio: 0 }, { name: '요리', level: 3, ratio: 0 }]).map((x) => x.name), ['요리'], '일상 채집이 더 높으면 미룸');
 
 const ST = {
+  laborBagMax: 100, // 고정 가방(92%)으로 다른 규칙을 보려고: 가방 기준은 따로 시험
   laborRecipes: [
     { name: '야채볶음', how: '요리', makes: 1, variant: null, inputs: [{ name: '감자', qty: 8 }, { name: '양파', qty: 3 }] },
     { name: '호박 수프', how: '직접', makes: 1, variant: null, inputs: [] },
@@ -668,6 +669,43 @@ eq(buildPlan({ read: rd4, settings: ST4, need: [], now: 1000 }).lines.filter((l)
   ok(pP.lines.some((l) => l.key === 'craft:가죽 갑옷 장갑S' && l.levelUp), '경갑: 가죽 갑옷 장갑S 제작(같은 묶음)');
   ok(!pP.lines.some((l) => l.key === 'craft:야채볶음'), '먼저 할 스킬이 줄을 넣었으면 요리는 안 함');
   eq(pP.levelFacs, ['금속 가공 시설']);
+}
+
+// ---------- 채집 목표·가방(19번): 채집은 모자란 양 + 여유만큼(배운 개당 시간으로 멈춤), 가방이 차면 레벨업 채집 쉼 ----------
+{
+  eq([gatherTarget(10), gatherTarget(1), gatherTarget(50), gatherTarget(80), gatherTarget(0)], [15, 6, 60, null, null], '모자란 양 + 20%(최소 5), 90개 넘으면 끝까지');
+  const r1 = learnGatherRate(null, 100, 260);
+  eq([r1.per, r1.travel, r1.n, r1.t], [2, 60, 1, 0], '많이 캔 결과로 개당 시간: (260 − 이동 60) / 100');
+  const r2 = learnGatherRate(r1, 10, 140);
+  eq([r2.per, r2.travel, r2.t], [2, 120, 1], '적게 캔 결과로 이동 시간: 140 − 10 × 2');
+  eq(learnGatherRate(r2, 100, 420).per, 2.4, '지수 평균: 2 × 0.6 + 3 × 0.4');
+  eq(learnGatherRate(r1, 0, 100), r1, '못 캤으면 그대로');
+  eq(gatherDueAt(1000, 15, null), 1000 + (60 + 15 * 4) * 1000, '처음: 이동 60초 + 15 × 4초');
+  eq(gatherDueAt(1000, 15, r2), 1000 + (120 + 30) * 1000);
+  eq(gatherDueAt(1000, null, r2), null);
+  // 계획: 교환 부족 채집은 부족 + 여유, 채집 스킬 레벨업은 설정 개수(기본 30)
+  const gG = [...rd.gather.filter((g) => g.name !== '초파리'), { name: '초파리', toolOk: true }];
+  const rdG = { ...rd2, skills: [{ name: '곤충 채집', level: 20, ratio: 0.1 }], missions: [], works: [], completed: [], alter: [], uses: {}, bagPct: 60 };
+  const SG = { ...ST, laborBagMax: 85, laborLevelFirst: '' };
+  const needG = [{ name: '감자', need: (rdG.bag.감자 || 0) + 10 }];
+  const pG = buildPlan({ read: rdG, settings: SG, need: needG, gatherable: gG, now: 1000 });
+  const potato = pG.lines.find((l) => l.key === 'gather:감자');
+  eq([potato.text, potato.target], ['감자 채집 (부족 10개)', 15]);
+  eq(pG.lines.find((l) => l.key === 'gather:초파리').target, 30);
+  eq(buildPlan({ read: rdG, settings: { ...SG, laborLevelGather: 12 }, need: needG, gatherable: gG, now: 1000 }).lines.find((l) => l.key === 'gather:초파리').target, 12);
+  eq(pG.bagFull, null);
+  // 가방 85% 이상: 레벨업 채집은 쉬고 교환 부족분만, 알림용 bagFull
+  const pF = buildPlan({ read: { ...rdG, bagPct: 88 }, settings: SG, need: needG, gatherable: gG, now: 1000 });
+  ok(pF.lines.some((l) => l.key === 'gather:감자'), '교환 부족분은 캠');
+  ok(!pF.lines.some((l) => l.key === 'gather:초파리'), '레벨업 채집은 쉼');
+  eq(pF.bagFull, 88);
+  ok(pF.notes.includes('가방 88%: 레벨업·기본 재료 채집은 쉬어요(가방 정리 필요)'));
+  eq(pF.spare, null, '방문 전 짧은 레벨업 채집도 쉼');
+  eq(buildPlan({ read: { ...rdG, bagPct: 88 }, settings: { ...SG, laborBagMax: 95 }, need: needG, gatherable: gG, now: 1000 }).bagFull, null, '기준은 설정');
+  eq(buildPlan({ read: { ...rdG, bagPct: null }, settings: SG, need: needG, gatherable: gG, now: 1000 }).bagFull, null, '가방을 못 읽었으면 모름');
+  const tb = toastForBag(88);
+  eq([tb.title, tb.key, tb.repeatMs], ['가방 정리 필요', 'bag-full', 6 * 3_600_000]);
+  ok(tb.body.includes('88%'));
 }
 
 // ---------- 멈춰서 끝난 줄(16번): 방문 시각·퇴근으로 멈춘 건 막지 않음 ----------

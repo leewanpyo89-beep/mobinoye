@@ -200,6 +200,8 @@ let settings: Settings = {
   modelChat: '',
   laborBlockHours: 3,
   laborLevelKeep: 20,
+  laborBagMax: 85,
+  laborLevelGather: 30,
   laborUnitMin: 20,
   laborFishMin: 10,
   laborLevelFirst: '중갑 제작, 경갑 제작',

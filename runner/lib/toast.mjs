@@ -82,6 +82,16 @@ export function toastForTool(tool, item) {
   };
 }
 
+/** 가방이 차서 레벨업 채집을 쉼: 6시간에 한 번 */
+export function toastForBag(pct) {
+  return {
+    title: '가방 정리 필요',
+    body: `가방 ${pct}%: 레벨업·기본 재료 채집을 쉬고 교환 부족분만 캐요. 가방을 정리해 주세요.`,
+    key: 'bag-full',
+    repeatMs: 6 * 3_600_000,
+  };
+}
+
 const KIND_LABEL = { 점호: '점호', 노동: '노동', 준비: '교환 준비', 퇴근: '퇴근', 수거: '가공품 수거', 채집: '채집', 자유: '명령창', 팝업확인: '팝업 확인' };
 
 /**

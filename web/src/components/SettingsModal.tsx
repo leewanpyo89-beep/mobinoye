@@ -34,6 +34,8 @@ type NumKey =
   | 'laborBlockHours'
   | 'laborUnitMin'
   | 'laborLevelKeep'
+  | 'laborBagMax'
+  | 'laborLevelGather'
   | 'laborFishMin';
 
 const NUM_KEYS: NumKey[] = [
@@ -50,6 +52,8 @@ const NUM_KEYS: NumKey[] = [
   'laborBlockHours',
   'laborUnitMin',
   'laborLevelKeep',
+  'laborBagMax',
+  'laborLevelGather',
   'laborFishMin',
 ];
 
@@ -68,6 +72,8 @@ const NUM_RULE: Record<NumKey, { label: string; max: number; min?: number }> = {
   laborBlockHours: { label: '막힌 일 쉬는 시간', max: 48, min: 1 },
   laborUnitMin: { label: '노동 한 단위', max: 120, min: 5 },
   laborLevelKeep: { label: '레벨업 결과물 최대', max: 999, min: 1 },
+  laborBagMax: { label: '가방 정리 기준', max: 100, min: 50 },
+  laborLevelGather: { label: '레벨업 채집 개수', max: 100, min: 5 },
   laborFishMin: { label: '자동 낚시 시간', max: 60, min: 1 },
 };
 
@@ -490,6 +496,8 @@ export function SettingsModal({
               <NumField id="st-lbh" label="막힌 일 쉬는 시간" suffix="시간" value={nums.laborBlockHours} onChange={setNum('laborBlockHours')} />
               <NumField id="st-lum" label="노동 한 단위" suffix="분" value={nums.laborUnitMin} onChange={setNum('laborUnitMin')} />
               <NumField id="st-llk" label="레벨업 결과물 최대" suffix="개" value={nums.laborLevelKeep} onChange={setNum('laborLevelKeep')} />
+              <NumField id="st-lbm" label="가방 정리 기준" suffix="%" value={nums.laborBagMax} onChange={setNum('laborBagMax')} />
+              <NumField id="st-llg" label="레벨업 채집 개수" suffix="개" value={nums.laborLevelGather} onChange={setNum('laborLevelGather')} />
               <NumField id="st-lfm" label="자동 낚시 시간" suffix="분" value={nums.laborFishMin} onChange={setNum('laborFishMin')} />
             </div>
           </Section>

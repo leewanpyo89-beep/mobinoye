@@ -33,6 +33,8 @@ function settingDefs_() {
     { key: 'modelChat', type: 'model', def: 'sonnet', max: 64, label: '명령창 모델', desc: '실행기 모델: 명령창' },
     { key: 'laborBlockHours', type: 'int', def: 3, min: 1, max: 48, label: '막힌 일 쉬는 시간(시간)', desc: '노동: 레벨·시설·도구·레시피로 막힌 일을 쉬는 시간' },
     { key: 'laborLevelKeep', type: 'int', def: 20, min: 1, max: 999, label: '레벨업 결과물 최대(개)', desc: '노동: 레벨업으로 만든 것이 가방에 이보다 많으면(이번 주 교환에 쓸 양은 빼고) 그 레시피는 쉼' },
+    { key: 'laborBagMax', type: 'int', def: 85, min: 50, max: 100, label: '가방 정리 기준(%)', desc: '노동: 가방이 이만큼 차면 레벨업·기본 재료 채집은 쉬고(교환 부족분만 캠) 앱·PC에 가방 정리 필요를 알려요' },
+    { key: 'laborLevelGather', type: 'int', def: 30, min: 5, max: 100, label: '레벨업 채집 개수(개)', desc: '노동: 채집 스킬 레벨업으로 한 번에 캘 개수(그만큼 캤을 즈음 멈춤)' },
     { key: 'laborUnitMin', type: 'int', def: 20, min: 5, max: 120, label: '노동 한 단위(분)', desc: '노동: 가공 시설 작업이 이보다 짧으면 다 끝난 뒤 들르고, 길면 마지막 작업이 시작할 때 들러요' },
     { key: 'laborFishMin', type: 'int', def: 10, min: 1, max: 60, label: '자동 낚시 시간(분)', desc: '노동: 자동 낚시를 켜고 기다리는 시간' },
     { key: 'laborLevelFirst', type: 'text', def: '중갑 제작, 경갑 제작', max: 100, label: '레벨업 먼저 할 스킬', desc: "노동: 레벨업을 먼저 할 생활 스킬(쉼표로, 앞쪽부터). 그다음은 레벨 낮은 순. '없음'이면 레벨 낮은 순만" },
