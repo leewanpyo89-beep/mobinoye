@@ -8,6 +8,9 @@ import { errorText, pairStart } from '../lib/api';
 import { maskApiUrl, maskToken } from '../lib/connect';
 import { splitRemaining } from '../lib/period';
 import { baseToText, lateToText, levelToText, parseBase, parseLate, parseLevel, parseRecipes, recipesToText } from '../lib/laborText';
+
+/** 레벨업 먼저 할 스킬: 서버의 '없음'은 빈칸으로 보여줌 */
+const firstOf = (v: string) => (v === '없음' ? '' : v || '');
 import type { Conn } from '../lib/storage';
 import type { Settings } from '../lib/types';
 import { ModalFrame } from './ModalFrame';
@@ -259,6 +262,7 @@ export function SettingsModal({
   const [baseText, setBaseText] = useState(() => baseToText(settings.laborBase));
   const [lateText, setLateText] = useState(() => lateToText(settings.laborLate));
   const [levelText, setLevelText] = useState(() => levelToText(settings.laborLevel));
+  const [levelFirst, setLevelFirst] = useState(() => firstOf(settings.laborLevelFirst));
   const [err, setErr] = useState('');
   const [saving, setSaving] = useState(false);
   const [confirmOff, setConfirmOff] = useState(false);
@@ -296,6 +300,8 @@ export function SettingsModal({
       }
       patch.remoteUrl = url;
     }
+    const lf = levelFirst.trim();
+    if (lf !== firstOf(base.laborLevelFirst).trim()) patch.laborLevelFirst = lf || '없음';
     for (const k of NUM_KEYS) {
       const raw = nums[k].trim();
       const n = Number(raw);
@@ -442,12 +448,27 @@ export function SettingsModal({
             <ListField
               id="st-llvl"
               label="레벨업 표"
-              hint="스킬 | 방법 | 대상 | 횟수. 가장 낮은 스킬부터 이 작업을 해요."
+              hint="스킬 | 방법 | 대상 | 횟수. '먼저 할 스킬' 다음엔 가장 낮은 스킬부터 이 작업을 해요."
               value={levelText}
               onChange={setLevelText}
               rows={5}
               placeholder={'요리 | 요리 | 야채볶음 | 2\n목공 | 제작 | 라이트 크로스보우S | 3'}
             />
+            <div>
+              <label htmlFor="st-lfirst" className="block text-[12.5px] text-[#8A8F98] mb-1.5">
+                레벨업 먼저 할 스킬
+              </label>
+              <input
+                id="st-lfirst"
+                type="text"
+                maxLength={100}
+                value={levelFirst}
+                onChange={(e) => setLevelFirst(e.target.value)}
+                placeholder="예) 중갑 제작, 경갑 제작"
+                className={INPUT}
+              />
+              <p className="mt-1 text-[11.5px] text-[#8A8F98]">쉼표로, 앞쪽부터 해요. 그다음은 레벨 낮은 순이에요. 비우면 레벨 낮은 순만.</p>
+            </div>
             <div className="grid grid-cols-2 gap-3">
               <NumField id="st-lbh" label="막힌 일 쉬는 시간" suffix="시간" value={nums.laborBlockHours} onChange={setNum('laborBlockHours')} />
               <NumField id="st-lfm" label="자동 낚시 시간" suffix="분" value={nums.laborFishMin} onChange={setNum('laborFishMin')} />

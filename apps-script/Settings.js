@@ -33,6 +33,7 @@ function settingDefs_() {
     { key: 'modelChat', type: 'model', def: 'sonnet', max: 64, label: '명령창 모델', desc: '실행기 모델: 명령창' },
     { key: 'laborBlockHours', type: 'int', def: 3, min: 1, max: 48, label: '막힌 일 쉬는 시간(시간)', desc: '노동: 레벨·시설·도구·레시피로 막힌 일을 쉬는 시간' },
     { key: 'laborFishMin', type: 'int', def: 10, min: 1, max: 60, label: '자동 낚시 시간(분)', desc: '노동: 자동 낚시를 켜고 기다리는 시간' },
+    { key: 'laborLevelFirst', type: 'text', def: '중갑 제작, 경갑 제작', max: 100, label: '레벨업 먼저 할 스킬', desc: "노동: 레벨업을 먼저 할 생활 스킬(쉼표로, 앞쪽부터). 그다음은 레벨 낮은 순. '없음'이면 레벨 낮은 순만" },
     { key: 'laborRecipes', type: 'json', def: [], max: 80, label: '교환 물품 제작표', desc: '노동: 물품 → 방법(요리/제작/가공/채집/낚시/직접) → 재료 (JSON)' },
     { key: 'laborBase', type: 'json', def: [], max: 40, label: '기본 재료 보유량', desc: '노동: 기본 재료 최소·최대 보유량 (JSON)' },
     { key: 'laborLate', type: 'json', def: [], max: 60, label: '후반 재료 목표', desc: '노동: 후반 재료(가공품) 목표 수량 (JSON)' },

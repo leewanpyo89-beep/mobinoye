@@ -23,6 +23,7 @@ export function normalizeDashboard(d: Dashboard): Dashboard {
     ...d.settings,
     laborBlockHours: Number.isFinite(d.settings?.laborBlockHours) ? d.settings.laborBlockHours : 3,
     laborFishMin: Number.isFinite(d.settings?.laborFishMin) ? d.settings.laborFishMin : 10,
+    laborLevelFirst: typeof d.settings?.laborLevelFirst === 'string' && d.settings.laborLevelFirst ? d.settings.laborLevelFirst : '중갑 제작, 경갑 제작',
     laborRecipes: arr(d.settings?.laborRecipes),
     laborBase: arr(d.settings?.laborBase),
     laborLate: arr(d.settings?.laborLate),

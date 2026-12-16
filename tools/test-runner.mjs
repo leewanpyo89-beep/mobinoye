@@ -16,7 +16,7 @@ import { toastForConnector, toastForResult } from '../runner/lib/toast.mjs';
 import {
   DEFAULT_LEVEL, blockText, buildPlan, classifyCall, completedPicks, connectorCmd, defaultBase, defaultLate, execLines, matchCalls,
   parseRead, planReadCommands, planText, readTargets, recipeLookupCommands, recipesFromLookup, retryFirst, skillOrder, snapshotOf,
-  actionCleared, gainedOf, messageOf, usageOf,
+  actionCleared, gainedOf, levelFirst, messageOf, usageOf,
 } from '../runner/lib/plan.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -339,6 +339,52 @@ eq(JSON.parse(dec(cook.cmd)), { displayName: '야채볶음', craftCount: 2 });
 // 레벨업 요리는 교환 몫(감자 16·양파 6)을 뺀 나머지로: 감자 30-16=14 → 1번만 가능한데 표는 2번 → 감자 채집
 eq(plan2.lines.filter((l) => l.key === 'craft:야채볶음').length, 1, '교환용 몫은 레벨업에 안 씀');
 ok(plan2.lines.some((l) => l.key === 'gather:감자' && l.step === 6), '레벨업 재료 부족 → 채집');
+
+// 레벨업 규칙: 먼저 할 스킬(기본 중갑·경갑) → 레벨 낮은 순. 재료가 없으면 넘어가지 않고 재료부터(교환용 몫은 따로 더 만듦).
+// 같은 레벨업 제작은 연달아 3번까지. 레벨업 줄에는 '(레벨업: 스킬 LvN)', 그 재료 줄에는 '(레벨업 재료: 스킬)'
+const SK = [{ name: '요리', level: 3, ratio: 0.1 }, { name: '중갑 제작', level: 10, ratio: 0.2 }, { name: '경갑 제작', level: 12, ratio: 0.5 }];
+eq(skillOrder(SK, levelFirst({})).map((x) => x.name), ['중갑 제작', '경갑 제작', '요리'], '설정이 없으면 중갑·경갑 먼저');
+eq(skillOrder(SK, levelFirst({ laborLevelFirst: '경갑 제작' })).map((x) => x.name), ['경갑 제작', '요리', '중갑 제작'], '설정 순서 다음은 레벨 낮은 순');
+eq(skillOrder(SK, levelFirst({ laborLevelFirst: '' })).map((x) => x.name), ['요리', '중갑 제작', '경갑 제작'], '빈 글이면 레벨 낮은 순만');
+eq(levelFirst({ laborLevelFirst: ' 중갑 제작 ,경갑 제작，중갑 제작\n' }), ['중갑 제작', '경갑 제작'], '쉼표·줄바꿈, 같은 이름은 한 번');
+eq(levelFirst({ laborLevelFirst: '없음' }), [], "'없음'이면 먼저 할 스킬 없음");
+eq(skillOrder([{ name: '중갑 제작', level: 50, ratio: null }, ...SK.slice(0, 1)], ['중갑 제작']).map((x) => x.name), ['요리'], '만렙이면 먼저 할 스킬이어도 뺌');
+const tgL = readTargets(ST, [], SK);
+ok(tgL.craftNames.includes('사슬 갑옷 장갑S') && tgL.craftNames.includes('가죽 갑옷 장갑S') && tgL.craftNames.includes('야채볶음'), '먼저 할 스킬 레시피는 늘 봄');
+const ARMOR = { name: '사슬 갑옷 장갑S', variant: null, ok: false, reason: 'not_enough_ingredient', makes: 1, inputs: [{ name: '합금강괴', qty: 2 }, { name: '가죽', qty: 1 }] };
+const rdL = {
+  ...rd2, skills: SK, completed: [], missions: [],
+  bag: { ...rd2.bag, 합금강괴: 0, 가죽: 3, 강철괴: 12, 감자: 40, 양파: 30 },
+  alter: [{ name: '합금강괴', ok: true, makes: 3, reason: '', missing: [] }, { name: '강철괴', ok: true, makes: 3, reason: '', missing: [] }],
+  uses: { 강철괴: ['합금강괴'] },
+  craft: { ...rd2.craft, '사슬 갑옷 장갑S': [ARMOR] },
+};
+// 합금강괴가 없고, 합금강괴 가공은 교환용 강철괴(10개)를 쓸 수 있음 → 요리로 넘어가지 않고 강철괴를 따로 더 만듦(교환 10 + 여유 30 − 12 = 28개)
+const pL = buildPlan({ read: rdL, settings: ST, need: [{ name: '강철괴', need: 10 }], gatherable: rd.gather, now: 1000 });
+eq(pL.lines.filter((l) => l.key === 'alter:강철괴').length, 3, '강철괴 가공 3번(한 목록 최대)');
+eq(pL.lines.find((l) => l.key === 'alter:강철괴').text, '강철괴 가공 넣기 (레벨업 재료: 중갑 제작)');
+eq(pL.lines.find((l) => l.key === 'alter:강철괴').step, 6);
+ok(!pL.lines.some((l) => l.key === 'alter:합금강괴'), '교환용 몫이 모자라는 동안 합금강괴 가공은 안 함');
+ok(!pL.lines.some((l) => l.key === 'craft:야채볶음'), '재료가 없다고 요리로 넘어가지 않음');
+ok(pL.notes.includes('합금강괴: 강철괴는 교환용이라 강철괴부터 따로 더 만들어요'));
+// 재료가 있으면 레벨업 제작, 줄에 이유
+const bagOk = { ...rdL.bag, 합금강괴: 6 };
+const pL2 = buildPlan({ read: { ...rdL, bag: bagOk }, settings: ST, need: [], gatherable: rd.gather, now: 1000 });
+const armor = pL2.lines.find((l) => l.key === 'craft:사슬 갑옷 장갑S');
+eq(armor.text, '사슬 갑옷 장갑S 3개 제작 (레벨업: 중갑 제작 Lv10)');
+eq([armor.levelUp, armor.step], [true, 6]);
+// 같은 레벨업 제작을 연달아 3번 했으면 다음 스킬(경갑은 레시피를 몰라서 못 함 → 요리)
+const A3 = ['craft:사슬 갑옷 장갑S', 'craft:사슬 갑옷 장갑S', 'craft:사슬 갑옷 장갑S'];
+const pL3 = buildPlan({ read: { ...rdL, bag: bagOk }, settings: ST, need: [], gatherable: rd.gather, now: 1000, levelLog: A3 });
+ok(!pL3.lines.some((l) => l.key === 'craft:사슬 갑옷 장갑S'), '같은 레벨업 제작은 연달아 3번까지');
+eq(pL3.lines.find((l) => l.levelUp).text, '야채볶음 2개 요리 (레벨업: 요리 Lv3)', '요리 줄에도 이유');
+eq(pL3.levelSkipped, false);
+ok(buildPlan({ read: { ...rdL, bag: bagOk }, settings: ST, need: [], now: 1000, levelLog: A3.slice(1) }).lines.some((l) => l.key === 'craft:사슬 갑옷 장갑S'), '2번까지는 계속');
+ok(buildPlan({ read: { ...rdL, bag: bagOk }, settings: ST, need: [], now: 1000, levelLog: [...A3, ''] }).lines.some((l) => l.key === 'craft:사슬 갑옷 장갑S'), '한 번 쉬었으면 다시');
+const pL5 = buildPlan({ read: { ...rdL, skills: [SK[1]], bag: bagOk }, settings: ST, need: [], now: 1000, levelLog: A3 });
+eq([pL5.levelSkipped, pL5.lines.some((l) => l.levelUp)], [true, false], '다른 레벨업이 없으면 이번엔 쉬고 다음엔 다시');
+// 설정을 비우면 예전처럼 레벨 낮은 순(요리 먼저)
+eq(buildPlan({ read: { ...rdL, bag: bagOk }, settings: { ...ST, laborLevelFirst: '' }, need: [], now: 1000 }).lines.find((l) => l.levelUp).key, 'craft:야채볶음');
 
 // 준비 모드: ①과 ③만
 const plan3 = buildPlan({ read: rd, settings: ST, need: NEED, mode: '준비', gatherable: rd.gather, now: 1000 });

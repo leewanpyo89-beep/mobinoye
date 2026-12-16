@@ -249,7 +249,7 @@ function kstNow() {
 
 let api;
 let lastSettings = {};
-let labor = null; // { cmd, mode, batch, history, idle, stop, first, last, waitUntil, pending, gatherLog, fishing, readFails, attacks, retryFirst, popupRetryAt, restUntil, restText, timeouts, noCalls, idleLines }
+let labor = null; // { cmd, mode, batch, history, idle, stop, first, last, waitUntil, pending, gatherLog, fishing, readFails, attacks, retryFirst, popupRetryAt, restUntil, restText, timeouts, noCalls, idleLines, levelLog }
 let lastPrep = null; // 서버가 준 교환 준비물 { names, need }
 let current = null; // { kind, cmdId, handle, stopping }
 
@@ -811,7 +811,7 @@ function makePlan(read, settings, need, mode) {
   for (const [k, v] of Object.entries(state.blocked)) blockedMap[k] = v;
   const plan = buildPlan({
     read, settings, need, mode, blocked: blockedMap, now: Date.now(),
-    gatherLog: labor ? labor.gatherLog : [], fishing: labor ? labor.fishing : null,
+    gatherLog: labor ? labor.gatherLog : [], fishing: labor ? labor.fishing : null, levelLog: labor ? labor.levelLog || [] : [],
     gatherable: read.gather || (state.gatherList && state.gatherList.items) || null,
   });
   const hours = (settings.laborBlockHours || 3) * 60 * MIN;
@@ -882,6 +882,8 @@ async function laborBatch(settings, gameRunning) {
     return endLabor('완료', need.length ? '완료: 교환 준비 끝(부족한 게 없어요)' : '완료: 이번 기간에 준비할 교환 재료가 없어요');
   }
   const plan = makePlan(read, settings, need, mode);
+  // 같은 레벨업 제작을 연달아 해서 이번엔 레벨업이 없으면, 한 번 쉰 것으로 쳐서 다음엔 다시 할 수 있게
+  if (plan.levelSkipped) labor.levelLog = [...labor.levelLog, ''].slice(-6);
   // 지난 묶음에서 공격받아 넘어진 채집은 이번 묶음에서 먼저 다시
   if (labor.retryFirst) {
     plan.lines = retryFirst(plan.lines, labor.retryFirst);
@@ -968,6 +970,7 @@ async function laborBatch(settings, gameRunning) {
         log(`  ${line.text}: ${why}(${got}개)`);
         done.push(`${line.text}(${got}개)`);
         if (line.kind === 'gather') gathered.push(line.name);
+        if (line.levelUp) labor.levelLog = [...labor.levelLog, line.key].slice(-6);
         continue;
       }
       if (line.kind === 'collect') {
@@ -993,6 +996,7 @@ async function laborBatch(settings, gameRunning) {
     }
     done.push(line.text);
     if (line.kind === 'gather') gathered.push(line.name);
+    if (line.levelUp) labor.levelLog = [...labor.levelLog, line.key].slice(-6); // 같은 레벨업 제작 연달아 막기용
     if (line.kind === 'stop') labor.fishing = null;
     if (line.kind === 'fish') {
       labor.fishing = line.name;
@@ -1110,7 +1114,7 @@ async function execute(cmd, settings, memos, gameRunning) {
       await sendResult(cmd.id, '실패', pre);
       return;
     }
-    labor = { cmd, mode: cmd.kind, batch: 0, history: [], idle: 0, stop: false, first: null, last: null, waitUntil: 0, pending: null, gatherLog: [], fishing: null, readFails: 0, attacks: {}, retryFirst: null, popupRetryAt: 0, restUntil: 0, restText: '', timeouts: {}, noCalls: 0, idleLines: {} };
+    labor = { cmd, mode: cmd.kind, batch: 0, history: [], idle: 0, stop: false, first: null, last: null, waitUntil: 0, pending: null, gatherLog: [], fishing: null, readFails: 0, attacks: {}, retryFirst: null, popupRetryAt: 0, restUntil: 0, restText: '', timeouts: {}, noCalls: 0, idleLines: {}, levelLog: [] };
     log(cmd.kind === '노동' ? '노동 시작: 묶음으로 계속 돌려요(퇴근할 때까지)' : '교환 준비 시작: 부족분을 다 채우거나 퇴근할 때까지');
     return;
   }

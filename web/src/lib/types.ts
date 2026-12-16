@@ -144,6 +144,7 @@ export interface Settings {
   laborBlockHours: number;
   /** 노동: 자동 낚시를 켜고 기다리는 시간(분) */
   laborFishMin: number;
+  laborLevelFirst: string;
   /** 교환 물품 제작표 */
   laborRecipes: LaborRecipe[];
   /** 기본 재료 최소·최대 보유량 */

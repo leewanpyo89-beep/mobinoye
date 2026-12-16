@@ -439,7 +439,7 @@ test('setup: 탭 8개·머리글·처음 항목 9개, 두 번 실행해도 그�
   const first = s.setup();
   eq(first.renamedFirstSheet, true);
   eq(first.itemsSeeded, 9);
-  eq(first.settingsAdded, 27);
+  eq(first.settingsAdded, 28);
   eq(first.pcKeysAdded, 15);
   eq(first.tokenSet, true);
   const names = s.state.ss.getSheets().map((x) => x.getName());
@@ -465,7 +465,7 @@ test('setup: 탭 8개·머리글·처음 항목 9개, 두 번 실행해도 그�
     'shop:connor_fineplus', '', 'mission:weekly', 'growth:abyss', 'growth:raid']);
   eq(items[5]['구분'], '직접');
   eq(new Set(items.map((r) => r.id)).size, 9);
-  eq(s.rows('설정').length, 27);
+  eq(s.rows('설정').length, 28);
   ok(s.rows('설정').every((r) => r['설명']), '설정 설명');
   eq(s.rows('설정').find((r) => r['키'] === 'popupLimitMin')['값'], '60');
   eq(s.rows('PC상태').map((r) => r['키']), ['마지막보고', '게임실행', '커넥터상태', '현재작업id', '진행도', '마지막점호',
@@ -477,7 +477,7 @@ test('setup: 탭 8개·머리글·처음 항목 9개, 두 번 실행해도 그�
   eq(second, { tabsCreated: [], renamedFirstSheet: false, itemsSeeded: 0, settingsAdded: 0, pcKeysAdded: 0, tokenSet: true });
   eq(s.state.ss.getSheets().length, 8);
   eq(s.rows('항목').length, 9);
-  eq(s.rows('설정').length, 27);
+  eq(s.rows('설정').length, 28);
   eq(s.rows('PC상태').length, 15);
   eq(s.headers('항목').length, 11);
 
@@ -534,7 +534,7 @@ test('dashboard: 모양과 기본값', () => {
     popupLimitMin: 60, tracyHideLimit: 10, tracyHideLogs: 1, tracyFineLimit: 10, tracyFineLogs: 10, malcolmQty: 30,
     malcolmGold: 7500, connorQty: 30, connorGold: 18000, goldTolerance: 5000, nameLogs: '통나무', nameHide: '생가죽',
     nameFineHide: '상급 생가죽', nameFineHidePlus: '상급 생가죽+', modelRollCall: 'haiku', modelCollect: 'haiku',
-    modelLabor: 'haiku', modelChat: 'sonnet', laborBlockHours: 3, laborFishMin: 10,
+    modelLabor: 'haiku', modelChat: 'sonnet', laborBlockHours: 3, laborFishMin: 10, laborLevelFirst: '중갑 제작, 경갑 제작',
     laborRecipes: [], laborBase: [], laborLate: [], laborLevel: [],
   });
 });
@@ -929,8 +929,12 @@ test('settingsSave: 아는 키만, 숫자 변환, https만', () => {
   ok(!('hacker' in r));
   ok(!s.rows('설정').some((x) => x['키'] === 'hacker'), '모르는 키는 시트에도 안 씀');
   eq(s.rows('설정').find((x) => x['키'] === 'popupLimitMin')['값'], '40', '시트에는 글자로');
-  eq(s.rows('설정').length, 27);
+  eq(s.rows('설정').length, 28);
   eq(good(s.api('dashboard')).settings.popupLimitMin, 40);
+  // 레벨업 먼저 할 스킬: 글자 그대로, 빈 글은 안 됨('없음'으로 끔)
+  eq(good(s.api('settingsSave', { settings: { laborLevelFirst: '경갑 제작' } })).settings.laborLevelFirst, '경갑 제작');
+  eq(good(s.api('settingsSave', { settings: { laborLevelFirst: '없음' } })).settings.laborLevelFirst, '없음');
+  eq(s.api('settingsSave', { settings: { laborLevelFirst: '' } }).error, 'bad_request');
 
   const okUrl = good(s.api('settingsSave', { settings: { remoteUrl: 'https://example.com/remote?a=1' } })).settings;
   eq(okUrl.remoteUrl, 'https://example.com/remote?a=1');

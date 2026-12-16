@@ -188,6 +188,7 @@ let settings: Settings = {
   modelChat: '',
   laborBlockHours: 3,
   laborFishMin: 10,
+  laborLevelFirst: '중갑 제작, 경갑 제작',
   laborRecipes: [
     { name: '야채볶음', how: '요리', makes: 1, variant: null, inputs: [{ name: '감자', qty: 8 }, { name: '양파', qty: 3 }, { name: '양배추', qty: 6 }, { name: '허브', qty: 2 }] },
     { name: '강철괴', how: '가공', makes: 3, variant: null, inputs: [{ name: '철괴', qty: 3 }] },

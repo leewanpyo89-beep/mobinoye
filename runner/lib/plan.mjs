@@ -2,7 +2,7 @@
 // - 할 일은 코드가 정한다: 묶음마다 게임 상태(가방·가공 현황·미션·스킬)를 읽고, 설정(제작표·기본 재료·후반 재료·레벨업 표)과
 //   곳간의 교환 준비물 필요 수로 '할 일 목록'을 순서대로 만든다. Claude는 목록의 커넥터 명령을 글자 그대로 실행만 한다.
 // - 순서: ① 가공 시설(끝난 것 받기, 빈자리 채우기: 교환 → 후반 재료 → 레벨업) ② 미션 ③ 교환 물품 부족분
-//         ④ 기본 재료 최소 보유량 ⑤ 후반 재료 목표 ⑥ 가장 낮은 생활 스킬 레벨업
+//         ④ 기본 재료 최소 보유량 ⑤ 후반 재료 목표 ⑥ 레벨업(먼저 할 스킬 → 레벨 낮은 순, 재료가 없으면 재료부터)
 // - 가방 개수만 센다(창고는 없는 셈). 교환용으로 잡아둔 몫은 다른 제작·가공·레벨업에 쓰지 않는다.
 // - 막힌 일(레벨·시설·도구·레시피)은 몇 시간 쉬고, 재료가 모자라면 그 재료 구하기를 앞에 끼워 넣는다.
 import { CLI } from './config.mjs';
@@ -30,6 +30,10 @@ const LATE_METALS = ['특수강괴', '은합금괴', '운철괴', '백금강괴'
 export const RESERVE_MARGIN = 30;
 const MAX_CRAFT_COUNT = 20;
 const MAX_ALTER_SAME = 3; // 같은 가공은 한 목록에 최대 3번(여러 후반 재료가 같은 재료를 원해도)
+const MAX_DEPTH = 5; // 재료의 재료로 내려가는 깊이(제작 → 가공 → 교환용 재료 더 만들기 → 가공 → 채집)
+export const LEVEL_STREAK_MAX = 3; // 같은 레벨업 제작은 연달아 이만큼까지
+/** 레벨업을 먼저 할 스킬 기본값(설정 laborLevelFirst, 쉼표로 앞쪽부터) */
+export const DEFAULT_LEVEL_FIRST = '중갑 제작, 경갑 제작';
 
 /** 레벨업 표 기본값 (설정에서 고칠 수 있음) */
 export const DEFAULT_LEVEL = [
@@ -229,7 +233,9 @@ export function readTargets(settings, need, skills) {
     if (row && (row.how === '요리' || row.how === '제작')) craftNames.push(r.name);
   }
   const level = levelTable(settings);
-  const order = skills && skills.length ? skillOrder(skills).slice(0, 3).map((s) => s.name) : null;
+  const first = levelFirst(settings);
+  // 먼저 할 스킬 + 레벨 낮은 스킬 몇 개(재료가 없어도 넘어가지 않으니 먼저 할 스킬 레시피는 늘 봄)
+  const order = skills && skills.length ? skillOrder(skills, first).slice(0, first.length + 3).map((s) => s.name) : null;
   for (const e of level) {
     if (e.how !== '요리' && e.how !== '제작') continue;
     if (order && !order.includes(e.skill)) continue;
@@ -252,15 +258,25 @@ function levelTable(settings) {
   const t = Array.isArray(settings && settings.laborLevel) ? settings.laborLevel : [];
   return t.length ? t : DEFAULT_LEVEL;
 }
+/** 레벨업을 먼저 할 스킬 이름들(설정 순서). 설정이 없으면 기본값, '없음'·빈 글이면 없음 */
+export function levelFirst(settings) {
+  const v = settings && typeof settings.laborLevelFirst === 'string' ? settings.laborLevelFirst : DEFAULT_LEVEL_FIRST;
+  return [...new Set(v.split(/[,，\n]/).map((x) => x.trim()).filter((x) => x && x !== '없음'))];
+}
 
-/** 레벨업 순서: 레벨 낮은 순(같으면 경험치 비율 낮은 순). 연금술·아르바이트·만렙은 빼고, 일상 채집·추수·호미질은 나머지 스킬이 모두 더 높아진 뒤에만. */
-export function skillOrder(skills) {
+/**
+ * 레벨업 순서: 먼저 할 스킬(first, 설정 순서) → 나머지는 레벨 낮은 순(같으면 경험치 비율 낮은 순).
+ * 연금술·아르바이트·만렙은 빼고, 일상 채집·추수·호미질은 나머지 스킬이 모두 더 높아진 뒤에만.
+ */
+export function skillOrder(skills, first = []) {
   const live = skills.filter((s) => !SKIP_SKILLS.has(s.name) && s.ratio !== null);
-  const main = live.filter((s) => !LATER_SKILLS.has(s.name));
+  const pri = first.map((n) => live.find((s) => s.name === n)).filter(Boolean);
+  const rest = live.filter((s) => !first.includes(s.name));
+  const main = rest.filter((s) => !LATER_SKILLS.has(s.name));
   const minMain = main.length ? Math.min(...main.map((s) => s.level)) : Infinity;
-  const later = live.filter((s) => LATER_SKILLS.has(s.name) && s.level < minMain);
+  const later = rest.filter((s) => LATER_SKILLS.has(s.name) && s.level < minMain);
   const by = (a, b) => a.level - b.level || a.ratio - b.ratio;
-  return [...main, ...later].sort(by);
+  return [...pri, ...[...main, ...later].sort(by)];
 }
 
 // ---------- 할 일 목록 ----------
@@ -304,10 +320,12 @@ export function blockText(code, line) {
  * 할 일 목록 만들기.
  * input: { read, settings, need: [{name, need}], mode: '노동'|'준비', blocked: { key: { until, reason } }, now,
  *          gatherLog: [[이번 묶음에 채집한 이름들], ...], fishing: 낚시 중인 이름|null, gatherable: [{name, toolOk}]|null }
- * 돌려줌: { lines, notes, blocks: [{ key, reason }], unknown: [제작표에 없는 이름], manual: [직접 요리 필요], buy: [직접 구할 것] }
- *   line: { key, step(1~6), kind: collect|alter|craft|gather|fish|stop, name, how, count, text, cmd, why, skill? }
+ * 돌려줌: { lines, notes, blocks: [{ key, reason }], unknown: [제작표에 없는 이름], manual: [직접 요리 필요], buy: [직접 구할 것],
+ *          levelSkipped: 같은 레벨업 제작을 연달아 해서 이번엔 레벨업을 못 넣음 }
+ *   line: { key, step(1~6), kind: collect|alter|craft|gather|fish|stop, name, how, count, text, cmd, why, skill?, levelUp? }
+ * levelLog: 최근 레벨업으로 한 줄의 key(연달아 같은 제작 막기용, 오래된 것부터)
  */
-export function buildPlan({ read, settings = {}, need = [], mode = '노동', blocked = {}, now = Date.now(), gatherLog = [], fishing = null, gatherable = null }) {
+export function buildPlan({ read, settings = {}, need = [], mode = '노동', blocked = {}, now = Date.now(), gatherLog = [], fishing = null, gatherable = null, levelLog = [] }) {
   const prepOnly = mode === '준비';
   const recipes = recipeMap(settings);
   const lines = [];
@@ -360,10 +378,10 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
 
   const L = {
     collect: (c) => ({ key: 'collect:' + c.facility, kind: 'collect', name: c.facility, how: '가공', text: `${c.facility} 가공품 받기`, cmd: connectorCmd('complete_altering_work', { displayName: c.name }) }),
-    alter: (name) => ({ key: 'alter:' + name, kind: 'alter', name, how: '가공', text: `${name} 가공 넣기`, cmd: connectorCmd('execute_altering', { displayName: name }) }),
-    craft: (name, variant, count, makes, how) => ({
+    alter: (name, tail) => ({ key: 'alter:' + name, kind: 'alter', name, how: '가공', text: `${name} 가공 넣기${tail ? ' (' + tail + ')' : ''}`, cmd: connectorCmd('execute_altering', { displayName: name }) }),
+    craft: (name, variant, count, makes, how, tail) => ({
       key: 'craft:' + name, kind: 'craft', name, how, count,
-      text: `${name} ${count * makes}개 ${how === '요리' ? '요리' : '제작'}`,
+      text: `${name} ${count * makes}개 ${how === '요리' ? '요리' : '제작'}${tail ? ' (' + tail + ')' : ''}`,
       cmd: connectorCmd('execute_crafting', variant ? { displayName: name, variant, craftCount: count } : { displayName: name, craftCount: count }),
     }),
     gather: (name, tail) => ({ key: 'gather:' + name, kind: 'gather', name, how: '채집', text: `${name} 채집${tail ? ' (' + tail + ')' : ''}`, cmd: connectorCmd('execute_gathering', { displayName: name }) }),
@@ -381,17 +399,20 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
     return null;
   };
 
-  /** 가공 넣기: 교환용 재료를 쓸 수 있는 가공은 여유가 있을 때만 (쓰는 양을 몰라서) */
-  const reserveSafeAlter = (name, purposeStep) => {
-    if (purposeStep === 3) return true;
+  /** 교환용 재료를 쓸 수 있는 가공인데 그 재료에 여유가 없으면 [재료, 교환용 몫], 아니면 null (쓰는 양을 몰라서) */
+  const reserveLock = (name, purposeStep) => {
+    if (purposeStep === 3) return null;
     for (const [r, q] of reserved) {
       const users = read.uses[r];
-      if (Array.isArray(users) && users.includes(name) && bag(r) < q + RESERVE_MARGIN) {
-        notes.push(`${name}: ${r}는 교환용이라 이번엔 가공 안 함`);
-        return false;
-      }
+      if (Array.isArray(users) && users.includes(name) && bag(r) < q + RESERVE_MARGIN) return [r, q];
     }
-    return true;
+    return null;
+  };
+  /** 가공 넣기: 교환용 재료를 쓸 수 있는 가공은 여유가 있을 때만 */
+  const reserveSafeAlter = (name, purposeStep) => {
+    const lock = reserveLock(name, purposeStep);
+    if (lock) notes.push(`${name}: ${lock[0]}는 교환용이라 이번엔 가공 안 함`);
+    return !lock;
   };
 
   /**
@@ -399,11 +420,16 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
    * 돌려줌: 줄을 하나라도 넣었으면 true
    */
   const obtain = (name, qty, step, depth = 0, extra = {}) => {
-    if (qty <= 0 || depth > 3) return false;
+    if (qty <= 0 || depth > MAX_DEPTH) return false;
     const how = (extra.how && HOWS.includes(extra.how) ? extra.how : null) || howOf(name);
-    const tag = { step, why: why(step), ...(extra.skill ? { skill: extra.skill } : {}) };
+    const lvUp = step === 6 && depth === 0;
+    const tag = { step, why: why(step), ...(extra.skill ? { skill: extra.skill } : {}), ...(lvUp ? { levelUp: true } : {}) };
     // 재료 구하기로 내려갈 때는 스킬만 넘긴다(횟수·방법은 그 물건 것이 아님)
-    const sub = extra.skill ? { skill: extra.skill } : {};
+    const sub = extra.skill ? { skill: extra.skill, level: extra.level } : {};
+    // 레벨업 줄은 왜 하는지 보이게: 만드는 줄은 '레벨업: 스킬 LvN', 그 재료 줄은 '레벨업 재료: 스킬'
+    const lvTail = step === 6 && extra.skill
+      ? (lvUp ? `레벨업: ${extra.skill}${typeof extra.level === 'number' ? ' Lv' + extra.level : ''}` : `레벨업 재료: ${extra.skill}`)
+      : '';
     if (how === null) {
       if (step === 3) unknown.add(name);
       notes.push(`${name}: 만드는 방법을 몰라요(제작표)`);
@@ -425,8 +451,9 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
         return false;
       }
       if (isBlocked('gather:' + name)) return false;
-      if (step !== 3 && atMax(name)) return false;
-      return push(how === '낚시' ? { ...L.fish(name), ...tag } : { ...L.gather(name, step === 3 || step === 2 ? `부족 ${qty}개` : ''), ...tag });
+      // 레벨업 재료는 모자란 만큼이라 최대치를 넘겨도 캔다
+      if (step !== 3 && !(step === 6 && depth > 0) && atMax(name)) return false;
+      return push(how === '낚시' ? { ...L.fish(name), ...tag } : { ...L.gather(name, step === 3 || step === 2 ? `부족 ${qty}개` : lvTail), ...tag });
     }
     if (how === '가공') {
       if (isBlocked('alter:' + name)) return false;
@@ -436,10 +463,20 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
         return false;
       }
       if (a.ok) {
-        if (!reserveSafeAlter(name, step)) return false;
+        const lock = reserveLock(name, step);
+        if (lock) {
+          const [r, q] = lock;
+          if (step === 6) {
+            // 레벨업: 교환용 몫은 건드리지 않고, 그 재료를 따로 더 만든다(교환용 + 여유분이 될 때까지)
+            notes.push(`${name}: ${r}는 교환용이라 ${r}부터 따로 더 만들어요`);
+            return obtain(r, q + RESERVE_MARGIN - bag(r), step, depth + 1, sub);
+          }
+          notes.push(`${name}: ${r}는 교환용이라 이번엔 가공 안 함`);
+          return false;
+        }
         const works = Math.min(3, Math.ceil(qty / (a.makes || 1)));
         let any = false;
-        for (let i = 0; i < works; i++) any = push({ ...L.alter(name), ...tag }) || any;
+        for (let i = 0; i < works; i++) any = push({ ...L.alter(name, lvTail), ...tag }) || any;
         return any;
       }
       if (a.reason === 'queue_full') {
@@ -482,7 +519,7 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
     if (lacking) return any;
     for (const i of inputs) use(i.name, i.qty * count);
     const variant = live ? live.variant : row ? row.variant : null;
-    return push({ ...L.craft(name, variant, count, makes, how), ...tag });
+    return push({ ...L.craft(name, variant, count, makes, how, lvTail), ...tag });
   };
 
   // 0. 자동 낚시 중이면 먼저 멈춘다(다른 행동을 하면 어차피 끊김)
@@ -548,32 +585,42 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
     }
   }
 
-  // ⑥ 가장 낮은 생활 스킬 레벨업 (노동만): 할 수 있는 첫 스킬 하나
+  // ⑥ 레벨업 (노동만): 먼저 할 스킬(설정) → 나머지는 레벨 낮은 순으로, 줄을 하나라도 넣은 스킬 하나.
+  //    재료가 없으면 다음 스킬로 넘어가지 않고 그 재료부터 채집·가공한다(교환용 몫은 안 건드림, 모자라면 따로 더 만듦).
+  //    다음 스킬로 넘어가는 건 막혔거나(레벨·도구·레시피) 재료를 구할 길이 없을 때, 또는 같은 제작을 연달아 3번 했을 때뿐.
+  let levelSkipped = false;
   if (!prepOnly && read.skills.length) {
     const table = levelTable(settings);
-    for (const s of skillOrder(read.skills)) {
+    const streak = (key) => levelLog.length >= LEVEL_STREAK_MAX && levelLog.slice(-LEVEL_STREAK_MAX).every((k) => k === key);
+    for (const s of skillOrder(read.skills, levelFirst(settings))) {
       const e = table.find((x) => x && x.skill === s.name);
       if (!e) continue;
       const before = lines.length;
-      const extra = { skill: s.name, count: e.count, how: e.how };
+      const extra = { skill: s.name, level: s.level, count: e.count, how: e.how };
       if (e.how === '채집' || e.how === '낚시') {
         const g = gatherSet ? gatherSet.get(e.name) : null;
         if (!isBlocked('gather:' + e.name) && !(gatherSet && (!g || g.toolOk === false)) && !atMax(e.name)) {
-          push({ ...(e.how === '낚시' ? L.fish(e.name) : L.gather(e.name, `레벨업: ${s.name} Lv${s.level}`)), step: 6, why: why(6), skill: s.name });
+          push({ ...(e.how === '낚시' ? L.fish(e.name) : L.gather(e.name, `레벨업: ${s.name} Lv${s.level}`)), step: 6, why: why(6), skill: s.name, levelUp: true });
         }
-      } else if (e.how === '가공') {
-        obtain(e.name, 1, 6, 0, extra);
       } else {
-        obtain(e.name, e.count || 1, 6, 0, extra);
+        if (streak((e.how === '가공' ? 'alter:' : 'craft:') + e.name)) {
+          notes.push(`${e.name}: 레벨업으로 연달아 ${LEVEL_STREAK_MAX}번 해서 이번엔 다른 스킬`);
+          levelSkipped = true;
+          continue;
+        }
+        obtain(e.name, e.how === '가공' ? 1 : e.count || 1, 6, 0, extra);
       }
-      if (lines.length > before) break;
+      if (lines.length > before) {
+        levelSkipped = false;
+        break;
+      }
     }
   }
 
   // 정렬: 자동 낚시 멈춤 → 가공(받기, 넣기: 교환 → 미션 → 후반 → 레벨업) → 나머지는 단계 순
   const rank = (l) => (l.kind === 'stop' ? 0 : l.kind === 'collect' ? 1 : l.kind === 'alter' ? 2 : 3);
   lines.sort((a, b) => rank(a) - rank(b) || a.step - b.step || a.seq - b.seq);
-  return { lines: lines.map(({ seq: _s, ...l }) => l), notes: [...new Set(notes)], blocks, unknown: [...unknown], manual: [...manual], buy: [...buy] };
+  return { lines: lines.map(({ seq: _s, ...l }) => l), notes: [...new Set(notes)], blocks, unknown: [...unknown], manual: [...manual], buy: [...buy], levelSkipped };
 }
 
 /**
