@@ -665,6 +665,7 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
    */
   const room = (name, fac, want, pri = false) => {
     if (want <= 0) return 0;
+    if (dry) return want; // 사슬 채집 재료 셈(18번): 가공은 들어간 셈으로 치고 그 아래로 내려감
     if (!fac) {
       // 시설을 모름: 이 가공은 1번만 넣어 보고 시설을 배움
       if (facUsed.get('?' + name)) return 0;
@@ -753,7 +754,9 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
   // 같은 재료는 두 묶음 넘게 연달아 캐지 않는다
   const tooOften = (n) => gatherLog.length >= 2 && gatherLog.slice(-2).every((g) => Array.isArray(g) && g.includes(n));
 
+  let dry = false; // 사슬 채집 재료 셈 중(가공·제작 줄은 넣지 않고 채집 줄만 남김)
   const push = (line) => {
+    if (dry && line.kind !== 'gather') return true;
     if (line.kind !== 'alter' && seen.has(line.key)) {
       // 같은 채집이 다른 곳에도 필요: 목표를 더함(어느 한쪽이 끝까지면 끝까지)
       const old = line.kind === 'gather' ? lines.find((l) => l.key === line.key) : null;
@@ -952,7 +955,7 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
         for (const i of inputs) use(i.name, Math.min(avail(i.name), i.qty * want));
         return any;
       }
-      if (a.ok) {
+      if (a.ok || (dry && a.reason === 'queue_full')) {
         // 재료를 가방 차이로 확인한 적이 없으면 확인용으로 표시(실행기가 그 가공 1번만 따로 넣고 전후 가방을 비교)
         let verify = k.src !== '확인' && !(k.tried && now - k.tried < VERIFY_RETRY_MS);
         if (!inputs.length) {
@@ -1156,6 +1159,11 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
           continue;
         }
         obtain(e.name, e.how === '가공' ? 1 : e.count || 1, STEP.level, 0, extra);
+        // 먼저 할 스킬이 가공 자리(시설 칸·방문 시각) 때문에 줄을 못 넣었으면, 다른 스킬로 넘어가기 전에
+        // 그 사슬 맨 아래 채집 재료(철 광석 등)부터 모자란 만큼 캔다(19번 목표 개수)
+        if (isPri && !_probe && lines.length === before && notes.slice(nb).some((x) => /가공 자리 없음|다음 방문/.test(x))) {
+          chainGather(e, extra);
+        }
       }
       if (lines.length > before) {
         levelSkipped = false;
@@ -1177,6 +1185,30 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
     const priSlots = {};
     for (const l of lines) if (l.kind === 'alter' && l.pri && l.fac) priSlots[l.fac] = Math.min(PRI_RESERVE_MAX, (priSlots[l.fac] || 0) + 1);
     return { priSlots, levelFacs: [...planLevelFacs] };
+  }
+
+  /**
+   * 사슬 채집 재료(18번): 시설에 자리가 있다고 치고 레벨업 대상을 다시 따라 내려가서, 가공·제작 줄은 버리고
+   * 그 아래 모자란 채집 줄만 남긴다(목표 = 모자란 양 + 여유, 19번). 쓰기로 한 양·곧 받을 양 셈은 되돌린다.
+   */
+  function chainGather(e, extra) {
+    const keepUsed = new Map(used);
+    const keepIn = new Map(inUsed);
+    const nn = notes.length;
+    const before = lines.length;
+    dry = true;
+    try {
+      obtain(e.name, e.how === '가공' ? 1 : e.count || 1, STEP.level, 0, extra);
+    } finally {
+      dry = false;
+    }
+    used.clear();
+    for (const [k, v] of keepUsed) used.set(k, v);
+    inUsed.clear();
+    for (const [k, v] of keepIn) inUsed.set(k, v);
+    notes.length = nn;
+    const got = lines.slice(before).map((l) => l.name);
+    if (got.length) notes.push(`${extra.skill}: 가공 자리가 없어 그 재료(${got.join(', ')})부터 캐요`);
   }
 
   // ⑤ 기본 재료 최소 보유량 (노동만): 최소 아래인 것 중 비율이 가장 낮은 것 하나, 돌아가며

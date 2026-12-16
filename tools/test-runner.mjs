@@ -1116,6 +1116,45 @@ eq(toastForResult({ id: 'N1', kind: '야근' }, '완료', '완료: 야근 걸었
   eq(pS7.lines.find((l) => l.kind === 'alter').sec, 300);
 }
 
+// ---------- 18번: 먼저 할 스킬이 가공 자리로 막히면 그 사슬 맨 아래 채집 재료부터(다른 스킬 레벨업은 그다음) ----------
+{
+  const now = Date.UTC(2026, 11, 16, 3);
+  const SH8 = {
+    alter: {
+      합금강괴: { inputs: [{ name: '강철괴', qty: 3 }], makes: 1, src: '확인', fac: '금속 가공 시설', sec: 3000 },
+      강철괴: { inputs: [{ name: '철괴', qty: 3 }], makes: 3, src: '확인', fac: '금속 가공 시설', sec: 300 },
+      '철괴(철 광석)': { inputs: [{ name: '철 광석', qty: 10 }], makes: 3, src: '확인', fac: '금속 가공 시설', sec: 30 },
+    },
+    fac: { '금속 가공 시설': { slots: 7, src: '가득' } },
+  };
+  // 금속 시설이 가득 차서 게임이 금속 가공을 모두 queue_full로 돌려줌
+  const full = (name, makes) => ({ name, ok: false, makes, reason: 'queue_full', missing: [] });
+  const ARM8 = { name: '사슬 갑옷 장갑S', variant: null, ok: false, reason: 'not_enough_ingredient', makes: 1, inputs: [{ name: '합금강괴', qty: 2 }, { name: '가죽', qty: 1 }] };
+  const g8 = [...rd.gather.filter((g) => g.name !== '철 광석' && g.name !== '초파리'), { name: '철 광석', toolOk: true }, { name: '초파리', toolOk: true }];
+  const rd8 = {
+    ...rd2, skills: [{ name: '중갑 제작', level: 10, ratio: 0.1 }, { name: '곤충 채집', level: 3, ratio: 0.1 }], missions: [], completed: [], works: [], uses: {}, at: now, bagPct: 50,
+    alter: [full('합금강괴', 1), full('강철괴', 3), full('철괴(철 광석)', 3)],
+    craft: { '사슬 갑옷 장갑S': [ARM8] }, bag: { ...rd2.bag, 합금강괴: 0, 가죽: 10, 강철괴: 3, 철괴: 0, '철 광석': 5 },
+  };
+  const S8 = { ...ST, laborBagMax: 85, laborBase: [], laborLevel: [
+    { skill: '중갑 제작', how: '제작', name: '사슬 갑옷 장갑S', variant: null, count: 1 },
+    { skill: '곤충 채집', how: '채집', name: '초파리', variant: null, count: 1 },
+  ] };
+  const p8 = buildPlan({ read: rd8, settings: S8, need: [], now, shop: SH8, gatherable: g8 });
+  const ore = p8.lines.find((l) => l.key === 'gather:철 광석');
+  ok(ore, '합금강괴 ← 강철괴 ← 철괴 ← 철 광석: 모자란 철 광석부터 캠');
+  eq([ore.skill, ore.target], ['중갑 제작', 10], '철괴 1번에 철 광석 10개 − 가방 5 = 5개 모자람 → 목표 10개(19번 여유)');
+  ok(!p8.lines.some((l) => l.key === 'gather:초파리'), '다른 스킬(곤충 채집) 레벨업은 그다음');
+  ok(!p8.lines.some((l) => l.kind === 'alter' || l.kind === 'craft'), '가공·제작 줄은 안 넣음(자리 없음)');
+  ok(p8.notes.includes('중갑 제작: 가공 자리가 없어 그 재료(철 광석)부터 캐요'));
+  // 사슬 재료가 다 있으면 캘 게 없으니 다른 스킬 레벨업
+  const p8b = buildPlan({ read: { ...rd8, bag: { ...rd8.bag, '철 광석': 500 } }, settings: S8, need: [], now, shop: SH8, gatherable: g8 });
+  ok(!p8b.lines.some((l) => l.key === 'gather:철 광석'));
+  ok(p8b.lines.some((l) => l.key === 'gather:초파리'), '재료가 다 있으면 다른 스킬로');
+  // 가방이 차면(19번) 사슬 채집도 쉼
+  ok(!buildPlan({ read: { ...rd8, bagPct: 90 }, settings: S8, need: [], now, shop: SH8, gatherable: g8 }).lines.some((l) => l.kind === 'gather'));
+}
+
 // ---------- 번호 명령(mbny): 정해진 일을 한 응답에 몰아 부르기 ----------
 eq(sizeClass(CLI + ' get_items'), 'get_items');
 eq(sizeClass(CLI + ' get_items ' + B('{"name":"통나무"}')), 'get_items+');
