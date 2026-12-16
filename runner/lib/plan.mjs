@@ -258,6 +258,14 @@ function levelTable(settings) {
   const t = Array.isArray(settings && settings.laborLevel) ? settings.laborLevel : [];
   return t.length ? t : DEFAULT_LEVEL;
 }
+/** 이름 비교용: 띄어쓰기 무시 */
+export function nameKey(n) {
+  return String(n).replace(/\s+/g, '');
+}
+/** '철괴(철 광석)' → '철괴' (끝의 괄호 하나만 뗌) */
+export function baseName(n) {
+  return String(n).replace(/\s*\([^()]*\)\s*$/, '');
+}
 /** 레벨업을 먼저 할 스킬 이름들(설정 순서). 설정이 없으면 기본값, '없음'·빈 글이면 없음 */
 export function levelFirst(settings) {
   const v = settings && typeof settings.laborLevelFirst === 'string' ? settings.laborLevelFirst : DEFAULT_LEVEL_FIRST;
@@ -338,16 +346,35 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
   const seen = new Set();
   let seq = 0;
 
-  const bag = (n) => read.bag[n] || 0;
+  // 이름 맞추기: 게임 목록마다 띄어쓰기가 다를 수 있어서('철 괴'·'철괴') 띄어쓰기는 무시하고 찾는다
+  const bagByKey = new Map();
+  for (const [k, v] of Object.entries(read.bag || {})) bagByKey.set(nameKey(k), (bagByKey.get(nameKey(k)) || 0) + (v || 0));
+  const bag = (n) => (Object.prototype.hasOwnProperty.call(read.bag, n) ? read.bag[n] : bagByKey.get(nameKey(n))) || 0;
   const reserved = new Map((need || []).filter((r) => r && r.need > 0).map((r) => [r.name, r.need]));
+  const reservedByKey = new Map([...reserved].map(([n, q]) => [nameKey(n), q]));
   /** 다른 일에 써도 되는 양 = 가방 − 교환용 몫 − 이번 목록에서 이미 쓰기로 한 양 */
-  const avail = (n) => Math.max(0, bag(n) - (reserved.get(n) || 0) - (used.get(n) || 0));
-  const use = (n, q) => used.set(n, (used.get(n) || 0) + q);
+  const avail = (n) => Math.max(0, bag(n) - (reserved.get(n) ?? reservedByKey.get(nameKey(n)) ?? 0) - (used.get(nameKey(n)) || 0));
+  const use = (n, q) => used.set(nameKey(n), (used.get(nameKey(n)) || 0) + q);
   const isBlocked = (key) => blocked[key] && blocked[key].until > now;
   const gatherSet = gatherable ? new Map(gatherable.map((g) => [g.name, g])) : null;
+  const gatherByKey = gatherable ? new Map(gatherable.map((g) => [nameKey(g.name), g])) : null;
+  /** 채집 목록의 그 재료(정확한 이름으로 명령을 보내려고) */
+  const gatherOf = (n) => (gatherSet ? gatherSet.get(n) || gatherByKey.get(nameKey(n)) || null : null);
   // 같은 이름 가공이 여럿이면 execute_altering은 목록의 첫 번째를 실행한다(이름만 받음) → 첫 번째 기준
   const alterBy = new Map();
   for (const a of read.alter) if (!alterBy.has(a.name)) alterBy.set(a.name, a);
+  /**
+   * 재료 이름으로 가공 찾기. 가공 목록은 '철괴(철 광석)'·'철괴(광석)'처럼 괄호로 재료를 밝힌 이름이 있어서
+   * 정확한 이름이 없으면 괄호 앞 이름으로 찾고, 여럿이면 지금 넣을 수 있는 것 → 모자란 재료가 가장 적은 것.
+   */
+  const alterOf = (name) => {
+    if (alterBy.has(name)) return alterBy.get(name);
+    const k = nameKey(name);
+    const cands = [...alterBy.values()].filter((a) => nameKey(a.name) === k || nameKey(baseName(a.name)) === k);
+    if (!cands.length) return null;
+    const short = (a) => (a.missing || []).reduce((t, m) => t + Math.max(0, m.req - bag(m.name)), 0);
+    return cands.find((a) => a.ok) || [...cands].sort((x, y) => short(x) - short(y))[0];
+  };
   const craftBy = (name, variant) => {
     for (const list of Object.values(read.craft)) {
       for (const r of list) if (r.name === name && (variant == null || r.variant === variant)) return r;
@@ -393,8 +420,8 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
   const howOf = (name) => {
     const row = recipes.get(name);
     if (row && HOWS.includes(row.how)) return row.how;
-    if (alterBy.has(name)) return '가공';
-    if (gatherSet && gatherSet.has(name)) return FISH_RE.test(name) ? '낚시' : '채집';
+    if (alterOf(name)) return '가공';
+    if (gatherOf(name)) return FISH_RE.test(name) ? '낚시' : '채집';
     if (craftBy(name, null)) return '제작';
     return null;
   };
@@ -446,7 +473,9 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
       return false;
     }
     if (how === '채집' || how === '낚시') {
-      if (gatherSet && gatherSet.has(name) && gatherSet.get(name).toolOk === false) {
+      const g = gatherOf(name);
+      if (g) name = g.name; // 채집 목록의 정확한 이름으로
+      if (g && g.toolOk === false) {
         blocks.push({ key: 'gather:' + name, reason: '도구 없음·고장' });
         return false;
       }
@@ -459,13 +488,14 @@ export function buildPlan({ read, settings = {}, need = [], mode = '노동', blo
       return push(how === '낚시' ? { ...L.fish(name), ...tag } : { ...L.gather(name, step === 3 || step === 2 ? `부족 ${qty}개` : lvTail), ...tag });
     }
     if (how === '가공') {
-      if (isBlocked('alter:' + name)) {
-        if (step === 6) notes.push(`${name}: 막혀서 쉬는 중`);
-        return false;
-      }
-      const a = alterBy.get(name);
+      const a = alterOf(name);
       if (!a) {
         notes.push(`${name}: 가공 목록에 없어요`);
+        return false;
+      }
+      name = a.name; // 가공 목록의 정확한 이름(예: 철괴 → 철괴(철 광석))으로 넣는다
+      if (isBlocked('alter:' + name)) {
+        if (step === 6) notes.push(`${name}: 막혀서 쉬는 중`);
         return false;
       }
       if (a.ok) {

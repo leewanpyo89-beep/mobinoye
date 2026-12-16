@@ -387,6 +387,29 @@ ok(buildPlan({ read: { ...rdL, bag: bagOk }, settings: ST, need: [], now: 1000, 
 ok(buildPlan({ read: { ...rdL, bag: bagOk }, settings: ST, need: [], now: 1000, levelLog: [...A3, ''] }).lines.some((l) => l.key === 'craft:사슬 갑옷 장갑S'), '한 번 쉬었으면 다시');
 const pL5 = buildPlan({ read: { ...rdL, skills: [SK[1]], bag: bagOk }, settings: ST, need: [], now: 1000, levelLog: A3 });
 eq([pL5.levelSkipped, pL5.lines.some((l) => l.levelUp)], [true, false], '다른 레벨업이 없으면 이번엔 쉬고 다음엔 다시');
+// 가공 목록 이름이 '철괴(철 광석)'처럼 괄호가 붙거나 띄어쓰기가 달라도('철 괴') 찾는다
+const IRON = [
+  { name: '철괴(광석)', ok: false, makes: 1, reason: 'not_enough_ingredient', missing: [{ name: '광석', req: 20, own: 0 }] },
+  { name: '철괴(철 광석)', ok: false, makes: 1, reason: 'not_enough_ingredient', missing: [{ name: '철 광석', req: 10, own: 6 }] },
+  { name: '강철괴', ok: false, makes: 1, reason: 'not_enough_ingredient', missing: [{ name: '철 괴', req: 3, own: 1 }] },
+];
+const SWORD = { name: '숏소드', variant: null, ok: false, reason: 'not_enough_ingredient', makes: 1, inputs: [{ name: '철괴', qty: 3 }, { name: '통나무', qty: 1 }] };
+const rdI = { ...rd2, skills: [{ name: '대장 기술', level: 5, ratio: 0.1 }], completed: [], missions: [], alter: IRON, uses: {},
+  bag: { ...rd2.bag, 철괴: 1, '철 광석': 25, 통나무: 50 }, craft: { 숏소드: [SWORD] } }; // 철 광석은 기본 재료 최소(20) 위
+const gI = rd.gather.map((g) => (g.name === '철 광석' ? { ...g, toolOk: true } : g)); // 이 시험에선 곡괭이 있음
+const pI = buildPlan({ read: rdI, settings: ST, need: [], gatherable: gI, now: 1000 });
+const iron = pI.lines.find((l) => l.key === 'gather:철 광석');
+ok(iron, '철괴 → 철괴(철 광석)의 모자란 재료(철 광석)부터 채집');
+eq(iron && iron.text, '철 광석 채집 (레벨업 재료: 대장 기술)');
+eq(pI.levelWhy, [], '숏소드는 재료부터 하니 넘어가지 않음');
+const pI2 = buildPlan({ read: { ...rdI, alter: [IRON[0], { ...IRON[1], ok: true, reason: '', missing: [] }, IRON[2]] }, settings: ST, need: [], gatherable: gI, now: 1000 });
+const bar = pI2.lines.find((l) => l.kind === 'alter');
+eq([bar.key, bar.text], ['alter:철괴(철 광석)', '철괴(철 광석) 가공 넣기 (레벨업 재료: 대장 기술)'], '넣을 수 있는 쪽을 정확한 이름으로');
+eq(JSON.parse(dec(bar.cmd)), { displayName: '철괴(철 광석)' });
+// 강철괴의 모자란 재료 '철 괴'는 가방의 '철괴'로 셈(3 − 1 = 2개 부족 → 철괴 가공)
+const pI3 = buildPlan({ read: { ...rdI, alter: [IRON[0], { ...IRON[1], ok: true, reason: '', missing: [] }, IRON[2]] }, settings: ST, need: [{ name: '강철괴', need: 1 }], gatherable: gI, now: 1000 });
+eq(pI3.lines.filter((l) => l.key === 'alter:철괴(철 광석)' && l.step === 3).length, 2, "'철 괴' 2개 부족 → 철괴(철 광석) 2번");
+
 // 설정을 비우면 예전처럼 레벨 낮은 순(요리 먼저)
 eq(buildPlan({ read: { ...rdL, bag: bagOk }, settings: { ...ST, laborLevelFirst: '' }, need: [], now: 1000 }).lines.find((l) => l.levelUp).key, 'craft:야채볶음');
 
