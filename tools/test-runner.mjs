@@ -16,7 +16,7 @@ import { toastForConnector, toastForResult } from '../runner/lib/toast.mjs';
 import {
   DEFAULT_LEVEL, blockText, buildPlan, classifyCall, completedPicks, connectorCmd, defaultBase, defaultLate, execLines, matchCalls,
   parseRead, planReadCommands, planText, readTargets, recipeLookupCommands, recipesFromLookup, retryFirst, skillOrder, snapshotOf,
-  actionCleared, gainedOf, levelFirst, messageOf, usageOf, buyList, keepBuy, refreshBuyBag, BUY_KEEP_MS,
+  actionCleared, gainedOf, levelFirst, messageOf, usageOf, buyList, keepBuy, refreshBuyBag, BUY_KEEP_MS, isFood,
 } from '../runner/lib/plan.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -645,6 +645,12 @@ eq(decide({ tool_name: 'Bash', tool_input: { command: 'mbny 1' } }, asp.policy).
 eq(decide({ tool_name: 'Bash', tool_input: { command: 'mbny 1', run_in_background: true } }, asp.policy, { once: () => true }).ok, false, '백그라운드 거절');
 fs.rmSync(ad, { recursive: true, force: true });
 
+// 요리인지: 가방 분류가 있으면 그것으로, 없으면 끝말(설탕·가죽은 재료)
+eq([isFood('야채볶음'), isFood('호박 수프'), isFood('설탕'), isFood('상급 생가죽'), isFood('상급 가죽')], [true, true, false, false, false]);
+eq(isFood('글리니스 수제 케이크', { '글리니스 수제 케이크': 'Ingredient' }), false, '분류가 재료면 재료');
+eq(isFood('농어 매운탕', { '농어 매운탕': 'Food' }), true);
+eq(isFood('특제 기력 보충 라임 주스', { '특제 기력 보충 라임 주스': 'QuickSlot' }), false);
+
 // 사다 주세요: 이번 주 남은 교환 기준, 직접 구할 재료만(요리·채집 재료는 빼고), 살 개수 = 필요 − 가방
 {
   const R = (name, how, inputs = [], makes = 1) => ({ name, how, makes, variant: null, inputs: inputs.map(([n2, q]) => ({ name: n2, qty: q })) });
@@ -653,6 +659,7 @@ fs.rmSync(ad, { recursive: true, force: true });
     R('가든 샐러드', '요리', [['양배추', 8], ['파스닙', 10], ['셀러리', 2], ['마요네즈', 4], ['허브', 10]]),
     R('마요네즈', '가공', [['달걀', 10], ['식용유', 2]], 3),
     R('고기', '직접'), R('마늘', '직접'), R('후추', '직접'), R('셀러리', '직접'), R('식용유', '직접'), R('연금술 부스러기', '직접'), R('야채볶음', '직접'),
+    R('사과 수플레', '요리', [['사과', 8], ['설탕', 4]]), R('설탕', '직접'),
   ] };
   const bread = { bag: { 고기: 4, 셀러리: 2, '가든 샐러드': 1, 마요네즈: 3, '연금술 부스러기': 33745 }, alter: [], craft: {}, cats: {} };
   const bg = ['양배추', '파스닙', '허브', '달걀'].map((name) => ({ name, toolOk: true }));
@@ -672,6 +679,8 @@ fs.rmSync(ad, { recursive: true, force: true });
   eq(bl2.find((r) => r.name === '식용유').need, 6);
   eq(buyList({ read: { ...bread, alter: [{ name: '마요네즈', ok: true, makes: 3, reason: '', missing: [] }] }, settings: BS2, week, gatherable: bg }).some((r) => r.name === '식용유'), false, '넣을 수 있는 가공은 재료를 몰라서 셈하지 않음');
   eq(buyList({ read: bread, settings: BS, week: [], gatherable: bg }), []);
+  eq(buyList({ read: bread, settings: BS, week: [{ name: '사과 수플레', need: 2 }], gatherable: [...bg, { name: '사과', toolOk: true }] }),
+    [{ name: '설탕', need: 8, bag: 0, buy: 8, for: ['사과 수플레'] }], '설탕은 끝말이 탕이어도 재료(사다 주세요)');
   // 다듬기: 처음부터 넉넉한 건 빼고, 모자랐다가 들어온 건 하루 동안 자동 체크로 남김
   const T0 = 1_000_000_000;
   const k1 = keepBuy(bl, {}, T0);

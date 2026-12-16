@@ -21,7 +21,11 @@ export const HOWS = ['요리', '제작', '가공', '채집', '낚시', '직접']
 export const FISH_RE = /(잉어|붕어|사랑어|자루퍼|잡어|은어|송어|금린어|연어|고등어|초롱아귀|메기|유령고기|농어)$/;
 /** 요리 이름 끝말(커넥터 레시피에는 요리/제작 구분이 없어서 이름으로 본다) */
 export const FOOD_RE = /(볶음|스테이크|수플레|매운탕|샐러드|수프|스프|주스|파이|빵|스튜|구이|죽|케이크|쿠키|밥|국수|탕|찜|튀김|샌드위치|피자|푸딩|잼|소스|라떼|차|쉐이크|머핀|타르트|오믈렛|리조또|파스타|카레|그라탕)$/;
-export const isFood = (name, cats = {}) => cats[name] === 'Food' || FOOD_RE.test(name);
+/** 끝말만 요리 같은 재료(설탕·생가죽·상급 가죽은 Ingredient) */
+const NOT_FOOD_RE = /(설탕|가죽)$/;
+/** 요리인지: 가방에서 분류를 읽었으면 그것으로(Food만 요리), 모르면 이름 끝말로 */
+export const isFood = (name, cats = {}) =>
+  (cats && Object.prototype.hasOwnProperty.call(cats, name) ? cats[name] === 'Food' : FOOD_RE.test(name) && !NOT_FOOD_RE.test(name));
 const SKIP_SKILLS = new Set(['연금술', '아르바이트']);
 /** 마비노기 규칙: 나머지 스킬이 이 셋보다 높아질 때까지 미룬다 */
 const LATER_SKILLS = new Set(['일상 채집', '추수', '호미질']);
