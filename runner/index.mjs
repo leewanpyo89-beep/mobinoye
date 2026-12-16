@@ -836,6 +836,7 @@ async function doPlanPreview(cmd, settings, gameRunning) {
   if (plan.manual.length) extra.push('직접 요리 필요: ' + plan.manual.join(', '));
   if (plan.buy.length) extra.push('직접 구할 것: ' + plan.buy.join(', '));
   if (plan.unknown.length) extra.push('만드는 법 모름: ' + plan.unknown.join(', '));
+  if (plan.levelWhy.length) extra.push('레벨업 못 한 스킬: ' + plan.levelWhy.join(' / '));
   return { status: '완료', result: `노동 계획: ${planText(plan, 8)}${bl.length ? ' · 막힌 일: ' + bl.join(', ') : ''}${extra.length ? ' · ' + extra.join(' · ') : ''}${bag}` };
 }
 
@@ -899,6 +900,7 @@ async function laborBatch(settings, gameRunning) {
   const n = labor.batch;
   log(`${mode === '준비' ? '교환 준비' : '노동'} 묶음 ${n}: ${run.map((l) => l.text).join(' / ')}`);
   if (plan.notes.length) log('  참고: ' + plan.notes.slice(0, 6).join(' / '));
+  if (plan.levelWhy && plan.levelWhy.length) log('  레벨업 못 한 스킬: ' + plan.levelWhy.join(' / '));
   const rest = plan.lines.filter((l) => !run.includes(l));
   let idx = 0;
   const showLine = () => {

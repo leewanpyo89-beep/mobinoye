@@ -367,6 +367,7 @@ eq(pL.lines.find((l) => l.key === 'alter:강철괴').step, 6);
 ok(!pL.lines.some((l) => l.key === 'alter:합금강괴'), '교환용 몫이 모자라는 동안 합금강괴 가공은 안 함');
 ok(!pL.lines.some((l) => l.key === 'craft:야채볶음'), '재료가 없다고 요리로 넘어가지 않음');
 ok(pL.notes.includes('합금강괴: 강철괴는 교환용이라 강철괴부터 따로 더 만들어요'));
+eq(pL.levelWhy, [], '먼저 할 스킬이 줄을 넣으면 못 한 스킬 없음');
 // 재료가 있으면 레벨업 제작, 줄에 이유
 const bagOk = { ...rdL.bag, 합금강괴: 6 };
 const pL2 = buildPlan({ read: { ...rdL, bag: bagOk }, settings: ST, need: [], gatherable: rd.gather, now: 1000 });
@@ -379,6 +380,9 @@ const pL3 = buildPlan({ read: { ...rdL, bag: bagOk }, settings: ST, need: [], ga
 ok(!pL3.lines.some((l) => l.key === 'craft:사슬 갑옷 장갑S'), '같은 레벨업 제작은 연달아 3번까지');
 eq(pL3.lines.find((l) => l.levelUp).text, '야채볶음 2개 요리 (레벨업: 요리 Lv3)', '요리 줄에도 이유');
 eq(pL3.levelSkipped, false);
+eq(pL3.levelWhy, ['중갑 제작(사슬 갑옷 장갑S): 연달아 3번 해서 이번엔 다른 스킬', '경갑 제작(가죽 갑옷 장갑S): 가죽 갑옷 장갑S: 재료를 몰라요(제작표)'], '못 한 이유를 기록');
+const pL6 = buildPlan({ read: { ...rdL, bag: bagOk }, settings: ST, need: [], now: 1000, blocked: { 'craft:사슬 갑옷 장갑S': { until: 2000 } } });
+eq(pL6.levelWhy[0], '중갑 제작(사슬 갑옷 장갑S): 사슬 갑옷 장갑S: 막혀서 쉬는 중', '막힌 일도 이유로');
 ok(buildPlan({ read: { ...rdL, bag: bagOk }, settings: ST, need: [], now: 1000, levelLog: A3.slice(1) }).lines.some((l) => l.key === 'craft:사슬 갑옷 장갑S'), '2번까지는 계속');
 ok(buildPlan({ read: { ...rdL, bag: bagOk }, settings: ST, need: [], now: 1000, levelLog: [...A3, ''] }).lines.some((l) => l.key === 'craft:사슬 갑옷 장갑S'), '한 번 쉬었으면 다시');
 const pL5 = buildPlan({ read: { ...rdL, skills: [SK[1]], bag: bagOk }, settings: ST, need: [], now: 1000, levelLog: A3 });
