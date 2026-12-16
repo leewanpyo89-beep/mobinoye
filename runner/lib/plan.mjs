@@ -449,7 +449,8 @@ export function buyList({ read, settings = {}, week = [], gatherable = null, sho
     x.for.add(top);
   };
   // name이 q개 필요: 직접 구할 재료면 총량을 세고, 아니면 가방에서 빼고 모자란 만큼 만드는 재료로 내려간다.
-  // top: 어디에 쓰는지(교환 물품 바로 아래 단계의 이름, 교환 물품을 그대로 사는 거면 '교환')
+  // top: 어디에 쓰는지(교환 물품 바로 아래 단계의 이름, 교환 물품을 그대로 사는 거면 '교환', 레벨업이면 '중갑 제작 레벨업')
+  // 캘 수도 만들 수도 없는지는 제작표의 '직접'으로만 본다(레벨업 재료도 처음 보면 실행기가 찾아봐서 제작표에 넣음)
   const need = (name, q, top, depth) => {
     if (q <= 0 || depth > MAX_DEPTH) return;
     if (direct(name)) return add(name, q, depth === 0 ? '교환' : top);
@@ -476,6 +477,30 @@ export function buyList({ read, settings = {}, week = [], gatherable = null, sho
     // 채집·낚시는 직접 캐니 사다 주세요가 아님
   };
   for (const r of week || []) if (r && typeof r.name === 'string' && r.need > 0) need(r.name, r.need, r.name, 0);
+  // 레벨업 재료(교환 다음): 먼저 할 스킬 전부 + 그다음 스킬 2개의 레벨업 한 번 분량(표의 횟수).
+  // 만들 물건은 가방에 있어도 새로 만드니(경험치) 그 재료부터 센다
+  if (Array.isArray(read.skills) && read.skills.length) {
+    const table = levelTable(settings);
+    const firsts = levelFirst(settings);
+    const order = skillOrder(read.skills, firsts);
+    const pick = [...order.filter((x) => firsts.includes(x.name)), ...order.filter((x) => !firsts.includes(x.name)).slice(0, 2)];
+    for (const sk of pick) {
+      const e = table.find((x) => x && x.skill === sk.name);
+      if (!e || (e.how !== '요리' && e.how !== '제작' && e.how !== '가공')) continue;
+      const top = `${sk.name} 레벨업`;
+      const row = recipes.get(e.name);
+      if (e.how === '가공') {
+        const a = alterOf(e.name);
+        const k = know(a ? a.name : e.name);
+        const inputs = mergeInputs(k.inputs, a && !a.ok ? (a.missing || []).map((m) => ({ name: m.name, qty: m.req })) : []);
+        for (const i of inputs) need(i.name, i.qty, top, 1);
+        continue;
+      }
+      const live = craftBy(e.name, e.variant != null ? e.variant : row && row.variant != null ? row.variant : null);
+      const inputs = live ? live.inputs : row && Array.isArray(row.inputs) ? row.inputs : [];
+      for (const i of inputs) need(i.name, i.qty * (e.count || 1), top, 1);
+    }
+  }
   return [...out.values()].slice(0, BUY_MAX).map((x) => {
     const b = bag(x.name);
     return { name: x.name, need: x.need, bag: b, buy: Math.max(0, x.need - b), for: [...x.for].slice(0, 4) };
@@ -530,6 +555,7 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
   const manual = new Set();
   const buy = new Set();
   const tools = new Set(); // 하려던 채집인데 채집 목록에서 도구가 없거나 고장(ToolOk=false)인 것
+  const levelUnknown = new Set(); // 레벨업 재료인데 제작표·가공·채집·레시피 어디에도 없는 것(실행기가 찾아봄)
   const used = new Map(); // 이번 목록에서 쓰기로 한 양
   const seen = new Set();
   let seq = 0;
@@ -684,6 +710,8 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
       : '';
     if (how === null) {
       if (step === STEP.trade) unknown.add(name);
+      // 가공·채집 목록을 다 읽었을 때만(못 읽어서 모르는 건 찾아보지 않음)
+      else if (step === STEP.level && depth > 0 && (read.alter || []).length && gatherSet) levelUnknown.add(name);
       notes.push(`${name}: 만드는 방법을 몰라요(제작표)`);
       return false;
     }
@@ -1003,7 +1031,7 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
   const rank = (l) => (l.kind === 'stop' ? 0 : l.kind === 'collect' ? 1 : l.kind === 'alter' ? 2 : 3);
   lines.sort((a, b) => rank(a) - rank(b) || a.step - b.step || a.seq - b.seq);
   return {
-    lines: lines.map(({ seq: _s, ...l }) => l), notes: [...new Set(notes)], blocks, unknown: [...unknown], manual: [...manual], buy: [...buy], tools: [...tools], levelSkipped, levelWhy,
+    lines: lines.map(({ seq: _s, ...l }) => l), notes: [...new Set(notes)], blocks, unknown: [...unknown], manual: [...manual], buy: [...buy], tools: [...tools], levelUnknown: [...levelUnknown], levelSkipped, levelWhy,
     visit, workshop: workshopRows(facs, visit), levelFacs: [...planLevelFacs], spare,
   };
 }

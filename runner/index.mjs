@@ -49,6 +49,7 @@ const RETRY_REST_MS = 5 * MIN; // 상태를 못 읽었거나 Claude가 커넥터
 const NO_CALL_MAX = 3; // Claude가 연달아 이만큼 커넥터를 못 부르면 노동을 끝냄
 const GATHER_LIST_MS = 6 * 3600_000; // 채집 목록은 6시간마다 새로 읽음
 const TOOL_LIST_MS = 30 * 60_000; // 도구가 필요한 채집이 있으면 채집 목록을 이만큼마다 새로 읽음(도구를 넣었는지 봄)
+const LV_ASK_MS = 24 * 3600_000; // 레벨업 재료 제작표 찾기는 이름마다 하루에 한 번
 const TOOL_RETRY_MS = 30 * 60_000; // 도구 고장 뒤 이 안에 또 고장이면 다른 도구가 없는 것으로 봄
 const SHORT_BLOCK_MS = 30 * MIN; // 같은 이유로 연달아 실패한 일은 30분 쉼
 const LACK_MAX = 2; // 재료 부족 실패: 다음 묶음에서 재료부터 구하고, 연달아 이만큼 실패하면 30분 쉼
@@ -897,6 +898,14 @@ async function ensureRecipes(settings, need, read, cmdId, kind) {
   const have = new Set(recipes.map((r) => r && r.name));
   let names = need.map((r) => r.name);
   for (const r of recipes) for (const i of (r && r.inputs) || []) names.push(i.name);
+  // 레벨업 재료인데 구하는 방법을 몰랐던 것(지난 계획): 캘 수도 만들 수도 없으면 '직접' → 사다 주세요
+  const lvNames = new Set((state.levelUnknown || []).filter((n) => typeof n === 'string' && n));
+  if (!state.lvAsked || typeof state.lvAsked !== 'object') state.lvAsked = {};
+  for (const n of lvNames) {
+    state.lvAsked[n] = Date.now();
+    names.push(n);
+  }
+  state.levelUnknown = [];
   names = [...new Set(names.filter((n) => n && !have.has(n)))];
   const added = [];
   for (let round = 0; round < 3 && names.length; round++) {
@@ -907,10 +916,13 @@ async function ensureRecipes(settings, need, read, cmdId, kind) {
     const res = recipesFromLookup(batch, list, r.calls, read.cats);
     for (const row of res.rows) {
       if (have.has(row.name)) continue;
+      // 레벨업 재료가 가공으로 나오면 제작표에 안 넣음(가공은 가공 목록·공방표로 계산, 찾은 재료는 모자란 것만이라서)
+      if (lvNames.has(row.name) && row.how === '가공') continue;
       recipes.push(row);
       have.add(row.name);
       added.push(row);
     }
+    for (const n of res.failed) if (lvNames.has(n)) delete state.lvAsked[n]; // 못 읽은 건 다음 묶음에 다시
     if (res.failed.length === batch.length) break;
     names = [...new Set([...names.slice(8), ...res.next])].filter((n) => !have.has(n));
   }
@@ -964,6 +976,10 @@ function makePlan(read, settings, need, mode) {
   const hours = (settings.laborBlockHours || 3) * 60 * MIN;
   for (const b of plan.blocks) if (!state.blocked[b.key]) block(b.key, b.key.split(':').slice(1).join(':'), b.reason, hours);
   for (const item of plan.tools || []) needTool(item, '채집 목록에서 도구 없음·고장');
+  // 레벨업 재료인데 구하는 방법을 모르는 것: 다음 묶음의 제작표 찾기에서 찾아봄(하루에 한 번)
+  if (!state.lvAsked || typeof state.lvAsked !== 'object') state.lvAsked = {};
+  for (const [k, at] of Object.entries(state.lvAsked)) if (!(Date.now() - at < LV_ASK_MS)) delete state.lvAsked[k];
+  state.levelUnknown = (plan.levelUnknown || []).filter((n) => !state.lvAsked[n]).slice(0, 8);
   markLevelFacs(state.shop, plan.levelFacs);
   live.workshop = plan.workshop;
   saveState();

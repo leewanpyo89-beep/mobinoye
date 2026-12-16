@@ -586,6 +586,35 @@ eq(buildPlan({ read: rd4, settings: ST4, need: [], now: 1000 }).lines.filter((l)
     [{ name: '접착제', need: 2, bag: 0, buy: 2, for: ['상급 목재'] }], '넣을 수 있는 가공도 배운 재료로 셈');
 }
 
+// ---------- 사다 주세요(12번): 레벨업 재료 중 캘 수도 만들 수도 없는 것 ----------
+{
+  const GLV = { name: '사슬 갑옷 장갑S', variant: null, ok: false, reason: 'not_enough_ingredient', makes: 1, inputs: [{ name: '합금강괴', qty: 2 }, { name: '실', qty: 3 }, { name: '신비한 단추', qty: 1 }] };
+  const SB = { ...ST, laborLevelFirst: '중갑 제작', laborRecipes: [...ST.laborRecipes, { name: '실', how: '직접', makes: 1, variant: null, inputs: [] }] };
+  const rdBL = { bag: { 실: 4, '사슬 갑옷 장갑S': 5 }, cats: {}, skills: [{ name: '중갑 제작', level: 10, ratio: 0.2 }],
+    alter: [{ name: '합금강괴', ok: true, makes: 3, reason: '', missing: [] }], craft: { '사슬 갑옷 장갑S': [GLV] } };
+  const gB = [{ name: '감자', toolOk: true }];
+  eq(buyList({ read: rdBL, settings: SB, week: [], gatherable: gB }), [{ name: '실', need: 9, bag: 4, buy: 5, for: ['중갑 제작 레벨업'] }],
+    '레벨업 한 번(3개) 분량: 실 9(직접), 합금강괴는 가공이라 빠짐, 신비한 단추는 아직 몰라서 빠짐, 장갑이 가방에 있어도 셈');
+  const SB3 = { ...SB, laborRecipes: [...SB.laborRecipes, { name: '신비한 단추', how: '직접', makes: 1, variant: null, inputs: [] }] };
+  eq(buyList({ read: rdBL, settings: SB3, week: [], gatherable: gB }).find((r) => r.name === '신비한 단추'), { name: '신비한 단추', need: 3, bag: 0, buy: 3, for: ['중갑 제작 레벨업'] },
+    '찾아보고 직접으로 적힌 뒤에는 사다 주세요');
+  // 계획: 레벨업 재료인데 어디에도 없으면 levelUnknown(실행기가 찾아봄). 가공·채집 목록을 못 읽었으면 안 알림
+  const rdLU = { ...rd2, skills: [{ name: '중갑 제작', level: 10, ratio: 0.2 }], missions: [], works: [], completed: [], uses: {},
+    bag: { ...rd2.bag, 실: 99, 합금강괴: 99, '신비한 단추': 0 }, alter: [{ name: '합금강괴', ok: true, makes: 3, reason: '', missing: [] }], craft: { '사슬 갑옷 장갑S': [GLV] } };
+  const pLU = buildPlan({ read: rdLU, settings: SB, need: [], gatherable: gB, now: 1000 });
+  eq(pLU.levelUnknown, ['신비한 단추']);
+  ok(pLU.notes.includes('신비한 단추: 만드는 방법을 몰라요(제작표)'));
+  eq(buildPlan({ read: { ...rdLU, alter: [] }, settings: SB, need: [], gatherable: gB, now: 1000 }).levelUnknown, [], '가공 목록을 못 읽었으면 모름');
+  eq(buildPlan({ read: rdLU, settings: SB, need: [], gatherable: null, now: 1000 }).levelUnknown, [], '채집 목록을 모르면 모름');
+  eq(buildPlan({ read: rdLU, settings: SB3, need: [], gatherable: gB, now: 1000 }).levelUnknown, [], '직접으로 적혀 있으면 이미 앎');
+  ok(buildPlan({ read: rdLU, settings: SB3, need: [], gatherable: gB, now: 1000 }).buy.includes('신비한 단추'));
+  eq(buyList({ read: { ...rdBL, skills: [] }, settings: SB, week: [] , gatherable: gB }), [], '스킬을 모르면 레벨업 재료는 안 셈');
+  // 교환에도 쓰면 한 줄로 합침(교환 먼저)
+  const SB2 = { ...SB, laborRecipes: [...SB.laborRecipes, { name: '실 뭉치', how: '제작', makes: 1, variant: null, inputs: [{ name: '실', qty: 2 }] }] };
+  eq(buyList({ read: rdBL, settings: SB2, week: [{ name: '실 뭉치', need: 1 }], gatherable: gB }).find((r) => r.name === '실'),
+    { name: '실', need: 11, bag: 4, buy: 7, for: ['실 뭉치', '중갑 제작 레벨업'] });
+}
+
 // ---------- 레벨업(6번): 요리는 이번 주 교환 요리 중 모자란 것을 돌아가며, 레벨업 결과물이 가방에 너무 많으면 쉼, 먼저 할 스킬은 둘 다 ----------
 {
   const SOUP = { name: '감자 수프', variant: null, ok: true, reason: '', makes: 1, inputs: [{ name: '감자', qty: 2 }] };
