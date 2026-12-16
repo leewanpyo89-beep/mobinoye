@@ -11,3 +11,6 @@ runner/config*.json
 .env
 .env.*
 *.log
+
+# 매일 점검·계획·검토 메모 (커밋 안 함)
+docs/daily/
