@@ -285,6 +285,7 @@ const BLOCK_TEXT = {
   invalid_count: '제작 횟수 초과',
   not_enough_ingredient: '재료 부족',
   interrupted_by_attack: '공격받아 넘어짐',
+  timeout: '9분 안에 못 끝냄',
 };
 /** 막힌 이유 글: 요리면 '요리 레벨 부족'처럼 */
 export function blockText(code, line) {
@@ -654,6 +655,14 @@ export function actionCleared(calls) {
     const r = classifyCall(c);
     return r.outcome === 'ok' || RAN_CODES.has(r.code);
   });
+}
+
+/** 행동 결과의 '얼마나 했는지'(채집 gained). 없으면 null */
+export function gainedOf(call) {
+  const v = call ? parseJson(call.stdout) : undefined;
+  const body = v && typeof v === 'object' && v.body && typeof v.body === 'object' ? v.body : v;
+  const g = body && typeof body === 'object' ? body.gained : undefined;
+  return typeof g === 'number' && isFinite(g) ? g : null;
 }
 
 /** 호출들이 커넥터를 쓴 시간(ms, 겹치는 건 한 번만) */

@@ -31,18 +31,21 @@ import {
 import {
   ATTACK_TRIES, DEFAULT_LEVEL, isFood, blockText, buildPlan, classifyCall, defaultBase, defaultLate, execLines, matchCalls,
   parseRead, planReadCommands, planText, readTargets, recipeLookupCommands, recipesFromLookup, retryFirst, snapshotOf,
-  actionCleared, usageOf,
+  actionCleared, gainedOf, usageOf,
 } from './lib/plan.mjs';
 
 const ONCE = process.argv.includes('--once');
 const RUNNER_ID = 'r' + randomUUID().replace(/-/g, '').slice(0, 15);
 const STARTED_AT = Date.now();
 const MIN = 60_000;
-const LABOR_MAX_BATCHES = 40;
 const POPUP_LIMIT_MIN = 60; // 감독관 팝업 한도 기본값(커넥터 사용 시간 합, 쉬어도 다시 세지 않음)
 const POPUP_RETRY_MS = 10 * MIN; // 팝업 대기 중인 노동이 행동 명령을 다시 해 보는 간격
-const READ_FAIL_MAX = 2; // 게임 상태를 연달아 이만큼 못 읽으면 노동을 끝냄
-const IDLE_MAX = 3; // 할 일은 있는데 아무것도 못 한 묶음이 연달아 이만큼이면 끝냄
+const READ_FAIL_MAX = 2; // 게임 상태를 연달아 이만큼 못 읽으면 잠깐 쉼
+const IDLE_MAX = 3; // 할 일은 있는데 아무것도 못 한 묶음이 연달아 이만큼이면 잠깐 쉼
+const REST_MIN_MS = 2 * MIN; // 할 일이 없을 때 쉬는 시간: 막힌 일이 먼저 풀리면 그때까지(최소)
+const REST_MAX_MS = 10 * MIN; // (최대)
+const RETRY_REST_MS = 5 * MIN; // 상태를 못 읽었거나 Claude가 커넥터를 못 불렀을 때 쉬는 시간
+const NO_CALL_MAX = 3; // Claude가 연달아 이만큼 커넥터를 못 부르면 노동을 끝냄
 const GATHER_LIST_MS = 6 * 3600_000; // 채집 목록은 6시간마다 새로 읽음
 const SHORT_BLOCK_MS = 30 * MIN; // 재료 부족으로 실패한 일은 30분 쉼
 const RECIPE_CACHE_MS = 6 * 3600_000; // 레시피·재료 사용처 조회는 6시간 저장해 두고 다시 씀
@@ -246,7 +249,7 @@ function kstNow() {
 
 let api;
 let lastSettings = {};
-let labor = null; // { cmd, mode, batch, history, idle, stop, first, last, waitUntil, pending, gatherLog, fishing, readFails, done }
+let labor = null; // { cmd, mode, batch, history, idle, stop, first, last, waitUntil, pending, gatherLog, fishing, readFails, attacks, retryFirst, popupRetryAt, restUntil, restText, timeouts, noCalls }
 let lastPrep = null; // 서버가 준 교환 준비물 { names, need }
 let current = null; // { kind, cmdId, handle, stopping }
 
@@ -634,13 +637,38 @@ async function endLabor(status, result, { defer = false } = {}) {
 
 const POPUP_WAIT_TEXT = '팝업 대기: 게임에서 팝업을 누르고 앱에서 [눌렀어요]를 눌러 주세요';
 
-/** 노동을 잠깐 쉬는 이유(팝업 대기, 자동 낚시 대기). 쉬지 않으면 null */
+/** 노동을 잠깐 쉬는 이유(팝업 대기, 할 일이 없어 쉼, 자동 낚시 대기). 쉬지 않으면 null */
 function laborHold() {
   if (!labor) return null;
   const now = Date.now();
   if (state.connector === '팝업' && labor.popupRetryAt && now < labor.popupRetryAt) return POPUP_WAIT_TEXT;
+  if (labor.restUntil && now < labor.restUntil) return labor.restText;
   if (labor.waitUntil && now < labor.waitUntil) return `${labor.fishing ? labor.fishing + ' 낚시 ' : ''}기다리는 중(${Math.ceil((labor.waitUntil - now) / MIN)}분)`;
   return null;
+}
+
+const hhmm = (ms) => new Date(ms + 9 * 3600_000).toISOString().slice(11, 16);
+
+/**
+ * 지금은 할 일이 없거나 잠깐 못 함: 노동을 끝내지 않고 쉬었다가 다시 본다(퇴근할 때까지 계속).
+ * ms를 안 주면 막힌 일이 먼저 풀리는 때까지(REST_MIN_MS~REST_MAX_MS).
+ */
+function restLabor(cmdId, why, ms = 0) {
+  const now = Date.now();
+  if (!ms) {
+    const until = Object.values(state.blocked || {}).map((b) => (b ? b.until : 0)).filter((u) => u > now);
+    ms = Math.min(REST_MAX_MS, Math.max(REST_MIN_MS, until.length ? Math.min(...until) - now + 5000 : REST_MAX_MS));
+  }
+  labor.restUntil = now + ms;
+  labor.restText = `쉬는 중(${hhmm(labor.restUntil)}에 다시): ${why}`;
+  labor.idle = 0;
+  labor.readFails = 0;
+  live.currentCmdId = '';
+  live.planNow = '';
+  live.planNext = '';
+  live.progress = labor.restText;
+  sendProgress(cmdId, labor.restText);
+  log('노동 ' + labor.restText);
 }
 
 /**
@@ -706,7 +734,10 @@ async function readGame(settings, need, cmdId, kind) {
   const conn = connectorFromCalls(r.calls, true);
   setConnector(conn.connector);
   read.stop = conn.fail ? conn.fail.replace(/^실패:\s*/, '') : null;
-  if (!r.calls.length && !read.stop) read.stop = noCallsReason(r);
+  if (!r.calls.length && !read.stop) {
+    read.stop = noCallsReason(r);
+    read.noCalls = true; // 연결 문제가 아니라 Claude가 커넥터를 못 부름
+  }
   if (read.problems.length) log('  못 읽음: ' + read.problems.join(', '));
   return read;
 }
@@ -825,14 +856,17 @@ async function laborBatch(settings, gameRunning) {
   }
   if (!labor || labor.stop) return; // 그사이 퇴근
   if (read.stop && state.connector === '팝업') return popupWait(cmdId);
+  // Claude가 커넥터를 못 부름: 로그인 문제가 아니면 연달아 NO_CALL_MAX번까지는 쉬었다가 다시
+  if (read.stop && read.noCalls && !/로그인/.test(read.stop) && ++labor.noCalls < NO_CALL_MAX) return restLabor(cmdId, read.stop, RETRY_REST_MS);
   if (read.stop) return endLabor('실패', '실패: ' + read.stop);
   if (!read.ok) {
     labor.readFails++;
     live.currentCmdId = '';
-    if (labor.readFails >= READ_FAIL_MAX) return endLabor('실패', '실패: 게임 상태를 못 읽었어요(' + read.problems.join(', ') + ')');
+    if (labor.readFails >= READ_FAIL_MAX) return restLabor(cmdId, '게임 상태를 못 읽었어요', RETRY_REST_MS);
     return;
   }
   labor.readFails = 0;
+  labor.noCalls = 0;
   const snap = snapshotOf(read, workNames(settings, need));
   if (labor.pending && snap) {
     recordWork(cmdId, mode, labor.pending, snap);
@@ -855,9 +889,9 @@ async function laborBatch(settings, gameRunning) {
   }
   const run = execLines(plan.lines);
   if (!run.length) {
-    live.currentCmdId = '';
     const bl = blockedNow();
-    return endLabor('완료', '완료: 지금 할 수 있는 일이 없어요' + (bl.length ? ' · 막힌 일: ' + bl.join(', ') : ''));
+    if (bl.length) log('  막힌 일: ' + bl.join(', '));
+    return restLabor(cmdId, '지금 할 수 있는 일이 없어요');
   }
   labor.batch++;
   const n = labor.batch;
@@ -926,6 +960,24 @@ async function laborBatch(settings, gameRunning) {
       continue;
     }
     if (labor.attacks[line.key]) delete labor.attacks[line.key];
+    if (c.code === 'timeout') {
+      // 9분 한도로 끝남: 캔 게 있으면 한 일로 셈. 하나도 못 했으면 그 일은 30분 쉼(같은 노동에서 또 그러면 막힌 일처럼 오래)
+      const got = gainedOf(call);
+      if (got > 0) {
+        log(`  ${line.text}: 9분 한도로 끝남(${got}개)`);
+        done.push(`${line.text}(${got}개)`);
+        if (line.kind === 'gather') gathered.push(line.name);
+        continue;
+      }
+      if (line.kind === 'collect') {
+        log(`  ${line.text}: 9분 한도로 끝남`);
+        continue;
+      }
+      const t = (labor.timeouts[line.key] || 0) + 1;
+      labor.timeouts[line.key] = t;
+      block(line.key, line.name || line.text, blockText('timeout'), t >= 2 ? hours : SHORT_BLOCK_MS);
+      continue;
+    }
     if (c.outcome === 'block') {
       // 가공품 받기는 막지 않는다(다음 묶음에 다시 확인)
       if (line.kind === 'collect') log(`  ${line.text} 실패: ${blockText(c.code, line)}`);
@@ -960,17 +1012,22 @@ async function laborBatch(settings, gameRunning) {
 
   // 팝업: 이번에 막혔거나 아직 안 풀림(다른 이유로 멈춘 건 그 이유로 끝냄) → 끝내지 않고 팝업 대기
   if (!labor.stop && (conn.connector === '팝업' || (state.connector === '팝업' && !stopWhy))) {
-    if (!done.length) labor.popupTries++;
     return popupWait(cmdId);
   }
   if (conn.fail && conn.connector !== '팝업') return endLabor('실패', conn.fail);
   if (labor.stop) return; // 퇴근이 끝낸다
   if (r.isError && usageLimited(r)) return endLabor('실패', '멈춤: Claude 사용량 한도');
   if (stopWhy) return endLabor('실패', '멈춤: ' + stopWhy);
-  if (!r.calls.length) return endLabor('실패', '실패: ' + noCallsReason(r));
+  if (!r.calls.length) {
+    // Claude가 커넥터를 못 부름: 로그인 문제거나 연달아 NO_CALL_MAX번이면 끝냄, 아니면 잠깐 쉬었다가 다시
+    const why = noCallsReason(r);
+    labor.noCalls++;
+    if (/로그인/.test(why) || labor.noCalls >= NO_CALL_MAX) return endLabor('실패', '실패: ' + why);
+    return restLabor(cmdId, why, RETRY_REST_MS);
+  }
+  labor.noCalls = 0;
   labor.idle = done.length || again ? 0 : labor.idle + 1;
-  if (labor.idle >= IDLE_MAX) return endLabor('완료', '완료: 할 수 있는 일이 없어요(연달아 막힘)');
-  if (labor.batch - labor.popupTries >= LABOR_MAX_BATCHES) return endLabor('완료', `완료: 묶음 ${LABOR_MAX_BATCHES}개를 마쳐서 쉬어요`);
+  if (labor.idle >= IDLE_MAX) return restLabor(cmdId, '연달아 한 일이 없어요');
 }
 
 async function doStop(cmd, settings, gameRunning) {
@@ -1010,10 +1067,12 @@ async function execute(cmd, settings, memos, gameRunning) {
   if (cmd.kind === '노동' || cmd.kind === '준비') {
     live.currentCmdId = '';
     if (labor) {
-      // 팝업 대기 중에 다시 누르면 기다리지 않고 바로 다시 해 봄(팝업이 풀렸으면 이어감)
-      const retry = !!labor.popupRetryAt && state.connector === '팝업';
-      if (retry) labor.popupRetryAt = Date.now();
-      const now = retry ? ' 팝업 대기 중이라 지금 바로 다시 해 봐요.' : '';
+      // 팝업 대기·쉬는 중에 다시 누르면 기다리지 않고 바로 다시 해 봄(팝업이 풀렸으면 이어감)
+      const popup = !!labor.popupRetryAt && state.connector === '팝업';
+      const resting = labor.restUntil > Date.now();
+      if (popup) labor.popupRetryAt = Date.now();
+      if (resting) labor.restUntil = 0;
+      const now = popup ? ' 팝업 대기 중이라 지금 바로 다시 해 봐요.' : resting ? ' 쉬던 중이라 지금 바로 다시 봐요.' : '';
       if (cmd.kind === '노동' && labor.mode === '준비') {
         labor.mode = '노동';
         labor.idle = 0;
@@ -1028,7 +1087,7 @@ async function execute(cmd, settings, memos, gameRunning) {
       await sendResult(cmd.id, '실패', pre);
       return;
     }
-    labor = { cmd, mode: cmd.kind, batch: 0, history: [], idle: 0, stop: false, first: null, last: null, waitUntil: 0, pending: null, gatherLog: [], fishing: null, readFails: 0, attacks: {}, retryFirst: null, popupRetryAt: 0, popupTries: 0 };
+    labor = { cmd, mode: cmd.kind, batch: 0, history: [], idle: 0, stop: false, first: null, last: null, waitUntil: 0, pending: null, gatherLog: [], fishing: null, readFails: 0, attacks: {}, retryFirst: null, popupRetryAt: 0, restUntil: 0, restText: '', timeouts: {}, noCalls: 0 };
     log(cmd.kind === '노동' ? '노동 시작: 묶음으로 계속 돌려요(퇴근할 때까지)' : '교환 준비 시작: 부족분을 다 채우거나 퇴근할 때까지');
     return;
   }
@@ -1064,7 +1123,8 @@ async function maybeAutoRollCall(gameRunning) {
   if (k.hhmm >= '05:40' && k.hhmm < '06:00' && state.last0540Day !== k.date) {
     state.last0540Day = k.date;
     why = '05:40';
-  } else if (!labor && !current && now - state.lastRollCallAt >= 60 * MIN && now - state.lastAutoAt >= 60 * MIN) {
+  } else if (!current && now - state.lastRollCallAt >= 60 * MIN && now - state.lastAutoAt >= 60 * MIN) {
+    // 노동 중이어도(노동은 퇴근할 때까지 계속 도니까) 묶음 사이에 끼워서 한다
     why = '1시간';
   }
   if (!why) return;
@@ -1137,6 +1197,7 @@ async function laborStep(game) {
   if (hold) {
     if (live.progress !== hold) log('노동 쉼: ' + hold);
     live.progress = hold;
+    await maybeAutoRollCall(lastGame); // 쉬는 동안에도 1시간 점호는 함(필요할 때만 넣음)
     return false;
   }
   if (game === undefined) {

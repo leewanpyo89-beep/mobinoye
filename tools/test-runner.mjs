@@ -16,7 +16,7 @@ import { toastForConnector, toastForResult } from '../runner/lib/toast.mjs';
 import {
   DEFAULT_LEVEL, blockText, buildPlan, classifyCall, completedPicks, connectorCmd, defaultBase, defaultLate, execLines, matchCalls,
   parseRead, planReadCommands, planText, readTargets, recipeLookupCommands, recipesFromLookup, retryFirst, skillOrder, snapshotOf,
-  actionCleared, usageOf,
+  actionCleared, gainedOf, usageOf,
 } from '../runner/lib/plan.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -414,6 +414,14 @@ eq(actionCleared([pcl('execute_crafting base64:eA==', '{"status":"accepted","bod
 eq(actionCleared([pcl('stop_action', '{"status":"accepted"}')]), -1, '멈추기는 행동 명령이 아님');
 eq(actionCleared([pcl('execute_gathering base64:eA==', '{"status":"accepted","body":{"result":"completed"}}', { exitCode: 5 })]), -1, '끊김');
 eq(actionCleared(null), -1);
+// 9분 한도(timeout): 얼마나 캤는지
+eq(gainedOf({ stdout: '{"status":"accepted","body":{"error":"timeout","message":"x","gained":12,"target":100}}' }), 12);
+eq(gainedOf({ stdout: '{"status":"accepted","body":{"error":"timeout","message":"x","gained":0,"target":100}}' }), 0);
+eq(gainedOf({ stdout: '{"status":"accepted","body":{"error":"timeout","message":"x"}}' }), null, '낚시 등은 gained 없음');
+eq(gainedOf({ stdout: 'not json' }), null);
+eq(gainedOf(null), null);
+eq(classifyCall({ exitCode: 0, stdout: '{"status":"accepted","body":{"error":"timeout","gained":0}}' }).code, 'timeout');
+eq(blockText('timeout'), '9분 안에 못 끝냄');
 // 커넥터 사용 시간: 겹친 건 한 번만, since 이전은 안 셈
 eq(usageOf([{ startedAt: 100, endedAt: 110 }, { startedAt: 105, endedAt: 120 }, { startedAt: 130, endedAt: 140 }]), 30);
 eq(usageOf([{ startedAt: 100, endedAt: 110 }, { startedAt: 105, endedAt: 120 }], 115), 5);
