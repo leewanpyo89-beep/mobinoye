@@ -43,7 +43,15 @@ function runnerStatusFields_(b, now) {
   if (Array.isArray(st.buy)) out['사다주세요'] = JSON.stringify(cleanBuyRows_(st.buy));
   // 가공 시설(공방) 줄: 노동이 계산한 시설별 상태. 보낸 때만 바꾼다.
   if (Array.isArray(st.workshop)) out['공방'] = JSON.stringify(cleanWorkshopRows_(st.workshop));
+  // 노동 상태(실행·쉼·팝업, 노동이 꺼져 있으면 null). 보낸 때만 바꾼다.
+  if (hasOwn_(st, 'labor')) out['노동상태'] = laborStateText_(st.labor);
   return out;
+}
+
+/** 실행기가 보낸 노동 상태 → PC상태 '노동상태' 글자(JSON, 꺼짐·틀리면 빈칸) */
+function laborStateText_(v) {
+  var ls = cleanLaborState_(v);
+  return ls ? JSON.stringify(ls) : '';
 }
 
 /** 한 줄 글: 제어 문자는 띄어쓰기로, 길이 제한 */
@@ -158,12 +166,19 @@ function runnerSync_(b) {
   return { command: command, settings: settings, serverNow: now, stopWaiting: stopWaiting, memos: memos, prep: prep };
 }
 
-/** runnerProgress: 진행 중인 지시의 진행도 (예 '경갑 12/30') */
+/**
+ * runnerProgress: 진행 중인 지시의 진행도 (예 '경갑 12/30').
+ * 노동은 상태가 바뀔 때(묶음 시작·줄마다·쉼·팝업 대기) labor·planNow·planNext도 같이 보낸다(보낸 것만 바꿈).
+ */
 function runnerProgress_(b) {
   var id = idArg_(b.id, 'id');
   var progress = textArg_(typeof b.progress === 'string' ? b.progress.slice(0, RUNNER_PROGRESS_MAX_) : b.progress, '진행도', RUNNER_PROGRESS_MAX_);
   var t = openTable_(TAB_COMMANDS_, false);
-  var commitPc = stagePcFields_({ '진행도': progress, '마지막보고': kstText_(now_()) }); // 읽기 먼저
+  var fields = { '진행도': progress, '마지막보고': kstText_(now_()) };
+  if (hasOwn_(b, 'labor')) fields['노동상태'] = laborStateText_(b.labor);
+  if (typeof b.planNow === 'string') fields['지금할일'] = runnerLine_(b.planNow, 60);
+  if (typeof b.planNext === 'string') fields['다음할일'] = runnerLine_(b.planNext, 60);
+  var commitPc = stagePcFields_(fields); // 읽기 먼저
   var r = t.sheet ? findCommandRow_(t, id) : null;
   if (r && get_(t, r, '상태').trim() === '진행') {
     set_(t, r, { '진행도': progress });
@@ -353,6 +368,30 @@ function runnerFlagRaise_(isStop) {
 var APP_SEEN_KEY_ = 'mbny.app.seen';
 var APP_SEEN_TTL_SEC_ = 120;
 
+// 노동 중에 [노동]을 또 누름(서버가 바로 '이미 노동 중'으로 끝냄): 실행기가 쉬거나 팝업 대기 중이면 바로 다시 해 보라는 표시.
+// runnerPoll이 한 번 돌려주고 지운다.
+var RUNNER_WAKE_KEY_ = 'mbny.runner.wake';
+var RUNNER_WAKE_TTL_SEC_ = 600;
+
+function runnerWakePut_() {
+  try {
+    CacheService.getScriptCache().put(RUNNER_WAKE_KEY_, '1', RUNNER_WAKE_TTL_SEC_);
+  } catch (e) {
+    // 캐시가 안 되면 깨우지 않음(쉬는 시간이 끝나면 어차피 다시 봄)
+  }
+}
+
+function runnerWakeTake_() {
+  try {
+    var c = CacheService.getScriptCache();
+    if (c.get(RUNNER_WAKE_KEY_) !== '1') return false;
+    c.remove(RUNNER_WAKE_KEY_);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
 function appSeenPut_() {
   try {
     CacheService.getScriptCache().put(APP_SEEN_KEY_, '1', APP_SEEN_TTL_SEC_);
@@ -370,7 +409,8 @@ function appSeen_() {
 }
 
 /**
- * runnerPoll: { waiting, stopWaiting, appActive, sync? } (캐시에 없으면 시트를 읽어 셈, 이때는 캐시에 안 씀)
+ * runnerPoll: { waiting, stopWaiting, appActive, wake, sync? } (캐시에 없으면 시트를 읽어 셈, 이때는 캐시에 안 씀)
+ * wake: 노동 중에 [노동]을 또 눌렀음(한 번만 true)
  * 실행기가 runnerSync 인자와 claim=true를 같이 보내면, 대기 지시가 있을 때 여기서 바로 접수까지 한다
  * (sync = runnerSync 결과). 대기 지시가 없으면 잠금 없이 캐시만 보고 끝난다. 요청 왕복이 한 번 줄어든다.
  */
@@ -382,7 +422,7 @@ function runnerPoll_(b) {
     flag = null;
   }
   if (flag !== 'none' && flag !== 'wait' && flag !== 'stop') flag = waitingFlag_(openTable_(TAB_COMMANDS_, false));
-  var out = { waiting: flag !== 'none', stopWaiting: flag === 'stop', appActive: appSeen_() };
+  var out = { waiting: flag !== 'none', stopWaiting: flag === 'stop', appActive: appSeen_(), wake: runnerWakeTake_() };
   if (out.waiting && b && b.claim === true) out.sync = withLock_(function () { return runnerSync_(b); });
   return out;
 }

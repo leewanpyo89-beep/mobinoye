@@ -121,6 +121,7 @@ const pc: PcState = {
     { fac: '금속 가공 시설', slots: 8, total: 2, done: 0, busy: '강철괴', end: t0 + 6 * MIN, visitAt: t0 + 12 * MIN },
     { fac: '목재 가공 시설', slots: 7, total: 0, done: 0, busy: '', end: null, visitAt: null },
   ],
+  labor: { mode: '노동', state: '실행', until: null, why: '' },
 };
 
 const commands: Command[] = [

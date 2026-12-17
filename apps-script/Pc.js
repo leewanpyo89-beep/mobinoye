@@ -3,11 +3,13 @@
 
 var PC_KEYS_ = ['마지막보고', '게임실행', '커넥터상태', '현재작업id', '진행도', '마지막점호',
   '마지막점호성공', '감독관확인까지분', '실행기시작', '실행기id', '마지막오류', '직접요리', '지금할일', '다음할일', '막힌일',
-  '사다주세요', '샀어요', '공방'];
+  '사다주세요', '샀어요', '공방', '노동상태'];
 var BUY_ROWS_MAX_ = 20;
 var WORKSHOP_FAC_MAX_ = 12;
 var BOUGHT_MAX_ = 40;
 var CONNECTORS_ = ['정상', '팝업', '끊김', '로그아웃', '알 수 없음'];
+var LABOR_MODES_ = ['노동', '준비', '야근'];
+var LABOR_STATES_ = ['실행', '쉼', '팝업'];
 
 /** PC상태 탭 → { 키: 값 글자 } */
 function readPcMap_() {
@@ -48,8 +50,20 @@ function readPc_(now) {
     blocked: pcText_(m, '막힌일').split('\n').map(function (x) { return x.trim(); }).filter(Boolean),
     buy: cleanBuyRows_(jsonOr_(pcText_(m, '사다주세요'), [])),
     bought: boughtThisWeek_(pcText_(m, '샀어요'), wk),
-    workshop: cleanWorkshopRows_(jsonOr_(pcText_(m, '공방'), []))
+    workshop: cleanWorkshopRows_(jsonOr_(pcText_(m, '공방'), [])),
+    labor: cleanLaborState_(jsonOr_(pcText_(m, '노동상태'), null))
   };
+}
+
+/**
+ * 노동 상태 정리(실행기가 보낸 것·시트에서 읽은 것 모두): { mode: 노동|준비|야근, state: 실행|쉼|팝업, until(ms|null), why(60자) }.
+ * 노동이 꺼져 있거나 틀리면 null.
+ */
+function cleanLaborState_(v) {
+  if (!isPlainObject_(v) || LABOR_MODES_.indexOf(v.mode) < 0 || LABOR_STATES_.indexOf(v.state) < 0) return null;
+  var until = typeof v.until === 'number' && isFinite(v.until) && v.until > 0 && v.until < 1e14 ? Math.round(v.until) : null;
+  var why = typeof v.why === 'string' ? v.why.replace(/[\u0000-\u001F\u007F]/g, ' ').trim().slice(0, 60) : '';
+  return { mode: v.mode, state: v.state, until: until, why: why };
 }
 
 /**

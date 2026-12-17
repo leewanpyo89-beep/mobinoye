@@ -288,6 +288,7 @@ function syncBody(claim, gameRunning) {
       planNow: live.planNow,
       planNext: live.planNext,
       blocked: blockedNow(),
+      labor: laborLive(),
       ...(Array.isArray(state.buy) ? { buy: state.buy } : {}),
       ...(Array.isArray(live.workshop) ? { workshop: live.workshop } : {}),
     },
@@ -337,8 +338,34 @@ function sendProgress(cmdId, text) {
     progressTimer = null;
     const p = progressDue;
     progressDue = null;
-    if (p) safeApi('runnerProgress', { id: p.cmdId, progress: p.text });
+    if (p) safeApi('runnerProgress', { id: p.cmdId, progress: p.text, labor: laborLive(), planNow: live.planNow, planNext: live.planNext });
   }, 5000);
+}
+
+/**
+ * 앱 상태 줄용 노동 상태(보낼 때 계산): { mode, state: 실행|쉼|팝업, until, why } (노동이 꺼져 있으면 null).
+ * why: 쉬는 이유를 앱에 그대로 보여 줄 말(예 '14:51 금속 가공 시설 들를 때까지')
+ */
+function laborLive() {
+  if (!labor) return null;
+  const now = Date.now();
+  const base = { mode: labor.mode, until: null, why: '' };
+  if (state.connector === '팝업' && labor.popupRetryAt && now < labor.popupRetryAt) return { ...base, state: '팝업' };
+  if (labor.restUntil && now < labor.restUntil) return { ...base, state: '쉼', until: labor.restUntil, why: labor.restShow || '' };
+  if (labor.waitUntil && now < labor.waitUntil) return { ...base, state: '쉼', until: labor.waitUntil, why: `${labor.fishing ? labor.fishing + ' ' : ''}자동 낚시 기다리는 중` };
+  return { ...base, state: '실행' };
+}
+
+/** 노동 중에 앱에서 [노동]을 또 누름(서버가 '이미 노동 중'으로 끝내고 runnerPoll의 wake로 알려 줌): 쉬거나 팝업 대기 중이면 바로 다시 */
+function wakeLabor() {
+  if (!labor) return;
+  const now = Date.now();
+  const popup = state.connector === '팝업' && labor.popupRetryAt && now < labor.popupRetryAt;
+  const resting = labor.restUntil > now;
+  if (!popup && !resting) return;
+  if (popup) labor.popupRetryAt = now;
+  if (resting) labor.restUntil = 0;
+  log(`앱에서 [노동]: ${popup ? '팝업 대기' : '쉬는'} 중이라 지금 바로 다시 해 봐요`);
 }
 
 // ---------- Claude 작업 하나 ----------
@@ -415,6 +442,7 @@ async function runJob({ kind, cmdId, model, prompt, policy, decode = false, syst
       p.then((res) => {
         if (res && typeof res.appActive === 'boolean') appActive = res.appActive;
         if (res && res.stopWaiting) requestStop();
+        if (res && res.wake) wakeLabor();
       }).catch((e) => log('상태 확인 실패: ' + e.message)).finally(() => {
         hbBusy = false;
       });
@@ -856,8 +884,9 @@ const hhmm = (ms) => new Date(ms + 9 * 3600_000).toISOString().slice(11, 16);
 /**
  * 지금은 할 일이 없거나 잠깐 못 함: 노동을 끝내지 않고 쉬었다가 다시 본다(퇴근할 때까지 계속).
  * ms를 안 주면 막힌 일이 먼저 풀리는 때까지(REST_MIN_MS~REST_MAX_MS).
+ * show: 앱 상태 줄에 보일 이유(없으면 '이유 · HH:MM에 다시')
  */
-function restLabor(cmdId, why, ms = 0) {
+function restLabor(cmdId, why, ms = 0, show = '') {
   const now = Date.now();
   if (!ms) {
     const until = Object.values(state.blocked || {}).map((b) => (b ? b.until : 0)).filter((u) => u > now);
@@ -865,6 +894,7 @@ function restLabor(cmdId, why, ms = 0) {
   }
   labor.restUntil = now + ms;
   labor.restText = `쉬는 중(${hhmm(labor.restUntil)}에 다시): ${why}`;
+  labor.restShow = show || `${why} · ${hhmm(labor.restUntil)}에 다시`;
   labor.nextRead = null; // 쉬고 나면 게임 상태를 새로 읽음(가공 남은 시간·완료가 바뀜)
   labor.idle = 0;
   labor.readFails = 0;
@@ -1093,7 +1123,7 @@ async function laborBatch(settings, gameRunning) {
   let read = labor.nextRead && Date.now() - labor.nextRead.at < NEXT_READ_MS ? labor.nextRead : null;
   labor.nextRead = null;
   if (!read) {
-    live.progress = '게임 상태 읽는 중';
+    sendProgress(cmdId, '게임 상태 읽는 중');
     read = await readGame(settings, need, cmdId, mode);
   }
   if (!labor || labor.stop) return; // 그사이 퇴근
@@ -1162,7 +1192,8 @@ async function laborBatch(settings, gameRunning) {
       const wake = [nextAt + VISIT_WAKE_MS, ...Object.values(state.blocked || {}).map((b) => (b ? b.until + 5000 : 0)).filter((u) => u > now)];
       const ms = Math.min(VISIT_REST_MAX_MS, Math.max(30_000, Math.min(...wake) - now));
       const g = visit.due ? '' : `, ${visit.group.join('·')}`;
-      return restLabor(cmdId, `가공 시설 다음 방문(${hhmm(nextAt)}${g})까지 기다려요`, ms);
+      const show = `${hhmm(nextAt)} ${visit.due || !visit.group.length ? '가공 시설' : visit.group.join('·')} 들를 때까지`;
+      return restLabor(cmdId, `가공 시설 다음 방문(${hhmm(nextAt)}${g})까지 기다려요`, ms, show);
     }
     return restLabor(cmdId, '지금 할 수 있는 일이 없어요');
   }
@@ -1765,6 +1796,7 @@ async function main() {
         const p = await api('runnerPoll', syncBody(true, lastGame));
         waiting = p.waiting === true;
         appActive = p.appActive === true;
+        if (p.wake) wakeLabor();
         if (p.sync) pre = Object.assign(applySync(p.sync), { rtt: p.rtt, ms: p.ms });
       }
       if (waiting || (due && !labor)) {

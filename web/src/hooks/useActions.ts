@@ -90,7 +90,9 @@ export function useActions(conn: Conn, dash: DashboardApi, toastApi: ToastApi) {
         // 서버가 이미 대기 중인 같은 종류를 돌려주면 임시 줄은 지운다
         commit: (x, r) => ({ ...x, commands: upsertCommand(x.commands, r.command, id) }),
       }).then((r) => {
-        if (r && okText) toast.show(okText);
+        // 서버가 바로 끝낸 지시(노동 중에 또 누른 [노동] 등)는 그 결과를 보여 줌
+        const done = r && (r.command.status === '완료' || r.command.status === '실패') && r.command.result;
+        if (r && (done || okText)) toast.show(done || okText || '');
         return r;
       });
     }

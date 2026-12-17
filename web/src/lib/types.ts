@@ -94,6 +94,18 @@ export interface PcState {
   bought: string[];
   /** 가공 시설(공방) 상태 (노동이 계산) */
   workshop: WorkshopRow[];
+  /** 실행기의 실제 노동 상태 (노동이 꺼져 있거나 예전 실행기면 null) */
+  labor?: LaborLive | null;
+}
+
+/** 실행기가 알려 준 노동 상태: 실행(묶음을 도는 중) / 쉼(다음 시설 방문 등을 기다림) / 팝업(감독관 팝업 대기) */
+export interface LaborLive {
+  mode: '노동' | '준비' | '야근';
+  state: '실행' | '쉼' | '팝업';
+  /** 쉬는 시각(ms) */
+  until: number | null;
+  /** 쉬는 이유 (예 '14:51 금속 가공 시설 들를 때까지') */
+  why: string;
 }
 
 /** 가공 시설 한 곳 (시각은 ms) */

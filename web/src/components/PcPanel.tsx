@@ -1,17 +1,6 @@
 import { ExternalLink, Loader2, Moon, PackageCheck, Play, RefreshCw, Square, X } from 'lucide-react';
-import {
-  cmdLabel,
-  isAbsent,
-  parseProgress,
-  pcStatus,
-  runningCommand,
-  TONE_BG,
-  waitingCommands,
-  whenLabel,
-} from '../lib/status';
+import { cmdLabel, isAbsent, lastResult, liveLine, pcStatus, TONE_BG, waitingCommands, whenLabel, type Tone } from '../lib/status';
 import type { CmdKind, Command, Dashboard } from '../lib/types';
-
-const RECENT_MS = 10 * 60_000;
 
 /** 아래 버튼 한 칸: 아이콘 위·이름 아래, 높이 48px. on = 켜짐(흰색), stop = 다 꺼짐(퇴근 빨강) */
 function btnCls(tone: 'off' | 'on' | 'stop'): string {
@@ -22,30 +11,26 @@ function btnCls(tone: 'off' | 'on' | 'stop'): string {
   return `${base} bg-[#1C1E24] border-[#2A2D35] text-[#EDEDEF] hover:bg-[#242730]`;
 }
 
-/** 최근 명령 상태 줄 문구와 색 */
-function recentLine(cmd: Command, now: number): { text: string; cls: string } {
+/** 상태 줄 색: 왼쪽 띠와 글자 */
+const LINE_CLS: Record<Tone, string> = {
+  green: 'border-l-[#34D399] text-[#34D399]',
+  amber: 'border-l-[#F59E0B] text-[#F59E0B]',
+  gray: 'border-l-[#5C616B] text-[#8A8F98]',
+  red: 'border-l-[#EF4444] text-[#EF4444]',
+};
+
+/** 끝난 지시 결과 줄 문구와 색 */
+function resultLine(cmd: Command, now: number): { text: string; cls: string } {
   const label = cmdLabel(cmd);
-  switch (cmd.status) {
-    case '대기':
-      return { text: `${label} · 대기 중 · PC가 가져가면 시작해요`, cls: 'border-l-[#F59E0B] text-[#F59E0B]' };
-    case '진행':
-      return { text: `${label} · 진행 중${cmd.progress ? ' · ' + cmd.progress : ''}`, cls: 'border-l-[#EDEDEF] text-[#EDEDEF]' };
-    case '완료':
-      return {
-        text: `${label} · ${cmd.result || '완료 · ' + whenLabel(cmd.endedAt ?? cmd.createdAt, now)}`,
-        cls: 'border-l-[#34D399] text-[#34D399]',
-      };
-    case '실패': {
-      const r = cmd.result.trim();
-      return {
-        // '팝업 때문에 …'·'멈춤 …'은 그대로(이미 무슨 일인지 말함)
-        text: `${label} · ${r ? (/^(실패|팝업 때문에|멈춤)/.test(r) ? r : '실패: ' + r) : '실패'}`,
-        cls: 'border-l-[#EF4444] text-[#EF4444]',
-      };
-    }
-    default:
-      return { text: `${label} · 취소했어요`, cls: 'border-l-[#5C616B] text-[#8A8F98]' };
+  if (cmd.status === '완료') {
+    return { text: `${label} · ${cmd.result || '완료 · ' + whenLabel(cmd.endedAt ?? cmd.createdAt, now)}`, cls: LINE_CLS.green };
   }
+  if (cmd.status === '실패') {
+    const r = cmd.result.trim();
+    // '팝업 때문에 …'·'멈춤 …'은 그대로(이미 무슨 일인지 말함)
+    return { text: `${label} · ${r ? (/^(실패|팝업 때문에|멈춤)/.test(r) ? r : '실패: ' + r) : '실패'}`, cls: LINE_CLS.red };
+  }
+  return { text: `${label} · ${cmd.result || '취소했어요'}`, cls: LINE_CLS.gray };
 }
 
 /** 대리 출근 (집 PC) 블록 */
@@ -68,35 +53,21 @@ export function PcPanel({
   const absent = isAbsent(pc, now);
   const status = pcStatus(pc, now);
 
-  const running = runningCommand(data);
-  const waiting = waitingCommands(data);
-  const progressText = running ? pc.progress || running.progress : '';
-  const prog = parseProgress(progressText);
   const laborOn = data.commands.some((c) => c.kind === '노동' && c.status === '진행');
   const prepOn = data.commands.some((c) => c.kind === '준비' && c.status === '진행');
   const nightOn = data.commands.some((c) => c.kind === '야근' && c.status === '진행');
   // 디자인 '숙제 확인'의 읽는 중 표시: 점호가 진행 중이면 아이콘이 초록으로 돈다
   const rollOn = data.commands.some((c) => c.kind === '점호' && c.status === '진행');
 
-  const barColor = absent ? 'bg-[#EF4444]' : status.tone === 'amber' ? 'bg-[#F59E0B]' : running ? 'bg-[#34D399]' : 'bg-[#5C616B]';
-
-  // 오른쪽 아래: 대기/진행 중 지시
-  const active = running ?? waiting[0] ?? null;
-  const extra = waiting.length - (running ? 0 : 1);
-  const activeText = active
-    ? `${cmdLabel(active)} · ${active.status === '진행' ? '진행 중' : '대기 중'}${extra > 0 ? ` 외 ${extra}건` : ''}`
-    : '대기 중인 지시 없음';
-
-  // 최근 명령 상태 줄
-  const last = data.commands.length ? data.commands[data.commands.length - 1] : null;
-  const showLast =
-    last &&
-    last.id !== hiddenCmdId &&
-    (now - last.createdAt < RECENT_MS || last.status === '대기' || last.status === '진행');
-  const line = showLast && last ? recentLine(last, now) : null;
+  // 상태 줄 하나: 실행기의 실제 상태(닫기 없음). 다른 일을 하는 동안 들어온 지시는 오른쪽에 '대기 N건'
+  const live = liveLine(data, now);
+  const waiting = waitingCommands(data).length;
+  // 끝난 지시 결과는 잠깐 보여 주고 닫을 수 있음
+  const done = lastResult(data, now, hiddenCmdId);
+  const result = done ? resultLine(done, now) : null;
 
   return (
-    <section className="border-b border-[#1F2229] bg-[#111215]/50 px-4 py-4 space-y-3.5">
+    <section className="border-b border-[#1F2229] bg-[#111215]/50 px-4 py-4 space-y-3">
       <div className="flex items-center justify-between gap-2 text-[13px]">
         <div className="flex items-center gap-2 font-medium text-[#EDEDEF] min-w-0">
           <span className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${TONE_BG[status.tone]}`} />
@@ -111,36 +82,24 @@ export function PcPanel({
         </span>
       </div>
 
-      {/* 진행 줄 + 3px 막대 */}
-      <div className="space-y-1.5">
-        <div className="flex items-baseline justify-between gap-3 text-[14px]">
-          <span className="text-[#EDEDEF] font-medium truncate">
-            {running ? `${cmdLabel(running)}${progressText ? ' · ' + progressText : ''}` : '쉬는 중'}
-          </span>
-          {prog && (
-            <span className="font-semibold tabular-nums text-[#EDEDEF] flex-shrink-0">
-              {prog.done}/{prog.total}
-            </span>
-          )}
+      {/* 상태 줄: 실행 중(초록) / 쉬는 중(회색) / 대기 중(주황) / 노동 꺼짐(회색) */}
+      <div
+        className={`pl-3 pr-2.5 py-2.5 bg-[#0B0C0E] border border-[#1F2229] border-l-2 text-[13px] flex items-center justify-between gap-2 ${LINE_CLS[live.tone]}`}
+        aria-live="polite"
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          {live.spin && <Loader2 className="w-3.5 h-3.5 animate-spin flex-shrink-0" />}
+          <span className="break-words [word-break:keep-all]">{live.text}</span>
+          {live.count && <span className="font-semibold tabular-nums flex-shrink-0">{live.count}</span>}
         </div>
-        <div className="h-[3px] w-full bg-[#1F2229] overflow-hidden">
-          <div className={`h-full transition-all duration-300 ${barColor}`} style={{ width: `${prog ? prog.pct : 0}%` }} />
-        </div>
-        <div className="flex items-center justify-between gap-2 text-[12.5px] text-[#8A8F98] tabular-nums">
-          <span className="flex-shrink-0">
-            {pc.popupMinutes == null ? '감독관 확인까지 –' : `감독관 확인까지 약 ${pc.popupMinutes}분`}
-          </span>
-          <span className="truncate text-right">{activeText}</span>
+        {/* 오른쪽 작게: 감독관 확인까지 남은 시간(두 줄), 다른 일을 하는 동안 들어온 지시 수 */}
+        <div className="flex flex-col items-end flex-shrink-0 text-[11px] tabular-nums leading-tight text-[#5C616B]">
+          <span>감독관 확인까지</span>
+          <span>{pc.popupMinutes == null ? '–' : `약 ${pc.popupMinutes}분`}</span>
+          {waiting > 0 && live.tone !== 'amber' && <span className="text-[#F59E0B] mt-0.5">대기 {waiting}건</span>}
         </div>
       </div>
 
-      {/* 노동 할 일: 지금 → 다음, 막힌 일 */}
-      {(laborOn || prepOn || nightOn) && (pc.planNow || pc.planNext) && (
-        <div className="text-[12.5px] text-[#8A8F98] break-words">
-          <span className="text-[#EDEDEF]">{pc.planNow || '준비 중'}</span>
-          {pc.planNext && <span> → 다음: {pc.planNext}</span>}
-        </div>
-      )}
       {pc.blocked.length > 0 && (
         <div className="text-[12.5px] text-[#F59E0B] space-y-0.5">
           {pc.blocked.map((b) => (
@@ -151,20 +110,17 @@ export function PcPanel({
         </div>
       )}
 
-      {/* 최근 명령 상태 줄 */}
-      {line && last && (
+      {/* 끝난 지시 결과(점호 결과 등): 잠깐 보여 주고 X로 닫음 */}
+      {result && done && (
         <div
-          className={`pl-3 py-0.5 bg-[#0B0C0E] border border-[#1F2229] border-l-2 text-[12.5px] flex items-center justify-between gap-2 ${line.cls}`}
+          className={`pl-3 py-0.5 bg-[#0B0C0E] border border-[#1F2229] border-l-2 text-[12.5px] flex items-center justify-between gap-2 ${result.cls}`}
         >
-          <div className="flex items-center gap-2 min-w-0 py-2">
-            {last.status === '진행' && <Loader2 className="w-3.5 h-3.5 animate-spin flex-shrink-0" />}
-            <span className="break-words">{line.text}</span>
-          </div>
+          <span className="break-words py-2 min-w-0">{result.text}</span>
           <button
             type="button"
-            onClick={() => onHideCmd(last.id)}
+            onClick={() => onHideCmd(done.id)}
             className="min-w-[44px] min-h-[44px] -my-0.5 text-[#5C616B] hover:text-[#EDEDEF] flex items-center justify-center flex-shrink-0"
-            aria-label="상태 닫기"
+            aria-label="결과 닫기"
           >
             <X className="w-3.5 h-3.5" />
           </button>

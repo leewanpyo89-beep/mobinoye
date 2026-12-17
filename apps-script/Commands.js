@@ -2,6 +2,8 @@
 // - 화면은 '대기'로 넣고, 대기일 때만 취소할 수 있다. 실행·결과는 실행기(2단계)가 쓴다.
 // - 끝난시각(없으면 만든시각)이 7일 지난 줄은 하루 한 번 지운다(command 처리 때 확인).
 // - 퇴근·야근을 넣으면 대기 중인 노동·채집·교환 준비는 취소된다.
+// - 노동이 이미 켜져 있고 실행기가 응답 중이면 [노동]·[교환]은 대기열에 넣지 않고 바로 '이미 노동 중'으로 끝낸다
+//   (노동 묶음이 도는 몇 분 동안 '대기 중'으로 남지 않게). 쉬거나 팝업 대기 중이면 실행기를 깨운다(runnerPoll의 wake).
 
 var CMD_KINDS_ = ['점호', '노동', '퇴근', '수거', '채집', '자유', '준비', '팝업확인', '야근'];
 var CMD_SOURCES_ = ['버튼', '명령창', '자동'];
@@ -11,6 +13,8 @@ var CMD_TEXT_MAX_ = 500;
 var CMD_RECENT_ = 30;
 var CMD_KEEP_MS_ = 7 * 86400000;
 var PROP_CMD_CLEANUP_DAY_ = 'CMD_CLEANUP_DAY';
+var CMD_LABOR_KINDS_ = ['노동', '준비', '야근'];
+var RUNNER_ALIVE_MS_ = 3 * 60000; // 화면의 '결근' 기준과 같음
 
 /** 시트 줄 → Command */
 function commandFromRow_(t, r) {
@@ -78,6 +82,18 @@ function commandAction_(b) {
     }
   }
 
+  // 노동이 이미 켜져 있으면 바로 끝냄(대기열에 안 넣음)
+  var already = laborAlready_(t, kind, now);
+  if (already) {
+    var done = appendRows_(t, [{
+      'id': id, '내용': text, '종류': kind, '출처': source, '상태': '완료',
+      '결과': already.text, '진행도': '', '만든시각': kstText_(now), '시작시각': kstText_(now), '끝난시각': kstText_(now)
+    }])[0];
+    if (already.wake) runnerWakePut_();
+    appSeenPut_();
+    return { command: commandFromRow_(t, done) };
+  }
+
   // 퇴근·야근: 아직 시작 안 한 노동·채집 지시는 취소한다(점호·수거·명령창은 그대로).
   if (kind === '퇴근' || kind === '야근') {
     for (var j = 0; j < t.rows.length; j++) {
@@ -97,6 +113,26 @@ function commandAction_(b) {
   runnerFlagRaise_(kind === '퇴근' || kind === '야근');
   appSeenPut_();
   return { command: commandFromRow_(t, added) };
+}
+
+/**
+ * [노동]·[교환]인데 노동(노동·교환 준비·야근)이 이미 진행 중이고 실행기가 3분 안에 응답했으면 { text, wake }, 아니면 null.
+ * 교환 준비 중에 [노동]은 실행기가 노동으로 바꿔야 해서 그대로 대기열에 넣는다. 실행기가 꺼져 있으면 대기열에(다시 켜지면 새로 시작).
+ */
+function laborAlready_(t, kind, now) {
+  if (kind !== '노동' && kind !== '준비') return null;
+  var on = '';
+  for (var i = 0; i < t.rows.length && !on; i++) {
+    var r = t.rows[i];
+    var k = get_(t, r, '종류').trim();
+    if (CMD_LABOR_KINDS_.indexOf(k) >= 0 && get_(t, r, '상태').trim() === '진행' && get_(t, r, 'id').trim()) on = k;
+  }
+  if (!on || (kind === '노동' && on === '준비')) return null;
+  var last = parseKst_(pcText_(readPcMap_(), '마지막보고').trim());
+  if (last === null || now - last > RUNNER_ALIVE_MS_) return null;
+  if (on === '야근') return { text: '야근을 거는 중이에요. 끝난 뒤에 다시 눌러 주세요.', wake: false };
+  if (on === '준비') return { text: '이미 교환 준비 중이에요. 쉬는 중이면 지금 바로 다시 봐요.', wake: true };
+  return { text: '이미 노동 중이에요. 노동이 교환 준비도 같이 해요. 쉬는 중이면 지금 바로 다시 봐요.', wake: true };
 }
 
 /** commandCancel: 대기일 때만 취소. 아니면 그대로 돌려준다. */

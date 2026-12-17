@@ -94,6 +94,73 @@ export function waitingCommands(d: Dashboard): Command[] {
   return d.commands.filter((c) => c.status === '대기');
 }
 
+const LABOR_KINDS: CmdKind[] = ['노동', '준비', '야근'];
+
+/** PC 상태 줄 하나 */
+export interface LiveLine {
+  text: string;
+  tone: Tone;
+  /** 실행 중(돌아가는 표시) */
+  spin: boolean;
+  /** 개수 (예 '12/30', 없으면 '') */
+  count: string;
+}
+
+/**
+ * PC 상태 줄: 마지막 지시가 아니라 실행기의 실제 상태.
+ * - 실행 중: 초록 '지금: ○○ → 다음: ○○' (점호·수거 등 다른 지시를 하는 중이면 그 지시)
+ * - 쉬는 중(다음 시설 방문·팝업 대기 등): 회색 '쉬는 중 · 이유'
+ * - 대기 중(실행기가 아직 안 가져간 지시만 있음): 주황 '○○ 대기 중 · PC가 가져가면 시작해요'
+ * - 꺼짐: 회색 '노동 꺼짐'
+ */
+export function liveLine(d: Dashboard, now: number): LiveLine {
+  const pc = d.pc;
+  const absent = isAbsent(pc, now);
+  const running = d.commands.filter((c) => c.status === '진행');
+  const laborCmd = running.find((c) => LABOR_KINDS.includes(c.kind)) ?? null;
+  const other = running.find((c) => !LABOR_KINDS.includes(c.kind)) ?? null;
+  const waiting = waitingCommands(d);
+  const line = (text: string, tone: Tone, spin = false, count = ''): LiveLine => ({ text, tone, spin, count });
+
+  if (!absent && other) {
+    const p = pc.currentCmdId === other.id ? pc.progress || other.progress : other.progress;
+    const prog = parseProgress(p);
+    return line(`지금: ${cmdLabel(other)}${p ? ' · ' + p : ''}`, 'green', true, prog ? `${prog.done}/${prog.total}` : '');
+  }
+  if (!absent && laborCmd) {
+    const ls = pc.labor ?? null;
+    // 예전 실행기는 노동 상태를 안 보냄: 진행도 글자로 짐작
+    const state = ls ? ls.state : /^팝업 대기/.test(pc.progress) ? '팝업' : /^쉬는 중/.test(pc.progress) ? '쉼' : '실행';
+    if (state === '팝업') return line('쉬는 중 · 팝업 때문에 멈춤 · 게임에서 팝업 누르고 [눌렀어요]', 'gray');
+    if (state === '쉼') {
+      const why = ls ? ls.why || (ls.until ? `${kstHHMM(ls.until)}까지` : '') : pc.progress.replace(/^쉬는 중\s*/, '');
+      return line(`쉬는 중${why ? ' · ' + why : ''}`, 'gray');
+    }
+    const nowText = pc.planNow || pc.progress || '게임 상태 읽는 중';
+    // 개수는 진행도가 지금 할 일과 다를 때만(할 일 이름 안의 '미션 0/3'은 개수가 아님)
+    const prog = pc.progress && pc.progress !== pc.planNow ? parseProgress(pc.progress) : null;
+    return line(`지금: ${nowText}${pc.planNext ? ' → 다음: ' + pc.planNext : ''}`, 'green', true, prog ? `${prog.done}/${prog.total}` : '');
+  }
+  if (waiting.length) return line(`${cmdLabel(waiting[0])} 대기 중 · PC가 가져가면 시작해요`, 'amber');
+  if (laborCmd) return line('노동 멈춤 · 실행기 응답 없음', 'gray');
+  return line('노동 꺼짐', 'gray');
+}
+
+/** 끝난 지시 결과를 보여 주는 시간 */
+export const RESULT_MS = 10 * 60_000;
+
+/** 가장 최근에 끝난 지시 (RESULT_MS 안, 닫은 것이면 없음) */
+export function lastResult(d: Dashboard, now: number, hiddenId: string | null): Command | null {
+  let best: Command | null = null;
+  for (const c of d.commands) {
+    if (c.status !== '완료' && c.status !== '실패' && c.status !== '취소') continue;
+    const at = c.endedAt ?? c.createdAt;
+    if (now - at >= RESULT_MS) continue;
+    if (!best || at >= (best.endedAt ?? best.createdAt)) best = c;
+  }
+  return best && best.id !== hiddenId ? best : null;
+}
+
 /** 같은 게임일이면 'HH:MM', 아니면 'M/D HH:MM' (한국시간) */
 export function whenLabel(ms: number | null | undefined, now: number): string {
   if (ms == null || !Number.isFinite(ms)) return '–';

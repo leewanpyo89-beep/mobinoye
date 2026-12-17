@@ -72,6 +72,8 @@ PcState = {
   buy: { name, need, bag, buy, for: string[] }[]    // 사다 주세요(20줄): 이번 주 남은 교환에 필요한 양 / 가방 / 살 개수(= 필요 − 가방, 0이면 가방에 있음) / 어디에 쓰는지(4개, 그대로 교환하면 '교환'). 채집 도구가 필요하면 '곤충 채집 도구'(필요 1, 어디에 = 채집물) 줄도
   bought: string[]                                  // 이번 주에 [샀어요]를 누른 이름
   workshop: { fac, slots, total, done, busy, end, visitAt }[]  // 가공 시설(12줄): 칸 수 / 지금 작업 수(끝났는데 안 받은 것 포함) / 끝난 수 / 가공 중인 것 / 다 끝나는 시각(ms) / 노동이 다음에 들르는 시각(ms, 노동 중일 때만)
+  labor: { mode: '노동'|'준비'|'야근'; state: '실행'|'쉼'|'팝업'; until: number|null; why: string } | null
+                                                    // 실행기의 실제 노동 상태(꺼짐·예전 실행기면 null): 실행 = 묶음을 도는 중, 쉼 = 다음 시설 방문 등을 기다림(until 쉬는 시각, why 앱에 보일 이유 60자 예 '14:51 금속 가공 시설 들를 때까지'), 팝업 = 감독관 팝업 대기
 }
 Command = { id: string; text: string; kind: CmdKind; source: CmdSource; status: CmdStatus;
             result: string; progress: string; createdAt: number; startedAt: number|null; endedAt: number|null }
@@ -161,7 +163,7 @@ Prep = {
 | `itemDelete` | `id` | `{}` | 삭제됨 칸에 시각 기록(되돌리기 가능) |
 | `itemRestore` | `id` | `{ item }` | 삭제됨 칸 비움 |
 | `itemReorder` | `cycle`, `ids: string[]` | `{}` | ids 순서대로 order 0,1,2… 다시 매김. 목록에 없는 항목은 뒤로 |
-| `command` | `id`(앱이 만든 uuid), `kind`, `text`, `source` | `{ command }` | 명령 탭에 `대기`로 추가('앱 열림' 표시도). 같은 id가 있으면 그걸 돌려줌(두 번 눌러도 하나). `점호`·`수거`·`팝업확인`은 같은 종류가 `대기` 중이면 새로 만들지 않고 그걸 돌려줌. `퇴근`을 넣으면 `대기` 중인 `노동`·`채집`은 `취소`(결과 '퇴근으로 취소됐어요.'). text는 500자까지 |
+| `command` | `id`(앱이 만든 uuid), `kind`, `text`, `source` | `{ command }` | 명령 탭에 `대기`로 추가('앱 열림' 표시도). 같은 id가 있으면 그걸 돌려줌(두 번 눌러도 하나). `점호`·`수거`·`팝업확인`은 같은 종류가 `대기` 중이면 새로 만들지 않고 그걸 돌려줌. `퇴근`을 넣으면 `대기` 중인 `노동`·`채집`은 `취소`(결과 '퇴근으로 취소됐어요.'). `노동`·`준비`인데 노동(`노동`·`준비`·`야근`)이 이미 `진행` 중이고 실행기가 3분 안에 보고했으면 대기열에 넣지 않고 바로 `완료`로 만든다(결과 '이미 노동 중이에요. …'·'이미 교환 준비 중이에요. …'·'야근을 거는 중이에요. …', 노동·교환 준비 중이면 `runnerPoll`의 `wake`로 실행기를 깨움). 단 교환 준비 중의 `노동`은 실행기가 노동으로 바꾸므로 그대로 `대기`. text는 500자까지 |
 | `commandCancel` | `id` | `{ command }` | `대기`일 때만 `취소`로. 아니면 그대로 돌려줌 |
 | `settingsSave` | `settings: Partial<Settings>` | `{ settings }` | 아는 키만, 숫자는 숫자로. remoteUrl은 `https://`만 허용(아니면 bad_request) |
 | `buyCheck` | `name`(40자), `done: boolean` | `{ bought: string[] }` | 사다 주세요 [샀어요] 표시(true)·취소(false). PC상태 `샀어요`에 { 이름: 주간키 }로 남기고 이번 주 것만 돌려준다(40개) |
@@ -184,9 +186,9 @@ Prep = {
 
 | action | 인자 | 결과 | 동작 |
 |---|---|---|---|
-| `runnerSync` | `runnerId`, `startedAt`, `claim`, `holding?: string[]`, `status: { gameRunning, connector, currentCmdId, progress, popupMinutes, lastError, manualCook?, planNow?, planNext?, blocked?, buy?, workshop? }` | `{ command: Command\|null, settings, serverNow, stopWaiting, memos: string[]\|null, prep: { names, need: {name, need}[], week: {name, need}[] }\|null }` | PC상태 탭에 상태 기록(마지막보고=서버 시각). `claim=true`(실행기가 다음 지시를 받을 수 있음)면 남아 있던 `진행` 지시는 `실패`로 닫고(단 `holding`에 있는 id = 실행기가 이어서 하는 노동은 그대로), `대기` 중 다음 지시를 `진행`으로 바꿔 돌려준다. `stopWaiting`: `퇴근`이 `대기` 중인지(실행 중인 작업을 멈추라는 신호). `memos`: 돌려준 지시가 `노동`·`준비`·`자유`면 메모 탭에서 사용 칸이 빈 최근 메모 40개. `prep`: 돌려준 지시가 `점호`·`노동`·`준비`·`자유`이거나 `holding`이 있으면 교환 준비물 이름·필요 수. `manualCook`(보냈을 때만)은 PC상태 `직접요리`에, `planNow`·`planNext`·`blocked`(보냈을 때만)는 `지금할일`·`다음할일`·`막힌일`(줄바꿈으로 나눔)에, `buy`(보냈을 때만, 20줄, 살 개수는 서버가 필요 − 가방으로 다시 셈)는 `사다주세요`(JSON)에, `workshop`(보냈을 때만, 12줄)은 `공방`(JSON)에 씀 |
-| `runnerPoll` | 없음, 또는 `runnerSync` 인자 전부(`claim: true`) | `{ waiting, stopWaiting, appActive, sync? }` | 시트를 안 읽고 캐시만 봄(캐시에 없으면 시트로 셈). `waiting`: `대기` 지시가 있는지, `stopWaiting`: `퇴근`이 `대기` 중인지, `appActive`: 2분 안에 앱이 `dashboard`를 읽었거나 지시를 넣었는지(실행기는 이때 1.5초, 아니면 5초마다 확인). `runnerSync` 인자와 `claim: true`를 같이 보내면 `waiting`일 때 같은 요청에서 잠금을 잡고 `runnerSync`까지 해서 `sync`에 그 결과를 준다(접수 왕복 한 번 줄임). 대기 지시가 없으면 잠금 없이 끝남 |
-| `runnerProgress` | `id`, `progress`(60자) | `{ command }` | 진행 중인 지시와 PC상태의 진행도 |
+| `runnerSync` | `runnerId`, `startedAt`, `claim`, `holding?: string[]`, `status: { gameRunning, connector, currentCmdId, progress, popupMinutes, lastError, manualCook?, planNow?, planNext?, blocked?, buy?, workshop?, labor? }` | `{ command: Command\|null, settings, serverNow, stopWaiting, memos: string[]\|null, prep: { names, need: {name, need}[], week: {name, need}[] }\|null }` | PC상태 탭에 상태 기록(마지막보고=서버 시각). `claim=true`(실행기가 다음 지시를 받을 수 있음)면 남아 있던 `진행` 지시는 `실패`로 닫고(단 `holding`에 있는 id = 실행기가 이어서 하는 노동은 그대로), `대기` 중 다음 지시를 `진행`으로 바꿔 돌려준다. `stopWaiting`: `퇴근`이 `대기` 중인지(실행 중인 작업을 멈추라는 신호). `memos`: 돌려준 지시가 `노동`·`준비`·`자유`면 메모 탭에서 사용 칸이 빈 최근 메모 40개. `prep`: 돌려준 지시가 `점호`·`노동`·`준비`·`자유`이거나 `holding`이 있으면 교환 준비물 이름·필요 수. `manualCook`(보냈을 때만)은 PC상태 `직접요리`에, `planNow`·`planNext`·`blocked`(보냈을 때만)는 `지금할일`·`다음할일`·`막힌일`(줄바꿈으로 나눔)에, `buy`(보냈을 때만, 20줄, 살 개수는 서버가 필요 − 가방으로 다시 셈)는 `사다주세요`(JSON)에, `workshop`(보냈을 때만, 12줄)은 `공방`(JSON)에, `labor`(보냈을 때만, null이면 지움)는 `노동상태`(JSON)에 씀 |
+| `runnerPoll` | 없음, 또는 `runnerSync` 인자 전부(`claim: true`) | `{ waiting, stopWaiting, appActive, wake, sync? }` | 시트를 안 읽고 캐시만 봄(캐시에 없으면 시트로 셈). `waiting`: `대기` 지시가 있는지, `stopWaiting`: `퇴근`이 `대기` 중인지, `appActive`: 2분 안에 앱이 `dashboard`를 읽었거나 지시를 넣었는지(실행기는 이때 1.5초, 아니면 5초마다 확인), `wake`: 노동 중에 앱에서 [노동]·[교환]을 또 눌렀음(한 번만 true, 실행기는 쉬거나 팝업 대기 중이면 바로 다시 해 봄). `runnerSync` 인자와 `claim: true`를 같이 보내면 `waiting`일 때 같은 요청에서 잠금을 잡고 `runnerSync`까지 해서 `sync`에 그 결과를 준다(접수 왕복 한 번 줄임). 대기 지시가 없으면 잠금 없이 끝남 |
+| `runnerProgress` | `id`, `progress`(60자), `labor?`, `planNow?`, `planNext?` | `{ command }` | 진행 중인 지시와 PC상태의 진행도. 노동은 상태가 바뀔 때(묶음 시작·줄마다·쉼·팝업 대기) `labor`·`planNow`·`planNext`도 같이 보냄(보낸 것만 바꿈, `runnerSync`와 같은 칸) |
 | `runnerResult` | `id`, `status`(`완료`\|`실패`), `result`(500자), `rollCall?` | `{ command, applied }` | `진행`인 지시만 끝냄. 점호 자료가 있으면 지시가 없어도 반영(아래). 마지막점호(시도)·마지막점호성공(읽은 시각) 기록 |
 | `runnerEnqueueAuto` | `id` | `{ command, added }` | 출처 `자동` 점호 넣기. 점호가 `대기`·`진행` 중이면 안 넣음(실행기가 1시간마다·05:40) |
 | `runnerWork` | `id`, `kind`, `startedAt`, `endedAt`, 그리고 `change` (`{ items: {이름: 변화}, gold }`) 또는 `before`·`after` (`{ items: {이름: 개수}, gold }`), `cur?` (`{ items, gold }`), `missions?` (`{ daily, weekly, growth }`, 점호와 같은 모양, 못 읽은 건 null) | `{ recorded, delta, judged }` | 실행기가 한 채집·가공·제작의 재료 변화를 기준값 탭 `작업` 줄로 남김. 노동은 `change`(실행기 명령이 바꾼 양: 가공 넣기 재료, 받기·제작 결과, 제작 재료, 채집 개수, 골드 cost)를 보내 쉬는 시간·팝업 대기에 직접 한 교환·구매가 섞이지 않게 한다. 명령창 채집·수거는 `before`·`after` 차이(한쪽이라도 못 읽으면 안 남김). 판정할 네 재료의 변화가 0이면 안 남김. 판정에서 이 변화를 뺀다. `cur`(묶음 끝 재료)·`missions`가 있으면 점호를 기다리지 않고 그걸로 바로 판정(`judged`: 바꾼 자동 칸 수) |
@@ -251,7 +253,7 @@ RollCall = {
 |---|---|
 | 항목 | id, 제목, 설명, 주기, 구분, 자동키, 순서, 삭제됨, 마을, 교환(Trade[] JSON), 장소 |
 | 체크 | 항목id, 기간키, 자동상태, 자동진행도, 자동메모, 자동시각, 직접상태, 직접시각 |
-| PC상태 | 키, 값 (키: 마지막보고, 게임실행, 커넥터상태, 현재작업id, 진행도, 마지막점호, 마지막점호성공, 감독관확인까지분, 실행기시작, 실행기id, 마지막오류, 직접요리, 지금할일, 다음할일, 막힌일, 사다주세요, 샀어요, 공방) |
+| PC상태 | 키, 값 (키: 마지막보고, 게임실행, 커넥터상태, 현재작업id, 진행도, 마지막점호, 마지막점호성공, 감독관확인까지분, 실행기시작, 실행기id, 마지막오류, 직접요리, 지금할일, 다음할일, 막힌일, 사다주세요, 샀어요, 공방, 노동상태) |
 | 명령 | id, 내용, 종류, 출처, 상태, 결과, 진행도, 만든시각, 시작시각, 끝난시각 |
 | 재료 | 시각, 게임일, 통나무, 생가죽, 상급 생가죽, 상급 생가죽+, 골드, 가방무게, 가방최대, 가공완료, 명령id, 읽은시각, 가방목록 |
 | 기준값 | 기준종류, 기간키, 종류, 시각, 통나무, 생가죽, 상급 생가죽, 상급 생가죽+, 골드, 명령id, 시작시각, 끝시각 |

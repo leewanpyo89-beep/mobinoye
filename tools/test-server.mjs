@@ -440,7 +440,7 @@ test('setup: 탭 9개·머리글·처음 항목 9개, 두 번 실행해도 그�
   eq(first.renamedFirstSheet, true);
   eq(first.itemsSeeded, 9);
   eq(first.settingsAdded, 33);
-  eq(first.pcKeysAdded, 18);
+  eq(first.pcKeysAdded, 19);
   eq(first.tokenSet, true);
   const names = s.state.ss.getSheets().map((x) => x.getName());
   eq(names, ['항목', '체크', 'PC상태', '명령', '재료', '기준값', '설정', '메모', '공방표']);
@@ -470,7 +470,7 @@ test('setup: 탭 9개·머리글·처음 항목 9개, 두 번 실행해도 그�
   ok(s.rows('설정').every((r) => r['설명']), '설정 설명');
   eq(s.rows('설정').find((r) => r['키'] === 'popupLimitMin')['값'], '60');
   eq(s.rows('PC상태').map((r) => r['키']), ['마지막보고', '게임실행', '커넥터상태', '현재작업id', '진행도', '마지막점호',
-    '마지막점호성공', '감독관확인까지분', '실행기시작', '실행기id', '마지막오류', '직접요리', '지금할일', '다음할일', '막힌일', '사다주세요', '샀어요', '공방']);
+    '마지막점호성공', '감독관확인까지분', '실행기시작', '실행기id', '마지막오류', '직접요리', '지금할일', '다음할일', '막힌일', '사다주세요', '샀어요', '공방', '노동상태']);
   eq(s.rows('설정').find((r) => r['키'] === 'laborRecipes')['값'], '[]', '목록 설정은 JSON 글자');
 
   // 두 번째 실행
@@ -479,7 +479,7 @@ test('setup: 탭 9개·머리글·처음 항목 9개, 두 번 실행해도 그�
   eq(s.state.ss.getSheets().length, 9);
   eq(s.rows('항목').length, 9);
   eq(s.rows('설정').length, 33);
-  eq(s.rows('PC상태').length, 18);
+  eq(s.rows('PC상태').length, 19);
   eq(s.headers('항목').length, 11);
 
   // 로그: 토큰은 '설정됨'만, 값은 절대 안 나옴
@@ -529,7 +529,7 @@ test('dashboard: 모양과 기본값', () => {
   eq(d.commands, []);
   eq(d.materials, null);
   eq(d.pc, { lastReport: null, gameRunning: null, connector: '알 수 없음', currentCmdId: '', progress: '', lastRollCall: null,
-    lastRollCallOk: null, popupMinutes: null, runnerStart: null, lastError: '', manualCook: [], planNow: '', planNext: '', blocked: [], buy: [], bought: [], workshop: [] });
+    lastRollCallOk: null, popupMinutes: null, runnerStart: null, lastError: '', manualCook: [], planNow: '', planNext: '', blocked: [], buy: [], bought: [], workshop: [], labor: null });
   eq(d.settings, {
     remoteName: 'Chrome 원격 데스크톱', remoteUrl: 'https://remotedesktop.google.com/access', rollCallAlertHour: 22,
     popupLimitMin: 60, tracyHideLimit: 10, tracyHideLogs: 1, tracyFineLimit: 10, tracyFineLogs: 10, malcolmQty: 30,
@@ -580,7 +580,7 @@ test('dashboard: 현재 기간 체크만, PC상태·재료 읽기', () => {
   const d2 = good(s.api('dashboard'));
   eq(d2.pc, { lastReport: kst('2026-12-15T11:59:30'), gameRunning: true, connector: '로그아웃', currentCmdId: '',
     progress: '경갑 제작 12/30', lastRollCall: null, lastRollCallOk: kst('2026-12-15T11:00:00'), popupMinutes: 12,
-    runnerStart: null, lastError: '팝업 확인 필요', manualCook: [], planNow: '', planNext: '', blocked: [], buy: [], bought: [], workshop: [] });
+    runnerStart: null, lastError: '팝업 확인 필요', manualCook: [], planNow: '', planNext: '', blocked: [], buy: [], bought: [], workshop: [], labor: null });
   eq(d2.materials, { at: kst('2026-12-15T11:30:00'), dayKey: 'D2026-12-15', logs: 120, hide: 7, fineHide: 3, fineHidePlus: 1,
     gold: 123456, bagWeight: 850, bagMax: 1000, alteringDone: 2, bagItems: null });
   s.writeDirect('PC상태', pcRow('게임실행'), { '값': 'FALSE' });
@@ -1466,6 +1466,74 @@ test('미션: 초기화 뒤에도 지난 기간 목록 그대로면 판정 안 �
   eq(autoOf(s, '일일 미션', 'D2026-12-15').status, '완료');
 });
 
+test('command: 노동이 켜져 있으면 [노동]·[교환]은 대기열에 안 넣고 바로 끝냄(실행기가 응답 중일 때만), wake는 한 번', () => {
+  const s = ready();
+  addCmd(s, 'cmd-labor-1', '노동');
+  eq(sync(s, true).command.id, 'cmd-labor-1');
+  s.clock.now += 60_000;
+  const c = addCmd(s, 'cmd-labor-2', '노동');
+  eq(c.status, '완료');
+  eq(c.result, '이미 노동 중이에요. 노동이 교환 준비도 같이 해요. 쉬는 중이면 지금 바로 다시 봐요.');
+  eq([c.startedAt, c.endedAt], [s.clock.now, s.clock.now]);
+  const p = good(s.api('runnerPoll', {}));
+  eq([p.waiting, p.wake], [false, true], '대기 표시 없이 깨우기만');
+  eq(good(s.api('runnerPoll', {})).wake, false, '깨우기는 한 번만');
+  const prep = addCmd(s, 'cmd-prep-01', '준비');
+  eq(prep.status, '완료');
+  ok(prep.result.startsWith('이미 노동 중이에요'));
+  eq(good(s.api('runnerPoll', {})).wake, true);
+  eq(cmdRow(s, 'cmd-labor-1')['상태'], '진행', '하던 노동은 그대로');
+  eq(sync(s, true, {}, { holding: ['cmd-labor-1'] }).command, null, '실행기가 가져갈 것 없음');
+  // 실행기가 3분 넘게 응답이 없으면 대기열에(다시 켜지면 새로 시작)
+  s.clock.now += 3 * 60_000 + 1000;
+  eq(addCmd(s, 'cmd-labor-3', '노동').status, '대기');
+  eq(good(s.api('runnerPoll', {})).wake, false);
+
+  // 교환 준비 중: [교환]은 바로 끝냄, [노동]은 실행기가 노동으로 바꿔야 해서 대기열에
+  const s2 = ready();
+  addCmd(s2, 'cmd-prep-01', '준비');
+  sync(s2, true);
+  eq(addCmd(s2, 'cmd-prep-02', '준비').result, '이미 교환 준비 중이에요. 쉬는 중이면 지금 바로 다시 봐요.');
+  eq(addCmd(s2, 'cmd-labor-1', '노동').status, '대기');
+  // 야근을 거는 중: 바로 끝내되 깨우지 않음
+  const s3 = ready();
+  addCmd(s3, 'cmd-night-1', '야근');
+  sync(s3, true);
+  const n = addCmd(s3, 'cmd-labor-1', '노동');
+  eq([n.status, n.result], ['완료', '야근을 거는 중이에요. 끝난 뒤에 다시 눌러 주세요.']);
+  eq(good(s3.api('runnerPoll', {})).wake, false);
+  // 노동이 꺼져 있으면 그대로 대기
+  const s4 = ready();
+  sync(s4, false);
+  eq(addCmd(s4, 'cmd-labor-1', '노동').status, '대기');
+});
+
+test('노동상태: runnerSync·runnerProgress가 보낸 실행·쉼·팝업을 dashboard pc.labor로(보낸 때만 바꿈, 틀리면 null)', () => {
+  const s = ready();
+  const pcOf = () => good(s.api('dashboard')).pc;
+  eq(pcOf().labor, null);
+  const until = kst('2026-12-15T12:30:00');
+  sync(s, false, { labor: { mode: '노동', state: '쉼', until, why: '12:51 금속 가공 시설 들를 때까지\n' } });
+  eq(pcOf().labor, { mode: '노동', state: '쉼', until, why: '12:51 금속 가공 시설 들를 때까지' });
+  addCmd(s, 'cmd-labor-1', '노동');
+  const c = sync(s, true).command;
+  eq(pcOf().labor.state, '쉼', '보내지 않으면 그대로');
+  good(s.api('runnerProgress', { id: c.id, progress: '초파리 채집', labor: { mode: '노동', state: '실행', until: null, why: '' }, planNow: '초파리 채집', planNext: '나무 진액 채집' }));
+  let pc = pcOf();
+  eq([pc.labor, pc.planNow, pc.planNext, pc.progress], [{ mode: '노동', state: '실행', until: null, why: '' }, '초파리 채집', '나무 진액 채집', '초파리 채집']);
+  good(s.api('runnerProgress', { id: c.id, progress: '팝업 대기' }));
+  pc = pcOf();
+  eq([pc.labor.state, pc.planNow], ['실행', '초파리 채집'], '진행도만 보내면 나머지는 그대로');
+  sync(s, false, { labor: { mode: '노동', state: '팝업', until: 'x', why: 3 } });
+  eq(pcOf().labor, { mode: '노동', state: '팝업', until: null, why: '' });
+  sync(s, false, { labor: { mode: '해킹', state: '실행' } });
+  eq(pcOf().labor, null, '틀린 값은 null');
+  sync(s, false, { labor: { mode: '야근', state: '실행', until: null, why: 'w'.repeat(100) } });
+  eq(pcOf().labor.why.length, 60);
+  sync(s, false, { labor: null });
+  eq(pcOf().labor, null, '노동이 꺼지면 지움');
+});
+
 test('runnerProgress / runnerEnqueueAuto', () => {
   const s = ready();
   addCmd(s, 'cmd-roll-01', '점호');
@@ -1825,6 +1893,7 @@ test('runnerSync: 점호·노동·교환 준비에 준비물을 주고, 퇴근�
   ok(r.prep && r.prep.need.length === 2);
   ok(Array.isArray(r.memos), '교환 준비에도 메모');
   eq(sync(s, true, {}, { holding: ['cmd-prep-01'] }).prep.names.length, 2, '붙잡은 동안에도 줌');
+  result(s, 'cmd-prep-01', null);
   // 대기 중인 교환 준비는 퇴근이 취소
   addCmd(s, 'cmd-prep-02', '준비');
   addCmd(s, 'cmd-stop-01', '퇴근');
