@@ -16,13 +16,14 @@ import {
   alterKnown, cleanShop, durText, emptyShop, estimateSec, gradeOf, facilityTimes, fillShop, hm, learnDiff, learnFull, learnRead, levelFacsOf, markLevelFacs, shopFromRows, shopRows, visitPlan, workshopRows,
   alterRank, pickAlter, sameSig, sameText,
 } from '../runner/lib/workshop.mjs';
-import { toastForAlterBlock, toastForBag, toastForConnector, toastForResult, toastForTool } from '../runner/lib/toast.mjs';
+import { toastForAlterBlock, toastForFall, toastForBag, toastForConnector, toastForResult, toastForTool } from '../runner/lib/toast.mjs';
 import { goldCost, nightLeft, rewardItems, workChange } from '../runner/lib/work.mjs';
 import {
   DEFAULT_LEVEL, blockText, buildPlan, classifyCall, completedPicks, connectorCmd, defaultBase, defaultLate, execLines, matchCalls,
   parseRead, planReadCommands, planText, readTargets, recipeLookupCommands, recipesFromLookup, retryFirst, skillOrder, snapshotOf,
   actionCleared, gainedOf, levelFirst, messageOf, usageOf, buyList, keepBuy, refreshBuyBag, BUY_KEEP_MS, isFood, bagOfCall, ITEMS_CMD, STEP, toolNameOf, stoppedBy, gatherTarget, gatherDueAt, learnGatherRate, weekEndsAt, nextKstAt,
   FAC_BLOCK_MS, blockFor, withBagReads, stopOutcome, activityStoppable, ACTIVITY_CMD,
+  fallBlock, FALL_REST_MS, FALL_DAY_MAX, GATHER_SLACK_MAX,
 } from '../runner/lib/plan.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -703,6 +704,8 @@ eq(buildPlan({ read: rd4, settings: ST4, need: [], now: 1000 }).lines.filter((l)
   const potato = pG.lines.find((l) => l.key === 'gather:감자');
   eq([potato.text, potato.target], ['감자 채집 (부족 10개)', 15]);
   eq(pG.lines.find((l) => l.key === 'gather:초파리').target, 30);
+  eq(potato.short, 10, '교환 부족 채집은 모자란 양을 같이(넘어지면 사다 주세요에 올릴 양)');
+  ok(!('short' in pG.lines.find((l) => l.key === 'gather:초파리')), '레벨업 채집은 없음');
   eq(buildPlan({ read: rdG, settings: { ...SG, laborLevelGather: 12 }, need: needG, gatherable: gG, now: 1000 }).lines.find((l) => l.key === 'gather:초파리').target, 12);
   eq(pG.bagFull, null);
   // 가방 85% 이상: 레벨업 채집은 쉬고 교환 부족분만, 알림용 bagFull
@@ -1624,6 +1627,72 @@ eq(isFood('특제 기력 보충 라임 주스', { '특제 기력 보충 라임 �
   ok(t.includes('전투복 장갑S'), '12-17 스킬: 천옷 제작은 6번째라 예전(먼저 할 2개 + 낮은 3개)엔 빠졌음');
   eq(t.slice(0, 6), ['사슬 갑옷 장갑S', '가죽 갑옷 장갑S', '숏소드', '크리스탈 스태프S', '라이트 크로스보우S', '전투복 장갑S'], '스킬 순서대로(먼저 할 스킬 → 레벨 낮은 순)');
   ok(planReadCommands({ craftNames: t }).some((x) => x.key === 'craft:전투복 장갑S'), '한 번 읽기(12개)에 들어감');
+}
+
+// ---------- 채집 시간 배우기: 실행기가 멈춘 결과로는 이동 시간을 안 배움(12-17 초파리 이동 186→243초) ----------
+{
+  // 12-17 실제: 초파리 목표 30개 어림 멈춤 2개 194초 → 예전엔 이동 186초
+  const a = learnGatherRate(null, 2, 194, { cut: 'target', target: 30 });
+  eq([a.travel, a.per, a.slack], [60, 4, 112], '이동은 그대로, 목표의 80%도 못 캤으니 여유 +28개 × 4초');
+  eq(gatherDueAt(0, 30, a), (60 + 112 + 120) * 1000, '다음 어림 = 이동 + 여유 + 목표 × 개당');
+  // 우유: 목표 9개에 0개(어림 멈춤) → 여유만 늘림(예전엔 0개라 아무것도 안 배워 계속 0개)
+  const milk = { per: 4.91, travel: 60, n: 1, t: 0 };
+  eq(learnGatherRate(milk, 0, 104, { cut: 'target', target: 9 }).slack, 44, '0개도 여유를 늘림');
+  eq(learnGatherRate(milk, 0, 104), milk, '끝까지 갔는데 0개면 그대로');
+  // 방문 시각·퇴근·게임에서 멈춤: 30개 미만이면 아무것도 안 배움
+  const sj = { per: 1.97, travel: 60, n: 6, t: 0 };
+  eq(learnGatherRate(sj, 14, 137, { cut: 'visit', target: 30 }), sj, '방문 시각 멈춤 14개(12-17 18:55 진정초 이동 109초)');
+  eq(learnGatherRate(sj, 10, 80, { cut: 'other' }), sj, '퇴근 등');
+  // 30개 이상이면 멈춘 결과라도 개당 시간만(이동 + 여유를 뺀 시간으로)
+  const b = learnGatherRate({ per: 8, travel: 60, slack: 100, n: 2, t: 0 }, 44, 476, { cut: 'target', target: 30 });
+  eq([b.travel, b.slack, b.per], [60, 100, 7.67], '(476 − 60 − 100) / 44 = 7.18 → 8 × 0.6 + 7.18 × 0.4');
+  // 목표보다 크게 넘침(30개 미만): 여유를 줄임, 0 아래로는 안 감
+  eq(learnGatherRate({ per: 4, travel: 60, slack: 50, n: 1, t: 0 }, 10, 150, { cut: 'target', target: 6 }).slack, 34, '10 − 6 = 4개 × 4초');
+  ok(!('slack' in learnGatherRate({ per: 4, travel: 60, slack: 10, n: 1, t: 0 }, 20, 150, { cut: 'target', target: 6 })), '0이 되면 뺌');
+  eq(learnGatherRate({ per: 4, travel: 60, slack: 290, n: 1, t: 0 }, 0, 400, { cut: 'target', target: 20 }).slack, GATHER_SLACK_MAX, '여유는 5분까지');
+  // 목표의 80~130%면 그대로
+  const c = { per: 4, travel: 60, n: 1, t: 0 };
+  eq(learnGatherRate(c, 25, 200, { cut: 'target', target: 30 }), c);
+  // 끝까지 갔는데 30개 미만: 9분 한도 근처면 느린 채집(개당 시간), 짧으면 이동 시간(예전과 같음)
+  const slow = learnGatherRate({ per: 4, travel: 60, n: 1, t: 0 }, 20, 541);
+  eq([slow.travel, slow.per], [60, Math.round((4 * 0.6 + ((541 - 60) / 20) * 0.4) * 100) / 100], '9분에 20개 = 느린 채집');
+  eq(learnGatherRate({ per: 4, travel: 60, n: 1, t: 0 }, 10, 140).travel, 100, '짧게 끝까지 간 결과는 이동 시간');
+  // 12-17 초파리 순서 그대로: 예전 규칙은 이동 243초, 새 규칙은 이동 60초 그대로
+  const seq = [[2, 194, 'target'], [38, 544, null], [34, 487, 'target'], [44, 476, 'target'], [34, 444, 'target'], [22, 442, 'target'], [24, 470, 'target'], [30, 494, 'target']];
+  let r = null;
+  for (const [g, sec, cut] of seq) r = learnGatherRate(r, g, sec, { cut, target: 30 });
+  eq(r.travel, 60, '이동 시간은 안 늘어남');
+  ok(r.slack > 0 && r.per > 0, '모자랐던 것은 여유와 개당 시간으로');
+}
+
+// ---------- 25번: 채집 중 공격받아 넘어짐 → 그 채집물만 1시간 쉼, 하루 2번째면 다음 06:00까지 ----------
+{
+  const KST = (d, h, m = 0) => Date.UTC(2026, 11, d, h - 9, m);
+  const a = fallBlock(null, KST(17, 11, 26));
+  eq([a.n, a.allDay, a.until, a.reason], [1, false, KST(17, 11, 26) + FALL_REST_MS, '공격받아 넘어짐'], '처음: 1시간 쉼(바로 다시 안 함)');
+  eq(a.rec, { day: KST(18, 6), n: 1 });
+  const b = fallBlock(a.rec, KST(17, 12, 52));
+  eq([b.n, b.allDay, b.until, b.reason], [2, true, KST(18, 6), '공격받아 넘어짐(오늘 2번)'], '하루 2번째: 다음 06:00까지');
+  eq(FALL_DAY_MAX, 2);
+  eq(fallBlock(b.rec, KST(18, 6, 30)).n, 1, '06:00이 지나면 0부터');
+  eq(fallBlock(b.rec, KST(18, 5, 59)).allDay, true, '06:00 전이면 같은 날');
+  eq(fallBlock(null, KST(17, 11), 2).allDay, true, 'Claude가 한 응답에서 두 번 넘어졌으면 2번으로 셈');
+  // 12-17 실제 6번(11:26·11:30·12:52·13:03·17:39·17:50) → 새 규칙이면 11:26(1시간 쉼) · 12:52(내일까지) 2번만
+  let rec = null;
+  let until = 0;
+  const fell = [];
+  for (const t of [[11, 26], [11, 30], [12, 52], [13, 3], [17, 39], [17, 50]].map(([h, m]) => KST(17, h, m))) {
+    if (t < until) continue; // 쉬는 중이면 안 감
+    const f = fallBlock(rec, t);
+    rec = f.rec;
+    until = f.until;
+    fell.push(f.n);
+  }
+  eq(fell, [1, 2], '오늘 6번 → 2번');
+  const t = toastForFall('달걀', 2, 35);
+  eq(t.title, '달걀: 오늘 2번 넘어져서 내일 06:00까지 쉬어요');
+  ok(t.body.includes('모자란 35개') && t.key === 'fall-달걀');
+  ok(!toastForFall('달걀', 2, 0).body.includes('사다 주세요'), '레벨업 재료면 사다 주세요 말은 안 함');
 }
 
 console.log(`실행기 테스트: 확인 ${n}개 모두 통과`);

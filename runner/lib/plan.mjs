@@ -88,32 +88,52 @@ export function gatherTarget(qty) {
 
 /**
  * 채집 개당 시간 배우기(채집물마다): rate { per: 초/개, travel: 이동 초, n, t }
- * 많이 캔 결과(30개 이상)로 개당 시간을, 적게 캔 결과로 이동 시간을 고친다(지수 평균, 처음 값은 그대로 씀).
+ * 많이 캔 결과(30개 이상)로 개당 시간을, 끝까지 간 적게 캔 결과로 이동 시간을 고친다(지수 평균, 처음 값은 그대로 씀).
+ * opts.cut: 실행기가 멈춘 결과면 'target'(목표 어림) | 'visit'(가공 시설 방문 시각) | 'other'(퇴근·게임에서 멈춤 등), 끝까지 갔으면 null.
+ * - 멈춘 결과는 이동 시간을 배우지 않는다: 멈춘 시각은 실행기가 정한 것이라 '적게 캠 = 이동이 길다'가 아니다
+ *   (12-17 초파리 2개 194초로 이동 186초 → 243초까지 늘어 목표 30개에 22·24개, 진정초는 42~60개). 30개 이상이면 개당 시간만.
+ * - 목표 어림으로 멈췄는데 30개 미만: 목표의 80%도 못 캤으면 여유(slack)를 모자란 개수 × 개당 시간만큼 늘리고(0개 포함,
+ *   12-17 우유 목표 9개에 0개), 130% 넘게 캤으면 넘친 만큼 줄인다(0~5분). 다음 어림 = 이동 + 여유 + 목표 × 개당 시간.
+ * - 끝까지 간 결과가 30개 미만인데 9분 한도 근처(500초 이상)면 느린 채집이라 개당 시간을 배운다(이동 시간이 아님).
  */
-export function learnGatherRate(rate, gained, sec) {
-  if (!(gained > 0) || !(sec > 0)) return rate || null;
+export const GATHER_SLACK_MAX = 300;
+export function learnGatherRate(rate, gained, sec, { cut = null, target = 0 } = {}) {
+  if (!(gained >= 0) || !(sec > 0)) return rate || null;
+  if (!(gained > 0) && !(cut === 'target' && target > 0)) return rate || null;
   const r = rate && rate.per > 0 ? { ...rate } : { per: GATHER_PER_S, travel: GATHER_TRAVEL_S, n: 0, t: 0 };
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
-  if (gained >= 30) {
-    const per = clamp((sec - r.travel) / gained, 0.5, 60);
+  const slack = r.slack > 0 ? r.slack : 0;
+  const learnPer = () => {
+    const per = clamp((sec - r.travel - slack) / gained, 0.5, 60);
     r.per = r.n ? r.per * 0.6 + per * 0.4 : per;
     r.n = (r.n || 0) + 1;
-  } else {
-    const travel = clamp(sec - gained * r.per, 0, 300);
-    r.travel = r.t ? r.travel * 0.6 + travel * 0.4 : travel;
-    r.t = (r.t || 0) + 1;
+  };
+  if (gained >= 30) learnPer();
+  else if (cut === 'target' && target > 0) {
+    if (gained < target * 0.8) r.slack = Math.min(GATHER_SLACK_MAX, slack + (target - gained) * r.per);
+    else if (gained > target * 1.3) r.slack = Math.max(0, slack - (gained - target) * r.per);
+  } else if (!cut) {
+    if (sec >= 500) learnPer();
+    else {
+      const travel = clamp(sec - gained * r.per, 0, 300);
+      r.travel = r.t ? r.travel * 0.6 + travel * 0.4 : travel;
+      r.t = (r.t || 0) + 1;
+    }
   }
   r.per = Math.round(r.per * 100) / 100;
   r.travel = Math.round(r.travel);
+  if (r.slack > 0) r.slack = Math.round(r.slack);
+  else delete r.slack;
   return r;
 }
 
-/** 목표 개수에 닿을 시각(ms): 시작 + 이동 + 목표 × 개당 시간. 목표가 없으면 null */
+/** 목표 개수에 닿을 시각(ms): 시작 + 이동 + 여유 + 목표 × 개당 시간. 목표가 없으면 null */
 export function gatherDueAt(startedAt, target, rate) {
   if (!(target > 0) || !Number.isFinite(startedAt)) return null;
   const per = rate && rate.per > 0 ? rate.per : GATHER_PER_S;
   const travel = rate && rate.travel >= 0 ? rate.travel : GATHER_TRAVEL_S;
-  return startedAt + Math.round((travel + target * per) * 1000);
+  const slack = rate && rate.slack > 0 ? rate.slack : 0;
+  return startedAt + Math.round((travel + slack + target * per) * 1000);
 }
 
 /** 먼저 할 스킬 레벨업 재료 몫으로 시설마다 비워 두는 칸(최대) */
@@ -1018,7 +1038,8 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
         return false;
       }
       if (how === '낚시') return push({ ...L.fish(name), ...tag });
-      return push({ ...L.gather(name, step === STEP.trade || step === STEP.mission ? `부족 ${qty}개` : lvTail), ...tag, target: gatherTarget(qty) });
+      const short = step === STEP.trade || step === STEP.mission ? { short: Math.ceil(qty) } : {}; // 넘어져서 못 캐면 사다 주세요에 올릴 양
+      return push({ ...L.gather(name, step === STEP.trade || step === STEP.mission ? `부족 ${qty}개` : lvTail), ...tag, target: gatherTarget(qty), ...short });
     }
     if (how === '가공') {
       const a = alterOf(name, alterBlocked);
@@ -1429,8 +1450,19 @@ export function execLines(lines, { maxLong = 2, now = Date.now(), nextAt = null,
   return [...quick, ...crafts, ...tail];
 }
 
-/** 채집 중 공격받아 넘어지면(예: 달걀 채집 중 수탉) 다음 묶음에서 그 채집부터 다시. 연달아 이만큼 넘어지면 30분 쉼 */
-export const ATTACK_TRIES = 3;
+/**
+ * 채집 중 공격받아 넘어짐(25번, 12-17 달걀 6번: 바로 다시 가면 또 넘어짐). 그 채집물만 쉰다(다른 일은 계속).
+ * 처음엔 FALL_REST_MS, 하루(06:00 기준) FALL_DAY_MAX번째면 다음 06:00까지(사람에게 넘김: 알림·사다 주세요).
+ * prev: 지난 기록 { day: 그날이 끝나는 06:00, n }. 돌려줌 { rec, n, allDay, until, reason }
+ */
+export const FALL_REST_MS = 3_600_000;
+export const FALL_DAY_MAX = 2;
+export function fallBlock(prev, now, tries = 1) {
+  const day = nextKstAt(now, '06:00');
+  const n = (prev && prev.day === day ? prev.n || 0 : 0) + Math.max(1, tries || 1);
+  const allDay = n >= FALL_DAY_MAX;
+  return { rec: { day, n }, n, allDay, until: allDay ? day : now + FALL_REST_MS, reason: allDay ? `공격받아 넘어짐(오늘 ${n}번)` : '공격받아 넘어짐' };
+}
 
 /**
  * 다시 할 줄(key)을 오래 걸리는 일 중 맨 앞으로: 받기·가공 넣기 같은 빠른 줄 바로 뒤.

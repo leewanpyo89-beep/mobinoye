@@ -22,17 +22,17 @@ import { log, pruneLogs, setSecrets } from './lib/log.mjs';
 import { makeApi } from './lib/api.mjs';
 import { startClaude, warmDown, warmUp } from './lib/claude.mjs';
 import { exactPrompt, exactSpec, sizeClass } from './lib/bundle.mjs';
-import { showToast, toastForAlterBlock, toastForBag, toastForConnector, toastForResult, toastForTool } from './lib/toast.mjs';
+import { showToast, toastForAlterBlock, toastForBag, toastForConnector, toastForFall, toastForResult, toastForTool } from './lib/toast.mjs';
 import { buildRollCall, prepNames, rollCallCommands } from './lib/rollcall.mjs';
 import {
   EXECUTE_RE, POLICY, STOP_COMMANDS, collectPrompt, connectorFromCalls, freePrompt, gatherPrompt,
   parseSnapshot, preparedText, rulesSystem, snapshotCommands, summaryOf, tagLines,
 } from './lib/jobs.mjs';
 import {
-  ATTACK_TRIES, DEFAULT_LEVEL, isFood, blockText, buildPlan, buyList, classifyCall, defaultBase, defaultLate, execLines, keepBuy, matchCalls, refreshBuyBag,
+  DEFAULT_LEVEL, isFood, blockText, buildPlan, buyList, classifyCall, defaultBase, defaultLate, execLines, keepBuy, matchCalls, refreshBuyBag,
   parseRead, planReadCommands, planText, readTargets, recipeLookupCommands, recipesFromLookup, retryFirst, snapshotOf, bagOfCall, ITEMS_CMD,
   actionCleared, gainedOf, messageOf, usageOf, toolNameOf, stoppedBy, gatherDueAt, learnGatherRate, NIGHT_WAKE, blockFor, withBagReads,
-  ACTIVITY_CMD, activityStoppable, stopOutcome,
+  ACTIVITY_CMD, activityStoppable, stopOutcome, fallBlock, STEP,
 } from './lib/plan.mjs';
 import { nightLeft, workChange } from './lib/work.mjs';
 import { cleanShop, emptyShop, fillShop, learnDiff, learnFull, learnRead, markLevelFacs, pickAlter, shopFromRows, shopRows } from './lib/workshop.mjs';
@@ -82,6 +82,8 @@ const state = {
   manualCook: [], // 커넥터로 못 만드는 요리(곳간에 '직접 요리 필요')
   buy: null, // 사다 주세요 [{ name, need, bag, buy, for }] (null이면 아직 안 셈 → 서버 값 그대로)
   buyShort: {}, // 사다 주세요: 이름 → 마지막으로 모자랐던 시각(가방에 들어와도 하루 동안 자동 체크로 남김)
+  falls: {}, // 채집 중 넘어짐(25번): 채집물 → { day: 그날이 끝나는 06:00, n }
+  fallBuy: {}, // 넘어져서 다음 06:00까지 쉬는 교환·미션 채집물: 이름 → { until, need, bag, for }
   blocked: {}, // 막힌 일: 키 → { until, name, reason } (몇 시간 쉬고 다시)
   gatherList: null, // 채집 목록 { at, items }
   skills: null, // 마지막으로 읽은 생활 스킬
@@ -271,7 +273,7 @@ function kstNow() {
 
 let api;
 let lastSettings = {};
-let labor = null; // { cmd, mode, batch, history, idle, stop, first, last, waitUntil, pending, gatherLog, fishing, readFails, attacks, retryFirst, popupRetryAt, restUntil, restText, timeouts, noCalls, idleLines, levelLog }
+let labor = null; // { cmd, mode, batch, history, idle, stop, first, last, waitUntil, pending, gatherLog, fishing, readFails, retryFirst, popupRetryAt, restUntil, restText, timeouts, noCalls, idleLines, levelLog }
 let lastPrep = null; // 서버가 준 교환 준비물 { names, need }
 let current = null; // { kind, cmdId, handle, stopping }
 
@@ -627,20 +629,40 @@ function syncShop(force = false) {
   });
 }
 
-/** 채집 결과로 그 채집물의 개당 시간·이동 시간을 배운다(끝까지·9분·멈춤만, 공격받아 넘어진 건 빼고) */
-function learnGather(name, c, call) {
+/**
+ * 채집 결과로 그 채집물의 개당 시간·이동 시간을 배운다(끝까지·9분·멈춤만, 공격받아 넘어진 건 빼고).
+ * cut: 실행기가 멈춘 결과면 'target'·'visit'·'other'(이동 시간은 안 배움, plan.mjs learnGatherRate), target: 목표 개수
+ */
+function learnGather(name, c, call, cut = null, target = 0) {
   if (!(c.outcome === 'ok' || ['timeout', 'stopped', 'stopped_by_user', 'canceled'].includes(c.code))) return;
-  const got = gainedOf(call);
+  // 실행기가 안 멈췄는데 중간에 끝남(게임에서 멈춤 등)도 멈춘 시각이 제멋대로라 이동 시간은 안 배움
+  if (!cut && !(c.outcome === 'ok' || c.code === 'timeout')) cut = 'other';
+  const got = gainedOf(call) || 0;
   const sec = (call.endedAt - call.startedAt) / 1000;
-  if (!(got > 0) || !(sec > 0)) return;
+  if (!(sec > 0)) return;
   if (!state.gatherRate || typeof state.gatherRate !== 'object') state.gatherRate = {};
-  const next = learnGatherRate(state.gatherRate[name], got, sec);
-  if (!next) return;
+  const prev = state.gatherRate[name];
+  const next = learnGatherRate(prev, got, sec, { cut, target });
+  if (!next || JSON.stringify(next) === JSON.stringify(prev || null)) return;
   delete state.gatherRate[name];
   state.gatherRate[name] = next; // 최근 것을 뒤로(오래된 것부터 버림)
   const keys = Object.keys(state.gatherRate);
   for (const k of keys.slice(0, Math.max(0, keys.length - 60))) delete state.gatherRate[k];
-  log(`  ${name} 채집 시간: ${got}개 ${Math.round(sec)}초 → 개당 ${next.per}초 · 이동 ${next.travel}초`);
+  const how = cut === 'target' ? ` (목표 ${target}개 어림으로 멈춤)` : cut === 'visit' ? ' (방문 시각이라 멈춤)' : cut ? ' (중간에 멈춤)' : '';
+  log(`  ${name} 채집 시간: ${got}개 ${Math.round(sec)}초${how} → 개당 ${next.per}초 · 이동 ${next.travel}초${next.slack ? ` · 여유 ${next.slack}초` : ''}`);
+}
+
+/** 넘어져서 다음 06:00까지 쉬는 교환·미션 채집물을 사다 주세요 줄로(25번) */
+function fallRows(now = Date.now()) {
+  const out = [];
+  for (const [name, v] of Object.entries(state.fallBuy || {})) {
+    if (!(v && v.until > now)) {
+      delete state.fallBuy[name];
+      continue;
+    }
+    out.push({ name, need: v.need, bag: v.bag, buy: Math.max(0, v.need - v.bag), for: v.for });
+  }
+  return out;
 }
 
 /** 서버 판정용 미션(새로 읽었고 아직 안 보냈을 때만, 한 번 보내면 끔): { daily, weekly, growth } 점호와 같은 모양 */
@@ -790,7 +812,9 @@ function prepWeek() {
 
 /** 사다 주세요 목록을 바꾸고, 살 게 달라졌으면 기록에 남긴다 */
 function setBuy(rows) {
-  rows = [...toolRows(), ...(rows || []).filter((r) => !r.tool && !(state.tools && state.tools[r.name]))];
+  const falls = fallRows();
+  const fallNames = new Set(falls.map((r) => r.name));
+  rows = [...toolRows(), ...falls, ...(rows || []).filter((r) => !r.tool && !(state.tools && state.tools[r.name]) && !fallNames.has(r.name))];
   const k = keepBuy(rows, state.buyShort, Date.now());
   const text = (list) => (list || []).filter((r) => r.buy > 0).map((r) => `${r.name} ${r.buy}개(${r.for.join('·')})`).join(', ');
   const before = text(state.buy);
@@ -1308,7 +1332,7 @@ async function laborBatch(settings, gameRunning) {
       if (j < 0) j = run.findIndex((l) => l.cmd === call.command);
       idx = j >= 0 ? j + 1 : Math.max(idx, run.length);
       showLine();
-      if (j >= 0 && c.code === 'interrupted_by_attack') sendProgress(cmdId, `${run[j].text}: 공격받아 넘어짐(다음 묶음에 다시)`);
+      if (j >= 0 && c.code === 'interrupted_by_attack') sendProgress(cmdId, `${run[j].text}: 공격받아 넘어짐(그 채집은 쉬고 다른 일)`);
     },
   });
   if (cutTimer) clearTimeout(cutTimer);
@@ -1342,24 +1366,43 @@ async function laborBatch(settings, gameRunning) {
     if (tries > 1) log(`  ${line.text}: 공격받아 넘어져서 다시 함(${tries}번째${c.outcome === 'ok' ? '에 성공' : ''})`);
     if (c.outcome === 'stop') break;
     if (c.code === 'interrupted_by_attack') {
-      // 공격받아 넘어짐: 다음 묶음에서 이 채집부터 다시. 연달아 ATTACK_TRIES번 넘어지면 30분 쉬고 다른 일
-      const hit = (labor.attacks[line.key] || 0) + tries;
-      if (hit >= ATTACK_TRIES) {
-        delete labor.attacks[line.key];
-        block(line.key, line.name || line.text, blockText(c.code, line), SHORT_BLOCK_MS);
-      } else {
-        labor.attacks[line.key] = hit;
-        labor.retryFirst = line.key;
-        again = true;
-        log(`  ${line.text}: 공격받아 넘어짐(${hit}번째) → 다음 묶음에서 먼저 다시`);
+      // 공격받아 넘어짐(25번): 바로 다시 가면 또 넘어지므로 그 채집물만 1시간 쉬고 다른 일. 하루 2번째면 다음 06:00까지 쉬고
+      // 알림 + 교환·미션에 모자란 양은 사다 주세요(레벨업 재료면 계획이 다른 요리·스킬로 넘어감). 넘어지기 전에 캔 것은 한 일로 셈
+      const now = Date.now();
+      const got = gainedOf(call);
+      if (got > 0) {
+        done.push(`${line.text}(${got}개, 넘어짐)`);
+        if (line.kind === 'gather') gathered.push(line.name);
       }
+      const name = line.name || line.text;
+      if (!state.falls || typeof state.falls !== 'object') state.falls = {};
+      const f = fallBlock(state.falls[name], now, tries);
+      state.falls[name] = f.rec;
+      for (const [k, v] of Object.entries(state.falls)) if (!(v && v.day > now)) delete state.falls[k];
+      log(`  ${line.text}: 공격받아 넘어짐(오늘 ${f.n}번째${got ? `, ${got}개 캔 뒤` : ''}) → ${f.allDay ? '내일 06:00까지 그 채집은 쉬어요' : '그 채집만 1시간 쉬고 다른 일'}`);
+      block(line.key, name, f.reason, f.until - now);
+      if (f.allDay) {
+        let buyQty = 0;
+        if (line.short > 0 && (line.step === STEP.trade || line.step === STEP.mission)) {
+          const bag = Math.max(0, Number((read.bag || {})[name]) || 0) + (got || 0);
+          buyQty = Math.max(0, line.short - (got || 0));
+          if (!state.fallBuy || typeof state.fallBuy !== 'object') state.fallBuy = {};
+          if (buyQty > 0) state.fallBuy[name] = { until: f.until, need: bag + buyQty, bag, for: [`${line.why || '교환'}(넘어져서 못 캠)`] };
+          setBuy(state.buy || []);
+        }
+        notify(toastForFall(name, f.n, buyQty));
+      }
+      again = true;
       continue;
     }
-    if (labor.attacks[line.key]) delete labor.attacks[line.key];
-    if (line.kind === 'gather') learnGather(line.name, c, call);
     // 멈춤을 보낸 바로 뒤에 시작한 채집이 같이 멈췄으면 그것도 실행기가 멈춘 것으로 봄
     const caught = line.kind === 'gather' && cutSent.some((t) => Number.isFinite(call.startedAt) && call.startedAt >= t - 1000 && call.startedAt <= t + 20_000);
     const stopped = stoppedBy(c, { cut: cutDone.has(line.key) || caught, quitting: !!labor.stop });
+    if (line.kind === 'gather') {
+      const why = cutWhy.get(line.key) || '';
+      const cut = !stopped ? null : stopped === 'cut' && cutDone.has(line.key) ? (why.startsWith('목표') ? 'target' : 'visit') : 'other';
+      learnGather(line.name, c, call, cut, line.target || 0);
+    }
     if (stopped) {
       // 가공 시설 방문 시각·목표 개수·퇴근으로 멈춘 줄: 캔 만큼 한 일로 셈, 못 캤어도 막지 않음(12-16 17:52 퇴근 뒤 진정초 30분 막힘)
       const got = gainedOf(call);
@@ -1575,7 +1618,7 @@ const NIGHT_BATCH_MAX = 4;
 function newLabor(cmd, mode, extra = {}) {
   return {
     cmd, mode, batch: 0, history: [], idle: 0, stop: false, first: null, last: null, waitUntil: 0, gatherLog: [], fishing: null, batchPut: {},
-    readFails: 0, attacks: {}, retryFirst: null, popupRetryAt: 0, restUntil: 0, restText: '', timeouts: {}, noCalls: 0, idleLines: {},
+    readFails: 0, retryFirst: null, popupRetryAt: 0, restUntil: 0, restText: '', timeouts: {}, noCalls: 0, idleLines: {},
     levelLog: [], lack: {}, collectFail: {}, toolBroken: {}, nightPut: {}, ...extra,
   };
 }

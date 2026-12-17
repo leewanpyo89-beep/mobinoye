@@ -82,6 +82,16 @@ export function toastForTool(tool, item) {
   };
 }
 
+/** 채집 중 하루 FALL_DAY_MAX번 넘어져서 다음 06:00까지 쉼(25번): 채집물마다 하루 한 번 */
+export function toastForFall(item, n, buyQty = 0) {
+  return {
+    title: `${item}: 오늘 ${n}번 넘어져서 내일 06:00까지 쉬어요`,
+    body: `${item} 채집 중에 공격받아 넘어졌어요. 필요하면 게임에서 직접 캐거나 구해 주세요${buyQty > 0 ? `(교환·미션에 모자란 ${buyQty}개는 앱 '사다 주세요'에 올렸어요)` : ''}.`,
+    key: 'fall-' + item,
+    repeatMs: 12 * 3_600_000,
+  };
+}
+
 /** 가공이 시설 레벨 부족으로 실제로 막힘(22번): 가공마다 3시간에 한 번 */
 export function toastForAlterBlock(name, fac, same) {
   return {
