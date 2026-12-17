@@ -82,6 +82,18 @@ export function toastForTool(tool, item) {
   };
 }
 
+/** 가공이 시설 레벨 부족으로 실제로 막힘(22번): 가공마다 3시간에 한 번 */
+export function toastForAlterBlock(name, fac, same) {
+  return {
+    title: same ? `${name}: 커넥터로 못 넣음` : `${name}: 시설 레벨 부족`,
+    body: same
+      ? `같은 이름 가공이 여럿이라 이름으로 넣으면 시설 레벨이 모자란 레시피가 들어가요. 게임에서 직접 넣거나 ${fac || '가공 시설'} 레벨을 올려 주세요(레벨이 오르면 바로 다시 해요).`
+      : `${fac || '가공 시설'} 레벨이 모자라 못 넣었어요. 30분 뒤에 다시 해요.`,
+    key: 'alter-' + name,
+    repeatMs: 3 * 3_600_000,
+  };
+}
+
 /** 가방이 차서 레벨업 채집을 쉼: 6시간에 한 번 */
 export function toastForBag(pct) {
   return {

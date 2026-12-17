@@ -22,7 +22,7 @@ import { log, pruneLogs, setSecrets } from './lib/log.mjs';
 import { makeApi } from './lib/api.mjs';
 import { startClaude, warmDown, warmUp } from './lib/claude.mjs';
 import { exactPrompt, exactSpec, sizeClass } from './lib/bundle.mjs';
-import { showToast, toastForBag, toastForConnector, toastForResult, toastForTool } from './lib/toast.mjs';
+import { showToast, toastForAlterBlock, toastForBag, toastForConnector, toastForResult, toastForTool } from './lib/toast.mjs';
 import { buildRollCall, prepNames, rollCallCommands } from './lib/rollcall.mjs';
 import {
   EXECUTE_RE, POLICY, STOP_COMMANDS, collectPrompt, connectorFromCalls, freePrompt, gatherPrompt,
@@ -31,10 +31,10 @@ import {
 import {
   ATTACK_TRIES, DEFAULT_LEVEL, isFood, blockText, buildPlan, buyList, classifyCall, defaultBase, defaultLate, execLines, keepBuy, matchCalls, refreshBuyBag,
   parseRead, planReadCommands, planText, readTargets, recipeLookupCommands, recipesFromLookup, retryFirst, snapshotOf, bagOfCall, ITEMS_CMD,
-  actionCleared, gainedOf, messageOf, usageOf, toolNameOf, stoppedBy, gatherDueAt, learnGatherRate, NIGHT_WAKE,
+  actionCleared, gainedOf, messageOf, usageOf, toolNameOf, stoppedBy, gatherDueAt, learnGatherRate, NIGHT_WAKE, blockFor, withBagReads,
 } from './lib/plan.mjs';
 import { nightLeft, workChange } from './lib/work.mjs';
-import { cleanShop, emptyShop, fillShop, learnDiff, learnFull, learnRead, markLevelFacs, shopFromRows, shopRows } from './lib/workshop.mjs';
+import { cleanShop, emptyShop, fillShop, learnDiff, learnFull, learnRead, markLevelFacs, pickAlter, shopFromRows, shopRows } from './lib/workshop.mjs';
 
 const ONCE = process.argv.includes('--once');
 const RUNNER_ID = 'r' + randomUUID().replace(/-/g, '').slice(0, 15);
@@ -92,22 +92,26 @@ const state = {
   shop: emptyShop(), // 공방표: 가공 재료·시설·시간·시설 칸 수(lib/workshop.mjs)
   shopDirty: {}, // 시트 공방표에 아직 안 적은 줄: '종류|이름' → true
 };
-const live = { lastError: '', currentCmdId: '', progress: '', planNow: '', planNext: '', workshop: null };
+const live = { lastError: '', currentCmdId: '', progress: '', planNow: '', planNext: '', workshop: null, planBlocks: [] };
 
-/** 막힌 일 정리하고 지금 쉬는 것들 → ['호박 수프 (요리 레벨 부족)', ...] */
+/**
+ * 막힌 일 정리하고 지금 쉬는 것들 → ['호박 수프 (요리 레벨 부족)', ...]. 실제로 해 보고 막힌 것(시간으로 쉼) 다음에
+ * 이번 계획에서 목록만 보고 뺀 것(live.planBlocks, 시간 없이 이번 묶음만)
+ */
 function blockedNow() {
   const now = Date.now();
   if (!state.blocked || typeof state.blocked !== 'object') state.blocked = {};
   for (const [k, v] of Object.entries(state.blocked)) if (!v || !(v.until > now)) delete state.blocked[k];
-  return Object.values(state.blocked)
+  const timed = Object.values(state.blocked)
     .sort((a, b) => b.until - a.until)
-    .slice(0, 5)
     .map((v) => `${v.name} (${v.reason})`);
+  const plan = (live.planBlocks || []).filter((b) => !state.blocked[b.key]).map((b) => `${b.name} (${b.reason})`);
+  return [...new Set([...timed, ...plan])].slice(0, 5);
 }
-function block(key, name, reason, ms) {
+function block(key, name, reason, ms, extra = {}) {
   if (!state.blocked || typeof state.blocked !== 'object') state.blocked = {};
-  state.blocked[key] = { until: Date.now() + ms, name: String(name).slice(0, 30), reason: String(reason).slice(0, 30) };
-  log(`  막힘: ${name} (${reason}) · ${Math.round(ms / MIN)}분 쉼`);
+  state.blocked[key] = { until: Date.now() + ms, name: String(name).slice(0, 30), reason: String(reason).slice(0, 30), ...extra };
+  log(`  막힘: ${name} (${reason}) · ${ms >= 2 * 3_600_000 ? hhmm(Date.now() + ms) + '까지' : Math.round(ms / MIN) + '분'} 쉼`);
 }
 
 function loadState() {
@@ -962,7 +966,14 @@ function finishRead(list, calls) {
   }
   if (read.skills.length) state.skills = read.skills;
   read.at = now;
-  if (!read.problems.includes('works') && !read.problems.includes('alter')) markShop(learnRead(state.shop, read, now));
+  if (!read.problems.includes('works') && !read.problems.includes('alter')) {
+    const ch = learnRead(state.shop, read, now);
+    for (const c of ch) {
+      const e = c.kind === '같은 이름' && state.shop.alter[c.name];
+      if (e && e.same) log(`  같은 이름 가공: ${c.name} ${e.same.n}개(${e.same.list}) → 처음 넣을 때 가방 차이로 어느 것이 들어가는지 확인해요`);
+    }
+    markShop(ch);
+  }
   saveState();
   return read;
 }
@@ -1066,8 +1077,18 @@ function makePlan(read, settings, need, mode) {
     gatherable: read.gather || (state.gatherList && state.gatherList.items) || null, shop: state.shop,
     collectAvoid: collectAvoid(),
   });
-  const hours = (settings.laborBlockHours || 3) * 60 * MIN;
-  for (const b of plan.blocks) if (!state.blocked[b.key]) block(b.key, b.key.split(':').slice(1).join(':'), b.reason, hours);
+  // 목록만 보고 안 되는 일(시설·스킬 레벨 등): 시간으로 막지 않고 이번 묶음에서만 뺌(다음 묶음에 목록을 새로 읽어 다시 봄, 22번 다)
+  const prevPlanBlocks = new Set((live.planBlocks || []).map((b) => b.key + '|' + b.reason));
+  live.planBlocks = plan.blocks.map((b) => ({ key: b.key, name: b.key.split(':').slice(1).join(':'), reason: b.reason }));
+  const fresh = live.planBlocks.filter((b) => !prevPlanBlocks.has(b.key + '|' + b.reason));
+  if (fresh.length) log('  이번 묶음에서 뺌(목록에서 안 됨): ' + fresh.map((b) => `${b.name} (${b.reason})`).join(', '));
+  // 같은 이름 가공 '커넥터로 못 넣음': 목록에서 시설 레벨 부족이 사라짐 → 06:00까지 안 기다리고 바로 다시
+  for (const key of plan.unblocks || []) {
+    const b = state.blocked[key];
+    if (!b) continue;
+    delete state.blocked[key];
+    log(`  ${b.name}: 목록에서 시설 레벨 부족이 사라져서 바로 다시 해 봐요`);
+  }
   for (const item of plan.tools || []) needTool(item, '채집 목록에서 도구 없음·고장');
   if (plan.bagFull != null) notify(toastForBag(plan.bagFull));
   // 레벨업 재료인데 구하는 방법을 모르는 것: 다음 묶음의 제작표 찾기에서 찾아봄(하루에 한 번)
@@ -1177,6 +1198,8 @@ async function laborBatch(settings, gameRunning) {
     const readLine = (t) => ({ key: 'read:items:' + t, kind: 'read', name: '', how: '', text: `가방 읽기(${verifyLine.name} 넣기 ${t})`, cmd: ITEMS_CMD, when: t });
     run.splice(at, 0, readLine('전'), verifyLine, readLine('후'));
   }
+  // 채집 작업분 = 채집 바로 앞뒤 가방 차이(같은 자리에서 같이 나오는 것까지, 20번). 이어진 채집은 사이 읽기 하나를 같이 씀
+  run = withBagReads(run, ITEMS_CMD);
   if (!run.length && night) return endNight(plan);
   if (!run.length) {
     const bl = blockedNow();
@@ -1200,7 +1223,8 @@ async function laborBatch(settings, gameRunning) {
   labor.dueRests = 0;
   labor.batch++;
   const n = labor.batch;
-  log(`${mode === '준비' ? '교환 준비' : night ? '야근' : '노동'} 묶음 ${n}: ${run.map((l) => l.text).join(' / ')}`);
+  const gReads = run.filter((l) => l.kind === 'read' && String(l.key).startsWith('read:items:g')).length;
+  log(`${mode === '준비' ? '교환 준비' : night ? '야근' : '노동'} 묶음 ${n}: ${run.filter((l) => !String(l.key).startsWith('read:items:g')).map((l) => l.text).join(' / ')}${gReads ? ` (채집 앞뒤 가방 읽기 ${gReads}번)` : ''}`);
   if (night) log(`  야근: 시설마다 기상 ${hhmm(plan.wakeAt)}까지 끝나는 긴 가공만`);
   else if (visit.group.length) {
     log(visit.due
@@ -1219,8 +1243,15 @@ async function laborBatch(settings, gameRunning) {
   const rest = plan.lines.filter((l) => !run.includes(l));
   let idx = 0;
   const showLine = () => {
-    live.planNow = run[idx] ? run[idx].text : '다음 할 일 준비(게임 상태 읽기)';
-    live.planNext = run[idx + 1] ? run[idx + 1].text : rest[0] ? rest[0].text : '';
+    // 가방 읽기 줄(1초 남짓)은 건너뛰고 보여 줌
+    const at = (i) => {
+      while (run[i] && run[i].kind === 'read') i++;
+      return i;
+    };
+    const i = at(idx);
+    const j = at(i + 1);
+    live.planNow = run[i] ? run[i].text : '다음 할 일 준비(게임 상태 읽기)';
+    live.planNext = run[j] ? run[j].text : rest[0] ? rest[0].text : '';
     live.progress = live.planNow;
     sendProgress(cmdId, live.planNow);
   };
@@ -1392,8 +1423,21 @@ async function laborBatch(settings, gameRunning) {
     }
     if (c.outcome === 'block') {
       // 가공품 받기는 막지 않는다(다음 묶음에 다시 확인)
-      if (line.kind === 'collect') log(`  ${line.text} 실패: ${blockText(c.code, line)}${messageOf(call) ? ' · ' + messageOf(call) : ''}`);
-      else block(line.key, line.name || line.text, blockText(c.code, line), hours);
+      if (line.kind === 'collect') {
+        log(`  ${line.text} 실패: ${blockText(c.code, line)}${messageOf(call) ? ' · ' + messageOf(call) : ''}`);
+        continue;
+      }
+      const now = Date.now();
+      const b = blockFor(line, c.code, { now, hours });
+      block(line.key, line.name || line.text, b.reason, b.until - now, b.same ? { same: b.same } : {});
+      if (b.same) {
+        // 같은 이름 가공: 이름으로 넣었더니 시설 레벨 부족 레시피가 들어감 → 공방표에 남김(레시피를 고를 방법이 없음)
+        const e = state.shop.alter[line.name] || (state.shop.alter[line.name] = {});
+        e.same = { ...(e.same && e.same.sig === b.same ? e.same : { sig: b.same }), fail: '이름으로 넣으면 시설 레벨 부족 레시피(커넥터로 못 넣음)', failAt: now };
+        markShop([{ kind: '같은 이름', name: line.name }]);
+        log(`  ${line.name}: 같은 이름 가공을 이름으로 넣으니 시설 레벨 부족 레시피가 골라져요 → 게임에서 직접 넣거나 시설 레벨업 필요`);
+      }
+      if (b.alert) notify(toastForAlterBlock(line.name || line.text, line.fac || (state.shop.alter[line.name] || {}).fac || '', !!b.same));
       continue;
     }
     if (c.outcome !== 'ok') {
@@ -1436,12 +1480,15 @@ async function laborBatch(settings, gameRunning) {
   const bagAfter = k >= 0 ? bagAt(k + 1) : null;
   if (verifyCall && !(bagBefore && bagAfter)) log(`  가공 재료 확인 못 함: ${verifyLine.name} 넣기 바로 앞뒤 가방 읽기가 없어요 → 다음 묶음에 다시`);
   if (verifyCall && bagBefore && bagAfter) {
-    const a = (read.alter || []).find((x) => x.name === verifyLine.name);
-    const ch = learnDiff(state.shop, verifyLine.name, bagBefore, bagAfter, { cats: { ...read.cats, ...(nr.cats || {}) }, makes: a ? a.makes : 0 });
+    // 만드는 수: 계획이 고른 것(같은 이름이면 pickAlter와 같은 것)
+    const a = pickAlter((read.alter || []).filter((x) => x.name === verifyLine.name), state.shop);
+    const makes = verifyLine.makes || (a ? a.makes : 0);
+    const ch = learnDiff(state.shop, verifyLine.name, bagBefore, bagAfter, { cats: { ...read.cats, ...(nr.cats || {}) }, makes, same: verifyLine.same || '' });
     if (ch) {
       markShop([ch]);
       const e = state.shop.alter[verifyLine.name];
       log(`  가공 재료 확인: ${verifyLine.name} = ${e.inputs.map((i) => `${i.name} ${i.qty}`).join(' + ')} → ${e.makes}개(가방 차이)`);
+      if (verifyLine.same && e.same) log(`  같은 이름 가공 ${verifyLine.name}: 이름으로 넣으니 ${e.same.went} 레시피가 들어갔어요(${e.same.list || '같은 이름 여럿'})`);
     } else {
       log(`  가공 재료 확인 못 함: ${verifyLine.name}(가방에서 줄어든 게 없음) → 1시간 뒤 다시`);
     }

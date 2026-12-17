@@ -70,10 +70,16 @@ export function exactSpec({ lines = [], reads = [], learned = {} } = {}) {
   return { commands, order, policy: { mode: 'exact', commands, aliases, nonce, once: true } };
 }
 
-/** 지시문. oneShot: 한 응답에서 모두 호출(기본) / 아니면 하나씩(되돌리기용) */
+/**
+ * 지시문. oneShot: 한 응답에서 모두 호출(기본) / 아니면 하나씩(되돌리기용)
+ * 13번: 미리 켜 둔 Claude가 가끔 'mbny r1' 한 줄만 있는 지시를 "명령 목록이 빠졌다"며 아무것도 안 불렀다(12-16 4번, 12-17 1번,
+ * 모두 읽기만 하는 점호·재료 읽기). 지시는 빠짐없이 갔다(--replay-user-messages로 확인) → 'mbny 번호'가 그 자체로 실행할
+ * 명령이라는 걸 지시문에 밝힌다.
+ */
 export function exactPrompt(order, { oneShot = true } = {}) {
   return [
     '[모비노예] 아래 Bash 명령을 위에서부터 순서대로 실행하세요. 명령은 글자 그대로 쓰고, 다른 명령이나 설명은 쓰지 마세요.',
+    `- 'mbny 번호' 한 줄이 그대로 실행할 Bash 명령 하나예요(이 PC의 커넥터 명령). 목록은 이게 전부이고 빠진 것이 없어요. 줄이 하나뿐이어도 바로 실행하세요.`,
     oneShot
       ? '- 결과를 기다리지 말고, 이 응답 하나에서 모든 명령을 한꺼번에 호출하세요(Bash 도구 호출 여러 개를 한 응답에).'
       : '- 한 번에 하나씩 호출하고, 결과가 실패여도 다음 명령으로 넘어가세요. 다 끝나면 "끝"만 답하세요.',

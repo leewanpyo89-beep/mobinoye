@@ -4,9 +4,10 @@
 //  - 가공 넣기: 배운 재료 × 1번(넣는 순간 가방에서 빠짐)
 //  - 받기: 결과의 rewards + criticalRewards
 //  - 제작·요리: rewards(없으면 이름 × 만드는 수) − 레시피 재료 × craftCount
-//  - 채집: 캔 개수(gained, 그 이름만). 같은 자리에서 같이 나오는 것(통나무 등)은 모르지만 통나무는 판정에 안 쓴다.
+//  - 채집: 채집 바로 앞뒤 가방 읽기의 차이 중 늘어난 것 전부(같은 자리에서 같이 나오는 것까지, 20번).
+//    앞뒤 읽기가 없으면(퇴근으로 끊김 등) 캔 개수(gained, 그 이름만).
 //  - 골드: 결과의 cost가 골드면 그만큼 뺌
-import { classifyCall, gainedOf } from './plan.mjs';
+import { ITEMS_CMD, bagOfCall, classifyCall, gainedOf } from './plan.mjs';
 import { alterKnown } from './workshop.mjs';
 
 function parseJson(s) {
@@ -72,17 +73,25 @@ export function workChange(calls, lines, { shop, craft = {} } = {}) {
     items[name] = (items[name] || 0) + n;
     if (items[name] === 0) delete items[name];
   };
-  for (const call of calls || []) {
+  const list = calls || [];
+  const bagAt = (j) => (j >= 0 && list[j] && !list[j].denied && list[j].command === ITEMS_CMD ? bagOfCall(list[j]) : null);
+  list.forEach((call, idx) => {
     const line = call && !call.denied ? byCmd.get(call.command) : null;
-    if (!line || !['gather', 'alter', 'collect', 'craft'].includes(line.kind)) continue;
+    if (!line || !['gather', 'alter', 'collect', 'craft'].includes(line.kind)) return;
     if (line.kind === 'gather') {
-      // 캔 만큼은 결과가 어떻든 가방에 들어감(멈춤·9분 한도·넘어짐 포함)
+      // 캔 만큼은 결과가 어떻든 가방에 들어감(멈춤·9분 한도·넘어짐 포함): 바로 앞뒤 가방 차이 중 늘어난 것
+      const before = bagAt(idx - 1);
+      const after = before ? bagAt(idx + 1) : null;
+      if (before && after) {
+        for (const [n, v] of Object.entries(after)) if (v > (before[n] || 0)) add(n, v - (before[n] || 0));
+        return;
+      }
       const g = gainedOf(call);
       if (g > 0) add(line.name, g);
-      continue;
+      return;
     }
     const c = classifyCall(call);
-    if (c.outcome !== 'ok') continue;
+    if (c.outcome !== 'ok') return;
     const body = bodyOf(call);
     gold -= goldCost(body);
     if (line.kind === 'alter') {
@@ -101,7 +110,7 @@ export function workChange(calls, lines, { shop, craft = {} } = {}) {
       if (got.length) for (const r of got) add(r.name, r.qty);
       else add(line.name, times * ((recipe && recipe.makes) || 1));
     }
-  }
+  });
   return { items, gold, unknown: [...new Set(unknown)] };
 }
 

@@ -4,11 +4,13 @@
 // - 순서: ① 가공 시설(끝난 것 받기, 빈자리 채우기: 교환 → 후반 재료 → 레벨업) ② 미션 ③ 교환 물품 부족분
 //         ④ 기본 재료 최소 보유량 ⑤ 후반 재료 목표 ⑥ 레벨업(먼저 할 스킬 → 레벨 낮은 순, 재료가 없으면 재료부터)
 // - 가방 개수만 센다(창고는 없는 셈). 교환용으로 잡아둔 몫은 다른 제작·가공·레벨업에 쓰지 않는다.
-// - 막힌 일(레벨·시설·도구·레시피)은 몇 시간 쉬고, 재료가 모자라면 그 재료 구하기를 앞에 끼워 넣는다.
+// - 실제로 해 보고 막힌 일(레벨·시설·도구·레시피)은 쉬고, 목록만 보고 안 되는 일은 이번 묶음에서만 뺀다.
+//   재료가 모자라면 그 재료 구하기를 앞에 끼워 넣는다.
 import { CLI } from './config.mjs';
 import { isPopup, sumItems } from './rollcall.mjs';
 import {
-  DEFAULT_SLOTS, UNIT_MIN, VERIFY_RETRY_MS, alterKnown, baseName, estimateSec, facilityTimes, hm, levelFacsOf, mergeInputs, nameKey, visitPlan, workshopRows,
+  DEFAULT_SLOTS, UNIT_MIN, VERIFY_RETRY_MS, alterKnown, baseName, estimateSec, facilityTimes, hm, levelFacsOf, mergeInputs, nameKey, pickAlter, sameSig, visitPlan,
+  workshopRows,
 } from './workshop.mjs';
 
 export { baseName, nameKey };
@@ -127,6 +129,22 @@ export function weekEndsAt(now) {
   const dow = new Date(dayStart).getUTCDay();
   return dayStart - ((dow + 6) % 7) * DAY_MS + 7 * DAY_MS - KST_MS + shift;
 }
+/** 시설 레벨 부족으로 실제로 못 넣은 가공(같은 이름이 아닌 것)은 이만큼 쉼 */
+export const FAC_BLOCK_MS = 30 * 60_000;
+/**
+ * 실제로 해 보고 막힘(classifyCall outcome 'block')일 때 언제까지 쉴지 → { until, reason, same?, alert? }
+ * - 가공이 시설 레벨 부족: 같은 이름 가공을 이름으로 넣다 막혔으면 '커넥터로 못 넣음'으로 다음 06:00까지
+ *   (그사이 목록에서 시설 레벨 부족이 사라지면 계획이 바로 풂), 아니면 30분. 둘 다 알림.
+ * - 그 밖: hours(설정 laborBlockHours)
+ */
+export function blockFor(line, code, { now, hours }) {
+  if (line && line.kind === 'alter' && code === 'insufficient_facility_level') {
+    if (line.same) return { until: nextKstAt(now, '06:00'), reason: '커넥터로 못 넣음(같은 이름 레시피)', same: line.same, alert: true };
+    return { until: now + FAC_BLOCK_MS, reason: blockText(code, line), alert: true };
+  }
+  return { until: now + hours, reason: blockText(code, line) };
+}
+
 /** now 다음에 오는 한국시간 hh:mm(지금이 그 시각이면 내일) */
 export function nextKstAt(now, hhmm) {
   const [h, m] = String(hhmm).split(':').map(Number);
@@ -162,6 +180,24 @@ export function bagOfCall(call) {
 }
 /** 가방 읽기 명령(묶음 끝 읽기와 같은 명령) */
 export const ITEMS_CMD = connectorCmd('get_items');
+
+/**
+ * 채집 줄 바로 앞뒤에 가방 읽기를 끼운다(채집 작업분 = 앞뒤 가방 차이, 20번). 이어진 채집은 사이 읽기 하나를 같이 쓰고,
+ * 바로 앞이 이미 가방 읽기면(가공 재료 확인의 '후' 등) 그걸 쓴다.
+ */
+export function withBagReads(run, cmd = ITEMS_CMD) {
+  const out = [];
+  let k = 0;
+  const read = () => ({ key: 'read:items:g' + ++k, kind: 'read', name: '', how: '', text: '가방 읽기(채집 전후)', cmd });
+  const isRead = (l) => !!l && l.kind === 'read' && l.cmd === cmd;
+  for (const l of run || []) {
+    if (l && l.kind === 'gather') {
+      if (!isRead(out[out.length - 1])) out.push(read());
+      out.push(l, read());
+    } else if (!(isRead(l) && isRead(out[out.length - 1]))) out.push(l); // 읽기 둘이 붙으면 하나로
+  }
+  return out;
+}
 
 /**
  * 묶음 시작 때 읽을 명령(정해진 것만): 가방 전체, 가공 현황, 가공 목록, 내 정보(스킬·가방 무게), 미션·성장 가이드, 골드
@@ -445,20 +481,23 @@ function lookups(read, recipes, gatherable, shop = null) {
   const gatherByKey = gatherable ? new Map(gatherable.map((g) => [nameKey(g.name), g])) : null;
   /** 채집 목록의 그 재료(정확한 이름으로 명령을 보내려고) */
   const gatherOf = (n) => (gatherSet ? gatherSet.get(n) || gatherByKey.get(nameKey(n)) || null : null);
-  // 같은 이름 가공이 여럿이면 execute_altering은 목록의 첫 번째를 실행한다(이름만 받음) → 첫 번째 기준
+  // 같은 이름 가공(LABOR-ISSUES 22번): 이름마다 전부 두고(alterAll), 고를 때는 넣을 수 있는 것 → 재료 부족·자리 없음 → 그 밖(pickAlter).
+  // execute_altering은 이름만 받아서 같은 이름이면 어느 레시피가 들어갈지 모른다 → 계획이 처음 넣을 때 가방 차이로 확인(sameTry)
+  const alterAll = new Map();
+  for (const a of read.alter || []) alterAll.set(a.name, [...(alterAll.get(a.name) || []), a]);
   const alterBy = new Map();
-  for (const a of read.alter || []) if (!alterBy.has(a.name)) alterBy.set(a.name, a);
+  for (const [n, l] of alterAll) alterBy.set(n, pickAlter(l, shop));
   /**
-   * 재료 이름으로 가공 찾기. 가공 목록은 '철괴(철 광석)'·'철괴(광석)'처럼 괄호로 재료를 밝힌 이름이 있어서
-   * 정확한 이름이 없으면 괄호 앞 이름으로 찾고, 여럿이면 지금 넣을 수 있는 것 → 모자란 재료가 가장 적은 것.
+   * 가공품 이름으로 가공 찾기. 가공 목록에는 '철괴(철 광석)'·'철괴(광석)'처럼 괄호로 재료를 밝힌 이름과, 이름이 딱 '철괴'인
+   * 다른 레시피(×50, 시설 레벨 부족)가 같이 있다 → 정확한 이름과 괄호 앞 이름이 같은 것을 모두 모아 pickAlter로 고른다.
+   * avoid(가공): 막힌 것(다른 게 있으면 그걸 고름)
    */
-  const alterOf = (name) => {
-    if (alterBy.has(name)) return alterBy.get(name);
+  const alterOf = (name, avoid = null) => {
     const k = nameKey(name);
-    const cands = [...alterBy.values()].filter((a) => nameKey(a.name) === k || nameKey(baseName(a.name)) === k);
+    const cands = (read.alter || []).filter((a) => nameKey(a.name) === k || nameKey(baseName(a.name)) === k);
     if (!cands.length) return null;
-    const short = (a) => (a.missing || []).reduce((t, m) => t + Math.max(0, m.req - bag(m.name)), 0);
-    return cands.find((a) => a.ok) || [...cands].sort((x, y) => short(x) - short(y))[0];
+    const free = avoid ? cands.filter((a) => !avoid(a.name)) : cands;
+    return pickAlter(free.length ? free : cands, shop);
   };
   const craftBy = (name, variant) => {
     for (const list of Object.values(read.craft || {})) {
@@ -491,7 +530,7 @@ function lookups(read, recipes, gatherable, shop = null) {
     const k = nameKey(baseName(w.name));
     incoming.set(k, (incoming.get(k) || 0) + per);
   }
-  return { bag, gatherSet, gatherOf, alterBy, alterOf, craftBy, howOf, know, incoming };
+  return { bag, gatherSet, gatherOf, alterAll, alterBy, alterOf, craftBy, howOf, know, incoming };
 }
 
 export const BUY_MAX = 20;
@@ -646,7 +685,7 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
   const seen = new Set();
   let seq = 0;
 
-  const { bag, gatherSet, gatherOf, alterBy, alterOf, craftBy, howOf, know, incoming } = lookups(read, recipes, gatherable, shop);
+  const { bag, gatherSet, gatherOf, alterAll, alterBy, alterOf, craftBy, howOf, know, incoming } = lookups(read, recipes, gatherable, shop);
   // 가공 시설 방문 규칙: 시설마다 방문 시각을 계산해서, 지금 들를 시설(묶음)에만 받기·넣기를 한다
   const unitMs = (Number(settings.laborUnitMin) > 0 ? Number(settings.laborUnitMin) : UNIT_MIN) * 60_000;
   const facs = facilityTimes(read.works, shop, { base: Number.isFinite(read.at) ? read.at : now, now, unitMs });
@@ -755,6 +794,24 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
     return foods;
   };
   const isBlocked = (key) => blocked[key] && blocked[key].until > now;
+  // 같은 이름 가공을 이름으로 넣었더니 시설 레벨 부족 레시피가 들어가 '커넥터로 못 넣음'으로 막은 것(blocked[…].same):
+  // 목록에서 그 이름의 시설 레벨 부족이 사라지면(시설 레벨업 등) 06:00까지 기다리지 않고 바로 다시(unblocks → 실행기가 풂)
+  const unblocks = new Set();
+  const alterBlocked = (n) => {
+    const key = 'alter:' + n;
+    if (!isBlocked(key)) return false;
+    if (blocked[key].same && !(alterAll.get(n) || []).some((a) => a.reason === 'insufficient_facility_level')) {
+      unblocks.add(key);
+      return false;
+    }
+    return true;
+  };
+  /** 같은 이름 가공인데 이름으로 넣었을 때 무엇이 들어가는지 아직 확인 안 함(지금 모양 기준) → 그 모양 */
+  const sameUnsure = (n) => {
+    const sig = sameSig(alterAll.get(n));
+    const t = sig ? know(n).same : null;
+    return sig && !(t && t.tried === sig) ? sig : '';
+  };
   const baseList = Array.isArray(settings.laborBase) ? settings.laborBase : [];
   const baseOf = (n) => baseList.find((b) => b && b.name === n) || null;
   const atMax = (n) => {
@@ -854,14 +911,18 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
       if (!any) notes.push(`${name}: 재료가 모자라 밤엔 못 넣어요`);
       return any;
     }
-    const verify = k.src !== '확인' && !(k.tried && now - k.tried < VERIFY_RETRY_MS);
+    const same = sameUnsure(name); // 같은 이름 가공: 처음 한 번은 가방 차이로 확인(22번 나)
+    const verify = (k.src !== '확인' || !!same) && !(k.tried && now - k.tried < VERIFY_RETRY_MS);
     if (verify) n = 1; // 재료를 가방 차이로 확인하기 전에는 1번만
     const m = room(name, k.fac, n);
     if (!m) return false;
     for (const i of inputs) use(i.name, i.qty * m);
     nightEnd.set(k.fac, end + m * k.sec * 1000);
     let pushed = false;
-    for (let j = 0; j < m; j++) pushed = push({ ...L.alter(name, `야근: ${hm(end + (j + 1) * k.sec * 1000)} 끝`), ...tag, fac: k.fac, ...(verify && j === 0 ? { verify: true } : {}) }) || pushed;
+    for (let j = 0; j < m; j++) {
+      const v = verify && j === 0 ? { verify: true } : {};
+      pushed = push({ ...L.alter(name, `야근: ${hm(end + (j + 1) * k.sec * 1000)} 끝`), ...tag, fac: k.fac, makes: a.makes, ...(same ? { same } : {}), ...v }) || pushed;
+    }
     return pushed;
   };
 
@@ -922,14 +983,14 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
       return push({ ...L.gather(name, step === STEP.trade || step === STEP.mission ? `부족 ${qty}개` : lvTail), ...tag, target: gatherTarget(qty) });
     }
     if (how === '가공') {
-      const a = alterOf(name);
+      const a = alterOf(name, alterBlocked);
       if (!a) {
         notes.push(`${name}: 가공 목록에 없어요`);
         return false;
       }
       const product = name; // 구하려는 가공품(시설에서 곧 받을 양은 이 이름으로 셈)
       name = a.name; // 가공 목록의 정확한 이름(예: 철괴 → 철괴(철 광석))으로 넣는다
-      if (isBlocked('alter:' + name)) {
+      if (alterBlocked(name)) {
         if (step === STEP.level) notes.push(`${name}: 막혀서 쉬는 중`);
         return false;
       }
@@ -966,8 +1027,11 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
         return any;
       }
       if (a.ok || (dry && a.reason === 'queue_full')) {
-        // 재료를 가방 차이로 확인한 적이 없으면 확인용으로 표시(실행기가 그 가공 1번만 따로 넣고 전후 가방을 비교)
-        let verify = k.src !== '확인' && !(k.tried && now - k.tried < VERIFY_RETRY_MS);
+        // 재료를 가방 차이로 확인한 적이 없으면 확인용으로 표시(실행기가 그 가공 1번만 따로 넣고 전후 가방을 비교).
+        // 같은 이름 가공이 여럿이면(지금 모양으로) 처음 한 번은 꼭 확인: 이름으로 넣으면 어느 레시피가 들어가는지 모름(22번 나)
+        const same = sameUnsure(name);
+        let verify = (k.src !== '확인' || !!same) && !(k.tried && now - k.tried < VERIFY_RETRY_MS);
+        const sameTag = same ? { same } : {};
         if (!inputs.length) {
           // 재료를 모름: 교환용 재료를 쓸 수도 있으니 여유가 있을 때만, 1번만 넣고 배움
           const lock = reserveLock(name, step);
@@ -982,7 +1046,7 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
             return false;
           }
           if (!room(name, k.fac, 1, pri)) return false;
-          return push({ ...L.alter(name, lvTail), ...tag, fac: k.fac, ...(verify ? { verify: true } : {}) });
+          return push({ ...L.alter(name, lvTail), ...tag, fac: k.fac, makes: a.makes, ...sameTag, ...(verify ? { verify: true } : {}) });
         }
         // 재료로 되는 만큼만 넣고, 모자란 몫은 그 재료부터 구한다
         let n = Math.min(want, Math.min(...inputs.map((i) => Math.floor(avail(i.name) / i.qty))));
@@ -1015,7 +1079,7 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
         const m = room(name, k.fac, n, pri);
         let pushed = false;
         // 재료 확인은 첫 줄만(실행기가 그 줄 앞뒤로 가방을 읽음), 나머지는 그대로 넣기
-        for (let j = 0; j < m; j++) pushed = push({ ...L.alter(name, lvTail), ...tag, fac: k.fac, ...(verify && j === 0 ? { verify: true } : {}) }) || pushed;
+        for (let j = 0; j < m; j++) pushed = push({ ...L.alter(name, lvTail), ...tag, fac: k.fac, makes: a.makes, ...sameTag, ...(verify && j === 0 ? { verify: true } : {}) }) || pushed;
         return pushed || any;
       }
       if (a.reason === 'queue_full') {
@@ -1024,6 +1088,7 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
       }
       // 재료 부족: 필요한 횟수만큼의 재료부터(그때 모자란 재료 + 공방표로 아는 재료)
       if (a.reason === 'not_enough_ingredient') return getInputs(want);
+      // 목록만 보고 안 됨(시설·스킬 레벨 등): 시간으로 막지 않고 이번 묶음에서만 뺀다(실행기가 기록만)
       blocks.push({ key: 'alter:' + name, reason: blockText(a.reason, { how: '가공' }) });
       return false;
     }
@@ -1090,9 +1155,10 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
       } else if (/가공/.test(m.desc)) {
         // 아무 가공 1건: 후반 재료 먼저, 낮엔 레벨업 재료 시설에 긴 가공은 안 넣음
         const late = (Array.isArray(settings.laborLate) ? settings.laborLate : []).map((x) => x.name);
-        const firsts = [...alterBy.values()].filter((x) => x.ok && !lateTooLong(know(x.name)));
+        // 같은 이름 가공은 이름으로 넣었을 때 무엇이 들어가는지 확인한 것만(확인은 계획의 다른 줄이 함)
+        const firsts = [...alterBy.values()].filter((x) => x.ok && !lateTooLong(know(x.name)) && !sameUnsure(x.name) && !alterBlocked(x.name));
         const a = firsts.find((x) => late.includes(x.name)) || firsts[0];
-        if (a && !isBlocked('alter:' + a.name) && reserveSafeAlter(a.name, STEP.mission) && room(a.name, know(a.name).fac, 1)) {
+        if (a && reserveSafeAlter(a.name, STEP.mission) && room(a.name, know(a.name).fac, 1)) {
           push({ ...L.alter(a.name), step: STEP.mission, why: why(STEP.mission), fac: know(a.name).fac });
         }
       }
@@ -1270,7 +1336,7 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
   const first = (l) => (l.kind === 'alter' && l.pri ? 0 : 1);
   lines.sort((a, b) => rank(a) - rank(b) || long(a) - long(b) || first(a) - first(b) || a.step - b.step || a.seq - b.seq);
   return {
-    lines: lines.map(({ seq: _s, ...l }) => l), notes: [...new Set(notes)], blocks, unknown: [...unknown], manual: [...manual], buy: [...buy], tools: [...tools], levelUnknown: [...levelUnknown], levelSkipped, levelWhy,
+    lines: lines.map(({ seq: _s, ...l }) => l), notes: [...new Set(notes)], blocks, unblocks: [...unblocks], unknown: [...unknown], manual: [...manual], buy: [...buy], tools: [...tools], levelUnknown: [...levelUnknown], levelSkipped, levelWhy,
     visit, workshop: workshopRows(facs, visit), levelFacs: [...new Set([...planLevelFacs, ...probeFacs])], spare, bagFull: bagFull ? read.bagPct : null, wakeAt,
   };
 }
@@ -1505,7 +1571,7 @@ export function recipesFromLookup(names, list, calls, cats = {}) {
       rows.push({ name: n, how: isFood(n, cats) ? '요리' : '제작', makes: r.makes, variant: cr.length > 1 ? r.variant : null, inputs: r.inputs });
       for (const i of r.inputs) next.add(i.name);
     } else if (ar.length) {
-      const r = ar.find((x) => x.ok) || ar[0];
+      const r = pickAlter(ar);
       const inputs = r.missing.map((m) => ({ name: m.name, qty: m.req }));
       rows.push({ name: n, how: '가공', makes: r.makes, variant: null, inputs });
       for (const i of inputs) next.add(i.name);

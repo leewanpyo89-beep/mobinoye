@@ -71,7 +71,7 @@ function entryOf(shop, name) {
 export function alterKnown(shop, name) {
   const e = entryOf(shop, name) || {};
   const d = hasOwn(DEFAULT_ALTER, name) ? DEFAULT_ALTER[name] : null;
-  const base = { tried: e.tried || 0, fac: e.fac || '', sec: e.sec || 0 };
+  const base = { tried: e.tried || 0, fac: e.fac || '', sec: e.sec || 0, ...(e.same ? { same: e.same } : {}) };
   if (Array.isArray(e.inputs) && e.inputs.length) return { ...base, inputs: e.inputs, makes: e.makes || (d && d.makes) || 0, src: e.src || '모자란 재료' };
   if (d) return { ...base, inputs: d.inputs, makes: d.makes, src: '기본값' };
   return { ...base, inputs: [], makes: e.makes || 0, src: '' };
@@ -98,6 +98,49 @@ export function estimateSec(shop, name) {
     .map(([, e]) => e.sec)
     .sort((a, b) => a - b);
   return secs.length ? secs[Math.floor((secs.length - 1) / 2)] : 0;
+}
+
+// ---------- 같은 이름 가공 (docs/LABOR-ISSUES.md 22번) ----------
+// 12-17 게임 업데이트로 가공 목록에 같은 이름이 여럿 생겼다(목재 ×3 / 목재 ×50 시설 레벨 부족 등).
+// 이름이 딱 '철괴'인 대량 레시피(×50, 시설 레벨 부족)도 생겨서 '철괴(철 광석)'보다 먼저 골라 막혔다.
+// execute_altering은 이름만 받고(레시피를 고르는 값 없음, 12-17 확인), 같은 이름이면 어느 레시피가 들어가는지 모른다.
+
+/** 고르는 순서: 0 지금 넣을 수 있음 · 1 재료 부족·자리 없음(나중에 됨) · 2 그 밖(시설·스킬 레벨 부족 등) */
+export function alterRank(a) {
+  if (!a) return 3;
+  if (a.ok) return 0;
+  return a.reason === 'not_enough_ingredient' || a.reason === 'queue_full' ? 1 : 2;
+}
+/** 모자란 재료 수(목록의 Required − Owned 합) */
+const shortOf = (a) => (a.missing || []).reduce((t, m) => t + Math.max(0, (m.req || 0) - (m.own || 0)), 0);
+/**
+ * 같은 이름(또는 같은 가공품) 가공 여럿 중 하나 고르기: 넣을 수 있는 것 → 재료 부족·자리 없음 → 그 밖.
+ * 같은 순서면 가방 차이로 재료를 확인한 것 → 모자란 재료가 적은 것 → 목록 순서. 하나라도 되면 막지 않는다.
+ */
+export function pickAlter(entries, shop = null) {
+  const list = (entries || []).filter(Boolean);
+  if (!list.length) return null;
+  const known = (a) => (shop && alterKnown(shop, a.name).src === '확인' ? 0 : 1);
+  return list
+    .map((a, i) => ({ a, i }))
+    .sort((x, y) => alterRank(x.a) - alterRank(y.a) || known(x.a) - known(y.a) || shortOf(x.a) - shortOf(y.a) || x.i - y.i)[0].a;
+}
+/** 같은 이름 가공들의 모양(만드는 수만: 넣을 수 있는지는 가방에 따라 바뀜). 1개면 '' */
+export function sameSig(entries) {
+  const l = (entries || []).filter(Boolean);
+  return l.length > 1 ? l.map((a) => a.makes || 1).join(',') : '';
+}
+const REASON_SHORT = { not_enough_ingredient: '재료 부족', queue_full: '자리 없음', insufficient_facility_level: '시설 레벨 부족', insufficient_skill_level: '스킬 레벨 부족' };
+/** 같은 이름 가공들을 글로: '됨 ×3 / 시설 레벨 부족 ×50 / 재료 부족(특수강괴 5) ×3' */
+export function sameText(entries) {
+  return (entries || [])
+    .filter(Boolean)
+    .map((a) => {
+      const why = a.ok ? '됨' : REASON_SHORT[a.reason] || a.reason || '안 됨';
+      const miss = (a.missing || []).filter((m) => m.req > (m.own || 0)).map((m) => `${m.name} ${m.req}`).join(', ');
+      return `${why}${miss ? `(${miss})` : ''} ×${a.makes || 1}`;
+    })
+    .join(' / ');
 }
 
 /** 재료 목록 합치기: 같은 이름(띄어쓰기 무시)은 b의 개수로, 없던 건 더함 */
@@ -134,16 +177,27 @@ function changes() {
 }
 
 /**
- * 읽은 게임 상태로 배우기(shop을 고침): 가공 목록의 모자란 재료(같은 이름은 첫 번째만: 커넥터가 그걸 실행),
+ * 읽은 게임 상태로 배우기(shop을 고침): 가공 목록의 모자란 재료(같은 이름이 여럿이면 계획과 같은 순서로 고른 것, pickAlter),
+ * 같은 이름 가공의 모양(shop.alter[이름].same: { sig, n, list, at, went? }, 모양이 바뀔 때만),
  * 가공 현황의 시설·가공 시간, 시설 작업 수가 알던 칸 수보다 많으면 칸 수를 늘림. 바뀐 줄 [{ kind, name }]을 돌려준다.
  */
 export function learnRead(shop, read, now = Date.now()) {
   ensure(shop);
   const ch = changes();
-  const seen = new Set();
-  for (const a of (read && read.alter) || []) {
-    if (!a || seen.has(a.name)) continue;
-    seen.add(a.name);
+  const groups = new Map();
+  for (const a of (read && read.alter) || []) if (a && a.name) groups.set(a.name, [...(groups.get(a.name) || []), a]);
+  for (const [name, group] of groups) {
+    const sig = sameSig(group);
+    const cur0 = shop.alter[name];
+    if (sig && !(cur0 && cur0.same && cur0.same.sig === sig)) {
+      const cur = cur0 || (shop.alter[name] = {});
+      cur.same = { sig, n: group.length, list: sameText(group).slice(0, 120), at: now };
+      ch.add('같은 이름', name);
+    } else if (!sig && cur0 && cur0.same) {
+      delete cur0.same; // 같은 이름이 하나로 돌아옴
+      ch.add('가공 재료', name);
+    }
+    const a = pickAlter(group, shop);
     if (a.ok || a.reason !== 'not_enough_ingredient') continue;
     const miss = (a.missing || []).filter((m) => m && m.req > 0).map((m) => ({ name: m.name, qty: m.req }));
     if (!miss.length) continue;
@@ -193,7 +247,7 @@ const skipDiff = (n, cats) => (cats && (cats[n] === 'Food' || cats[n] === 'Quick
  * 가공 하나만 넣은 전후 가방(이름 → 개수)으로 재료 확인. 줄어든 게 없으면 tried만 남기고 null,
  * 있으면 그게 1번 재료 전부('확인') → 바뀐 줄 { kind, name }
  */
-export function learnDiff(shop, name, before, after, { cats = {}, makes = 0, now = Date.now() } = {}) {
+export function learnDiff(shop, name, before, after, { cats = {}, makes = 0, same = '', now = Date.now() } = {}) {
   ensure(shop);
   const used = [];
   for (const [n, b] of Object.entries(before || {})) {
@@ -206,6 +260,12 @@ export function learnDiff(shop, name, before, after, { cats = {}, makes = 0, now
     return null;
   }
   used.sort((x, y) => (x.name < y.name ? -1 : x.name > y.name ? 1 : 0));
+  // 같은 이름 가공(22번 나): 이름으로 넣었을 때 실제로 들어간 레시피 = 이 가방 차이
+  const sig = same || (cur.same && cur.same.sig) || '';
+  if (sig) {
+    const { fail: _f, ...prev } = cur.same && cur.same.sig === sig ? cur.same : { sig };
+    cur.same = { ...prev, went: used.map((i) => `${i.name} −${i.qty}`).join(', '), tried: sig, wentAt: now };
+  }
   cur.inputs = used;
   cur.makes = makes || cur.makes || 1;
   cur.src = '확인';
@@ -235,10 +295,18 @@ export function durText(sec) {
 
 const SRC_TEXT = { 확인: '가방 차이로 확인', '모자란 재료': '모자란 재료만(확인 전)', 기본값: '기본값(확인 전)' };
 
+/** 같은 이름 가공 덧붙임: ' · 같은 이름 2개(됨 ×3 / 시설 레벨 부족 ×50) · 이름으로 넣으니 통나무 −10' */
+function sameNote(e) {
+  const s = e && e.same;
+  if (!s || !s.sig) return '';
+  const went = s.tried === s.sig && s.went ? ` · 이름으로 넣으니 ${s.went}` : s.fail ? ` · ${s.fail}` : ' · 이름으로 넣으면 어느 것이 들어갈지 아직 모름';
+  return ` · 같은 이름${s.n ? ` ${s.n}개` : ''}${s.list ? `(${s.list})` : ''}${went}`;
+}
+
 /** 공방표 탭에 적을 줄: keys [{ kind, name }] → [{ kind, name, value }] (값은 사람이 읽는 글) */
 export function shopRows(shop, keys) {
   const out = [];
-  for (const { kind, name } of keys || []) {
+  for (let { kind, name } of keys || []) {
     if (kind === '시설 칸') {
       const f = shop.fac && shop.fac[name];
       if (f && f.slots) out.push({ kind, name, value: `${f.slots}칸` });
@@ -246,8 +314,9 @@ export function shopRows(shop, keys) {
     }
     const e = shop.alter && shop.alter[name];
     if (!e) continue;
-    if (kind === '가공 재료' && Array.isArray(e.inputs) && e.inputs.length) {
-      out.push({ kind, name, value: `${e.inputs.map((i) => `${i.name} ${i.qty}`).join(' + ')} → ${e.makes || 1}개 · ${SRC_TEXT[e.src] || SRC_TEXT['모자란 재료']}` });
+    if ((kind === '가공 재료' || kind === '같은 이름') && Array.isArray(e.inputs) && e.inputs.length) {
+      kind = '가공 재료';
+      out.push({ kind, name, value: (`${e.inputs.map((i) => `${i.name} ${i.qty}`).join(' + ')} → ${e.makes || 1}개 · ${SRC_TEXT[e.src] || SRC_TEXT['모자란 재료']}` + sameNote(e)).slice(0, 200) });
     } else if (kind === '가공 시설' && e.fac) {
       out.push({ kind, name, value: e.fac });
     } else if (kind === '가공 시간' && e.sec) {
