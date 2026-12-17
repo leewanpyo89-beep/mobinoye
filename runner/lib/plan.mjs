@@ -75,6 +75,9 @@ export const DEFAULT_BASE_MIN = 20;
 export const LEVEL_WHY_MAX = 7;
 export const BAG_FULL_PCT = 85; // 가방이 이만큼(%) 차면 레벨업·기본 재료 채집은 쉼(설정 laborBagMax)
 export const LEVEL_GATHER = 30; // 채집 스킬 레벨업으로 한 번에 캘 개수(설정 laborLevelGather)
+export const LONG_SLOTS = 2; // 한 묶음에 하는 긴 일(채집·요리·제작) 수
+export const LATE_AHEAD = 2; // 후반 재료 가공은 다음 이만큼(건)에 드는 재료만 구함(29번: 시설은 1건씩, 긴 가공이라 그 뒤 몫은 한참 뒤에 씀)
+export const LATE_FILL_GATHER = 30; // 긴 일 자리가 비면 후반 재료 채집을 이만큼만 짧게(29번 다 ④)
 export const GATHER_FULL = 90; // 목표가 이보다 많으면 멈추지 않음(커넥터는 한 번에 100개까지 캠)
 export const GATHER_PER_S = 4; // 처음 캐는 채집물의 개당 시간(초) 어림
 export const GATHER_TRAVEL_S = 60; // 처음 캐는 채집물의 이동 시간(초) 어림
@@ -753,6 +756,7 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
   const facUsed = new Map(); // 이번 목록에서 시설마다 넣기로 한 수
   const levelFacs = new Set(prepOnly ? [] : levelFacsOf(shop, now)); // 레벨업 재료를 가공하는 시설(최근)
   const planLevelFacs = new Set(); // 이번 목록에서 레벨업 재료 가공이 쓰는 시설
+  const lateGathers = new Set(); // 후반 재료 가공의 채집 재료(나무 진액 등): 긴 일 자리가 비면 짧게 캠(29번 다 ④)
   // 먼저 할 스킬(기본 중갑·경갑) 레벨업 재료 몫: 레벨업만 미리 짜 보고(교환·미션은 빼고) 그 가공이 쓰는 시설마다
   // 넣을 만큼 칸을 비워 둔다(최대 PRI_RESERVE_MAX칸). 교환·다른 레벨업·후반 재료는 그 몫을 뺀 칸만 쓴다.
   // 미리 짠 레벨업 재료 시설은 낮에 긴 교환 가공을 넣지 않는 데도 쓴다(레벨업보다 교환이 먼저 짜이므로).
@@ -1031,6 +1035,11 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
         if (step === STEP.level) notes.push(`${name}: 막혀서 쉬는 중`);
         return false;
       }
+      // 후반 재료 채집도 같은 재료는 두 묶음 넘게 연달아 캐지 않음(29번 나)
+      if (step === STEP.late && tooOften(name)) {
+        notes.push(`${name}: 두 묶음 연달아 캐서 이번엔 다른 일`);
+        return false;
+      }
       // 레벨업 재료는 모자란 만큼이라 최대치를 넘겨도 캔다
       if (step !== STEP.trade && !(step === STEP.level && depth > 0) && atMax(name)) return false;
       if (bagFull && step !== STEP.trade && step !== STEP.mission) {
@@ -1075,8 +1084,11 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
       /** n번 넣을 재료 중 모자란 몫부터 구함(교환용 몫은 안 건드리고 따로 더 구함) */
       const getInputs = (n) => {
         let any = false;
+        // 후반 재료(29번 가): 다음 LATE_AHEAD건에 드는 만큼만(가방에 그만큼 있으면 안 구함)
+        const m = step === STEP.late ? Math.min(n, LATE_AHEAD) : n;
         for (const i of inputs) {
-          const lack = i.qty * n - avail(i.name);
+          if (step === STEP.late && howOf(i.name) === '채집') lateGathers.add(i.name);
+          const lack = i.qty * m - avail(i.name);
           if (lack > 0) any = obtain(i.name, lack, step, depth + 1, sub) || any;
         }
         return any;
@@ -1350,9 +1362,10 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
   }
 
   // ⑤ 기본 재료 최소 보유량 (노동만): 최소 아래인 것 중 비율이 가장 낮은 것 하나, 돌아가며
-  function pickBase(forMission) {
+  function pickBase(forMission, skip = null) {
     const cands = baseList
       .filter((b) => b && b.name && !isBlocked('gather:' + b.name) && !tooOften(b.name) && !atMax(b.name))
+      .filter((b) => !skip || !skip.has('gather:' + b.name))
       .filter((b) => (gatherSet ? gatherSet.has(b.name) && gatherSet.get(b.name).toolOk !== false : true))
       .filter((b) => !FISH_RE.test(b.name))
       .map((b) => ({ name: b.name, r: (bag(b.name) + 1) / Math.max(1, b.min) }))
@@ -1374,6 +1387,37 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
       if (!t || !t.name) continue;
       const short = t.target - bag(t.name);
       if (short > 0) obtain(t.name, short, STEP.late);
+    }
+  }
+
+  // ⑦ 긴 일 빈자리 (노동 낮만, 29번 다): 이번 긴 일(채집·요리·제작)이 LONG_SLOTS보다 적으면 서 있지 않게
+  //    ① 다른 레벨업 채집 스킬(레벨 낮은 순) → ② 기본 재료 최소 아래 → ④ 후반 재료 채집을 LATE_FILL_GATHER개로 짧게.
+  //    (③ 교환 부족분은 위 ③ 단계에서 이미 다 넣음. 자동 낚시가 있으면 그 뒤는 다음 묶음이라 안 채움)
+  if (!prepOnly && !night && !bagFull && !lines.some((l) => l.kind === 'fish')) {
+    const longN = () => lines.filter((l) => l.kind === 'gather' || l.kind === 'craft').length;
+    if (longN() < LONG_SLOTS && read.skills.length) {
+      const table = levelTable(settings);
+      for (const s of skillOrder(read.skills, levelFirst(settings))) {
+        if (longN() >= LONG_SLOTS) break;
+        const e = table.find((x) => x && x.skill === s.name && x.how === '채집');
+        if (!e || seen.has('gather:' + e.name)) continue;
+        const g = gatherSet ? gatherSet.get(e.name) : null;
+        if (isBlocked('gather:' + e.name) || (gatherSet && (!g || g.toolOk === false)) || atMax(e.name)) continue;
+        push({ ...L.gather(e.name, `레벨업: ${s.name} Lv${s.level}`), step: STEP.level, why: why(STEP.level), skill: s.name, levelUp: true, target: levelGather, fill: true });
+      }
+    }
+    while (longN() < LONG_SLOTS) {
+      const b = pickBase(false, seen);
+      if (!b) break;
+      const e = baseOf(b);
+      if (!push({ ...L.gather(b, `최소 ${e.min} 아래: ${bag(b)}개`), step: STEP.base, why: why(STEP.base), target: gatherTarget((e.max || e.min * 2) - bag(b)), fill: true })) break;
+    }
+    for (const n of lateGathers) {
+      if (longN() >= LONG_SLOTS) break;
+      const g = gatherOf(n);
+      const name = g ? g.name : n;
+      if (seen.has('gather:' + name) || isBlocked('gather:' + name) || (gatherSet && (!g || g.toolOk === false))) continue;
+      push({ ...L.gather(name, `빈 시간에 ${LATE_FILL_GATHER}개만`), step: STEP.late, why: why(STEP.late), target: LATE_FILL_GATHER, fill: true });
     }
   }
 
@@ -1399,8 +1443,21 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
   lines.sort((a, b) => rank(a) - rank(b) || long(a) - long(b) || first(a) - first(b) || a.step - b.step || a.seq - b.seq);
   return {
     lines: lines.map(({ seq: _s, ...l }) => l), notes: [...new Set(notes)], blocks, unblocks: [...unblocks], unknown: [...unknown], manual: [...manual], buy: [...buy], tools: [...tools], levelUnknown: [...levelUnknown], levelSkipped, levelWhy,
-    visit, workshop: workshopRows(facs, visit), levelFacs: [...new Set([...planLevelFacs, ...probeFacs])], spare, bagFull: bagFull ? read.bagPct : null, wakeAt,
+    visit, workshop: workshopRows(facs, visit), levelFacs: [...new Set([...planLevelFacs, ...probeFacs])], spare, bagFull: bagFull ? read.bagPct : null, bagLimit, wakeAt,
   };
+}
+
+/**
+ * 할 일이 없어 쉴 때 기록에 남길 이유(27번 가): 가방(한도 넘음) · 레벨업 못 한 스킬 · 참고 앞 3개.
+ * 12-17 13:20~14:26에 가방 때문에 64분 쉬었는데 기록엔 이유가 없었다.
+ */
+export function restReason(plan) {
+  const parts = [];
+  if (plan.bagFull != null) parts.push(`가방 ${plan.bagFull}%(한도 ${plan.bagLimit}%)라 채집 쉬어요`);
+  if (plan.levelWhy && plan.levelWhy.length) parts.push('레벨업 못 한 스킬: ' + plan.levelWhy.join(' / '));
+  const notes = (plan.notes || []).filter((x) => !/^가방 \d+%/.test(x)).slice(0, 3);
+  if (notes.length) parts.push('참고: ' + notes.join(' / '));
+  return parts.length ? parts.join(' · ') : '넣을 줄이 없어요(막힌 일·방문 시각만)';
 }
 
 /** 채집 한 번의 최대 시간(게임 한도 9분) */
@@ -1417,7 +1474,7 @@ export const CRAFT_MS = 90_000;
  * 채집은 1번만 하고 방문 시각에 멈추도록 cutAt을 단다(하던 일을 끊지 않으려고 목표 개수를 줄인 셈).
  * 채집 줄이 없으면 spare(레벨업 채집)를 쓴다. 남은 시간이 MIN_GATHER_MS보다 짧으면 채집은 안 함(실행기는 방문 시각까지 쉼).
  */
-export function execLines(lines, { maxLong = 2, now = Date.now(), nextAt = null, spare = null } = {}) {
+export function execLines(lines, { maxLong = LONG_SLOTS, now = Date.now(), nextAt = null, spare = null } = {}) {
   const budget = nextAt ? nextAt - now : Infinity;
   const tight = budget < 2 * GATHER_MAX_MS + MIN_GATHER_MS;
   const quick = [];
@@ -1543,6 +1600,14 @@ export function messageOf(call, max = 80) {
   const body = v && typeof v === 'object' && v.body && typeof v.body === 'object' ? v.body : v;
   const m = (body && typeof body.message === 'string' && body.message) || (v && typeof v.message === 'string' && v.message) || '';
   return m.replace(/\s+/g, ' ').trim().slice(0, max);
+}
+
+/** 커넥터 답을 기록용 한 줄로: JSON이면 다시 써서 한글이 보이게(\uXXXX 풀림), 아니면 공백만 줄임. 종료 코드를 앞에 붙임 */
+export function rawOf(call, max = 600) {
+  if (!call) return '(호출 없음)';
+  const v = parseJson(call.stdout);
+  const text = v !== undefined ? JSON.stringify(v) : String(call.stdout || '').replace(/\s+/g, ' ').trim();
+  return `종료 코드 ${call.exitCode} · ${text.slice(0, max) || '(빈 출력)'}${text.length > max ? '…' : ''}`;
 }
 
 /** 행동 결과의 '얼마나 했는지'(채집 gained). 없으면 null */

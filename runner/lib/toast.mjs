@@ -104,14 +104,26 @@ export function toastForAlterBlock(name, fac, same) {
   };
 }
 
-/** 가방이 차서 레벨업 채집을 쉼: 6시간에 한 번 */
-export function toastForBag(pct) {
+/** 가방이 차서 레벨업 채집을 쉼: 6시간에 한 번. 그 때문에 할 일이 없어 쉬는 동안(resting)은 1시간마다(27번 나) */
+export function toastForBag(pct, resting = false) {
   return {
     title: '가방 정리 필요',
-    body: `가방 ${pct}%: 레벨업·기본 재료 채집을 쉬고 교환 부족분만 캐요. 가방을 정리해 주세요.`,
+    body: resting
+      ? `가방 ${pct}%라 채집을 못 해서 할 일 없이 쉬고 있어요. 가방을 정리해 주세요.`
+      : `가방 ${pct}%: 레벨업·기본 재료 채집을 쉬고 교환 부족분만 캐요. 가방을 정리해 주세요.`,
     key: 'bag-full',
-    repeatMs: 6 * 3_600_000,
+    repeatMs: (resting ? 1 : 6) * 3_600_000,
   };
+}
+
+/**
+ * 같은 알림(key)을 다시 보내도 되는지: 마지막으로 보낸 때(at)부터 이번 알림의 repeatMs가 지났으면.
+ * 같은 key라도 간격이 다를 수 있어서(가방: 평소 6시간, 쉬는 동안 1시간) 보낸 시각으로 센다. 예전 기록(at 없음)은 until − repeatMs.
+ */
+export function toastDue(old, now, repeatMs = 0) {
+  if (!old || typeof old !== 'object') return true;
+  const at = typeof old.at === 'number' ? old.at : (Number(old.until) || 0) - repeatMs;
+  return now - at >= repeatMs;
 }
 
 const KIND_LABEL = { 점호: '점호', 노동: '노동', 준비: '교환 준비', 야근: '야근 걸기', 퇴근: '퇴근', 수거: '가공품 수거', 채집: '채집', 자유: '명령창', 팝업확인: '팝업 확인' };

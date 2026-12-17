@@ -16,12 +16,12 @@ import {
   alterKnown, cleanShop, durText, emptyShop, estimateSec, gradeOf, facilityTimes, fillShop, hm, learnDiff, learnFull, learnRead, levelFacsOf, markLevelFacs, shopFromRows, shopRows, visitPlan, workshopRows,
   alterRank, pickAlter, sameSig, sameText,
 } from '../runner/lib/workshop.mjs';
-import { toastForAlterBlock, toastForFall, toastForBag, toastForConnector, toastForResult, toastForTool } from '../runner/lib/toast.mjs';
+import { toastDue, toastForAlterBlock, toastForFall, toastForBag, toastForConnector, toastForResult, toastForTool } from '../runner/lib/toast.mjs';
 import { goldCost, nightLeft, rewardItems, workChange } from '../runner/lib/work.mjs';
 import {
   DEFAULT_LEVEL, blockText, buildPlan, classifyCall, completedPicks, connectorCmd, defaultBase, defaultLate, execLines, matchCalls,
   parseRead, planReadCommands, planText, readTargets, recipeLookupCommands, recipesFromLookup, retryFirst, skillOrder, snapshotOf,
-  actionCleared, gainedOf, levelFirst, messageOf, usageOf, buyList, keepBuy, refreshBuyBag, BUY_KEEP_MS, isFood, bagOfCall, ITEMS_CMD, STEP, toolNameOf, stoppedBy, gatherTarget, gatherDueAt, learnGatherRate, weekEndsAt, nextKstAt,
+  actionCleared, gainedOf, levelFirst, messageOf, usageOf, buyList, keepBuy, refreshBuyBag, BUY_KEEP_MS, isFood, bagOfCall, ITEMS_CMD, STEP, toolNameOf, stoppedBy, gatherTarget, gatherDueAt, LATE_FILL_GATHER, restReason, rawOf, learnGatherRate, weekEndsAt, nextKstAt,
   FAC_BLOCK_MS, blockFor, withBagReads, stopOutcome, activityStoppable, ACTIVITY_CMD,
   fallBlock, FALL_REST_MS, FALL_DAY_MAX, GATHER_SLACK_MAX,
 } from '../runner/lib/plan.mjs';
@@ -720,6 +720,28 @@ eq(buildPlan({ read: rd4, settings: ST4, need: [], now: 1000 }).lines.filter((l)
   const tb = toastForBag(88);
   eq([tb.title, tb.key, tb.repeatMs], ['가방 정리 필요', 'bag-full', 6 * 3_600_000]);
   ok(tb.body.includes('88%'));
+  // 27번 나: 가방 때문에 할 일 없이 쉬는 동안엔 1시간마다(같은 key, 보낸 시각으로 셈)
+  const tr = toastForBag(88, true);
+  eq([tr.key, tr.repeatMs], ['bag-full', 3_600_000]);
+  ok(tr.body.includes('쉬고 있어요'));
+  const H = 3_600_000;
+  const sent = { at: 0, until: 6 * H }; // 13:20 평소 알림(6시간)
+  eq([toastDue(sent, 30 * 60_000, H), toastDue(sent, H, H), toastDue(sent, H, 6 * H)], [false, true, false], '쉬는 중엔 1시간 뒤 다시, 평소 알림은 6시간 그대로');
+  eq([toastDue(null, 0, H), toastDue({ until: 5 * H }, 4 * H, H), toastDue({ until: 5 * H }, 5 * H, H)], [true, false, true], '예전 기록(at 없음)은 until − 간격');
+  // 27번 가: 쉬는 이유
+  eq(pF.bagLimit, 85);
+  eq(restReason({ bagFull: 88, bagLimit: 85, levelWhy: ['곤충 채집(초파리): 가방'], notes: ['가방 88%: 레벨업·기본 재료 채집은 쉬어요(가방 정리 필요)', 'a', 'b', 'c', 'd'] }),
+    '가방 88%(한도 85%)라 채집 쉬어요 · 레벨업 못 한 스킬: 곤충 채집(초파리): 가방 · 참고: a / b / c');
+  eq(restReason({ bagFull: null, levelWhy: [], notes: [] }), '넣을 줄이 없어요(막힌 일·방문 시각만)');
+  eq(restReason(pF).startsWith('가방 88%(한도 85%)라 채집 쉬어요'), true, '계획 그대로 넣어도 가방이 맨 앞');
+}
+
+// 28번 가: 팝업 중 커넥터 답은 한글이 보이게 한 줄로 기록
+{
+  eq(rawOf({ exitCode: 0, stdout: '{"status":"accepted","body":{"error":"blocked","kind":"\\ud31d\\uc5c5"}}' }), '종료 코드 0 · {"status":"accepted","body":{"error":"blocked","kind":"팝업"}}');
+  eq(rawOf({ exitCode: 5, stdout: ' not\n json ' }), '종료 코드 5 · not json');
+  eq(rawOf(null), '(호출 없음)');
+  ok(rawOf({ exitCode: 0, stdout: 'x'.repeat(700) }).endsWith('x…'), '길면 600자에서 자름');
 }
 
 // ---------- 멈춰서 끝난 줄(16번): 방문 시각·퇴근으로 멈춘 건 막지 않음 ----------
@@ -1158,7 +1180,9 @@ eq(toastForResult({ id: 'N1', kind: '야근' }, '완료', '완료: 야근 걸었
   const ore = p8.lines.find((l) => l.key === 'gather:철 광석');
   ok(ore, '합금강괴 ← 강철괴 ← 철괴 ← 철 광석: 모자란 철 광석부터 캠');
   eq([ore.skill, ore.target], ['중갑 제작', 10], '철괴 1번에 철 광석 10개 − 가방 5 = 5개 모자람 → 목표 10개(19번 여유)');
-  ok(!p8.lines.some((l) => l.key === 'gather:초파리'), '다른 스킬(곤충 채집) 레벨업은 그다음');
+  const fly8 = p8.lines.find((l) => l.key === 'gather:초파리');
+  ok(fly8 && fly8.fill, '긴 일 빈자리엔 다른 스킬(곤충 채집) 레벨업 채집(29번 다 ①)');
+  ok(p8.lines.indexOf(ore) < p8.lines.indexOf(fly8), '먼저 할 스킬 재료(철 광석)가 먼저');
   ok(!p8.lines.some((l) => l.kind === 'alter' || l.kind === 'craft'), '가공·제작 줄은 안 넣음(자리 없음)');
   ok(p8.notes.includes('중갑 제작: 가공 자리가 없어 그 재료(철 광석)부터 캐요'));
   // 사슬 재료가 다 있으면 캘 게 없으니 다른 스킬 레벨업
@@ -1699,6 +1723,51 @@ eq(isFood('특제 기력 보충 라임 주스', { '특제 기력 보충 라임 �
   eq(t.title, '달걀: 오늘 2번 넘어져서 내일 06:00까지 쉬어요');
   ok(t.body.includes('모자란 35개') && t.key === 'fall-달걀');
   ok(!toastForFall('달걀', 2, 0).body.includes('사다 주세요'), '레벨업 재료면 사다 주세요 말은 안 함');
+}
+
+// 29번 나무 진액(후반 재료 사슬 채집): 다음 2건 몫만 + 여유, 같은 재료는 연달아 2묶음까지,
+// 긴 일 빈자리는 ① 다른 레벨업 채집 → ② 기본 재료 최소 아래 → ④ 후반 재료 채집 30개로 채움(서 있지 않게)
+{
+  const now = Date.UTC(2026, 11, 17, 5);
+  const WF = '목재 가공 시설';
+  const SHW = { alter: { '상급 목재': { inputs: [{ name: '나무 진액', qty: 8 }, { name: '목재+', qty: 3 }, { name: '상급 통나무', qty: 15 }], makes: 3, src: '확인', fac: WF, sec: 3000 } }, fac: { [WF]: { slots: 7, src: '가득' } } };
+  const gW = ['나무 진액', '초파리', '진정초', '감자', '양파'].map((name) => ({ name, toolOk: true }));
+  const rdW = {
+    ...rd2, skills: [], works: [], uses: {}, craft: {}, missions: [], completed: [], bagPct: 50,
+    alter: [{ name: '상급 목재', ok: false, makes: 3, reason: 'not_enough_ingredient', missing: [{ name: '나무 진액', req: 8, own: 0 }] }],
+    bag: { '나무 진액': 0, '목재+': 100, '상급 통나무': 100, '상급 목재': 0 },
+  };
+  const SW = { ...ST, laborBagMax: 85, laborBase: [], laborLevel: [], laborLate: [{ name: '상급 목재', target: 20 }] };
+  const gathers = (p) => p.lines.filter((l) => l.kind === 'gather').map((l) => [l.name, l.target, !!l.fill]);
+  // 가) 상급 목재 20개 = 7건 → 예전엔 나무 진액 56개(+여유 12). 이제 다음 2건 몫 16개 + 여유 5
+  const pW = buildPlan({ read: rdW, settings: SW, need: [], now, shop: SHW, gatherable: gW });
+  eq(gathers(pW), [['나무 진액', 21, false]], '후반 재료 사슬 채집은 다음 2건 몫 + 여유');
+  eq(pW.lines.find((l) => l.kind === 'gather').step, STEP.late);
+  // 가방에 2건 몫이 있으면 더 구하지 않고 2건 넣음. 긴 일 자리가 비어서 30개만 짧게(④)
+  const pW2 = buildPlan({ read: { ...rdW, alter: [{ name: '상급 목재', ok: true, makes: 3, reason: '', missing: [] }], bag: { ...rdW.bag, '나무 진액': 16 } }, settings: SW, need: [], now, shop: SHW, gatherable: gW });
+  eq(pW2.lines.filter((l) => l.key === 'alter:상급 목재').length, 2, '가방 나무 진액 16개로 2건');
+  eq(gathers(pW2), [['나무 진액', LATE_FILL_GATHER, true]], '필요한 만큼 있으면 빈 시간에만 30개');
+  // 나) 두 묶음 연달아 캤으면 빠지고, ① 다른 레벨업 채집 스킬로 채움
+  const SW2 = { ...SW, laborLevelFirst: '', laborLevel: [
+    { skill: '곤충 채집', how: '채집', name: '초파리', variant: null, count: 1 },
+    { skill: '약초 채집', how: '채집', name: '진정초', variant: null, count: 1 },
+  ] };
+  const rdW3 = { ...rdW, skills: [{ name: '약초 채집', level: 30, ratio: 0.5 }, { name: '곤충 채집', level: 21, ratio: 0.1 }] };
+  const pW3 = buildPlan({ read: rdW3, settings: SW2, need: [], now, shop: SHW, gatherable: gW, gatherLog: [['나무 진액'], ['나무 진액']] });
+  eq(gathers(pW3), [['초파리', 30, false], ['진정초', 30, true]], '레벨업 채집(곤충) + 빈자리는 다음 채집 스킬(약초)');
+  ok(pW3.notes.includes('나무 진액: 두 묶음 연달아 캐서 이번엔 다른 일'));
+  // 연달아 캤어도 다른 할 일이 없으면 ④로 30개만
+  const pW3b = buildPlan({ read: rdW, settings: SW, need: [], now, shop: SHW, gatherable: gW, gatherLog: [['나무 진액'], ['나무 진액']] });
+  eq(gathers(pW3b), [['나무 진액', 30, true]], '다른 할 일이 없으면 짧게');
+  // 긴 일이 이미 2개면 안 채움(레벨업 채집 + 후반 재료 채집)
+  const pW3c = buildPlan({ read: { ...rdW3, skills: [rdW3.skills[1]] }, settings: SW2, need: [], now, shop: SHW, gatherable: gW });
+  eq(gathers(pW3c), [['초파리', 30, false], ['나무 진액', 21, false]], '자리가 차 있으면 그대로');
+  // ② 기본 재료 둘이 최소 아래면 둘째는 빈자리로
+  const SW3 = { ...SW, laborLate: [], laborBase: [{ name: '감자', min: 20, max: 40 }, { name: '양파', min: 20, max: 40 }] };
+  const pW4 = buildPlan({ read: { ...rdW, alter: [], bag: { 감자: 5, 양파: 8 } }, settings: SW3, need: [], now, shop: SHW, gatherable: gW });
+  eq(gathers(pW4).map((g) => [g[0], g[2]]), [['감자', false], ['양파', true]], '기본 재료 빈자리(②)');
+  // 가방이 차면 빈자리도 안 채움
+  eq(gathers(buildPlan({ read: { ...rdW3, bagPct: 90 }, settings: SW2, need: [], now, shop: SHW, gatherable: gW })), [], '가방 85% 넘으면 채집 없음');
 }
 
 console.log(`실행기 테스트: 확인 ${n}개 모두 통과`);

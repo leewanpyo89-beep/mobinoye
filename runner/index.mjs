@@ -22,8 +22,8 @@ import { log, pruneLogs, setSecrets } from './lib/log.mjs';
 import { makeApi } from './lib/api.mjs';
 import { startClaude, warmDown, warmUp } from './lib/claude.mjs';
 import { exactPrompt, exactSpec, sizeClass } from './lib/bundle.mjs';
-import { showToast, toastForAlterBlock, toastForBag, toastForConnector, toastForFall, toastForResult, toastForTool } from './lib/toast.mjs';
-import { buildRollCall, prepNames, rollCallCommands } from './lib/rollcall.mjs';
+import { showToast, toastDue, toastForAlterBlock, toastForBag, toastForConnector, toastForFall, toastForResult, toastForTool } from './lib/toast.mjs';
+import { buildRollCall, isPopup, prepNames, rollCallCommands } from './lib/rollcall.mjs';
 import {
   EXECUTE_RE, POLICY, STOP_COMMANDS, collectPrompt, connectorFromCalls, freePrompt, gatherPrompt,
   parseSnapshot, preparedText, rulesSystem, snapshotCommands, summaryOf, tagLines,
@@ -32,7 +32,7 @@ import {
   DEFAULT_LEVEL, isFood, blockText, buildPlan, buyList, classifyCall, defaultBase, defaultLate, execLines, keepBuy, matchCalls, refreshBuyBag,
   parseRead, planReadCommands, planText, readTargets, recipeLookupCommands, recipesFromLookup, retryFirst, snapshotOf, bagOfCall, ITEMS_CMD,
   actionCleared, gainedOf, messageOf, usageOf, toolNameOf, stoppedBy, gatherDueAt, learnGatherRate, NIGHT_WAKE, blockFor, withBagReads,
-  ACTIVITY_CMD, activityStoppable, stopOutcome, fallBlock, STEP,
+  ACTIVITY_CMD, activityStoppable, stopOutcome, fallBlock, STEP, restReason, rawOf,
 } from './lib/plan.mjs';
 import { nightLeft, workChange } from './lib/work.mjs';
 import { cleanShop, emptyShop, fillShop, learnDiff, learnFull, learnRead, markLevelFacs, pickAlter, shopFromRows, shopRows } from './lib/workshop.mjs';
@@ -144,8 +144,10 @@ function notify(t) {
   const now = Date.now();
   if (!state.toasts || typeof state.toasts !== 'object') state.toasts = {};
   for (const [k, v] of Object.entries(state.toasts)) if (!v || typeof v !== 'object' || now >= v.until) delete state.toasts[k];
-  if (state.toasts[t.key]) return;
-  state.toasts[t.key] = { until: now + (t.repeatMs || 0) };
+  const old = state.toasts[t.key];
+  if (old && !toastDue(old, now, t.repeatMs || 0)) return;
+  // 보낸 시각(at)과 다시 안 보낼 때까지(until, 긴 간격이 남아 있으면 그대로)
+  state.toasts[t.key] = { at: now, until: Math.max(old ? Number(old.until) || 0 : 0, now + (t.repeatMs || 0)) };
   saveState();
   showToast(t.title, t.body, 'mbny').then((r) => {
     if (!r.ok) log('Windows 알림 실패: ' + r.error);
@@ -409,6 +411,27 @@ async function runStopAction(why) {
   return out;
 }
 let lastStop = { at: 0, out: '' };
+
+const POPUP_PROBE_MS = 20_000; // 멈춤을 보낸 뒤 이만큼 지나도 채집 호출이 안 끝나면 지금 행동을 한 번 읽어 남김(28번 가)
+/**
+ * 팝업 중 커넥터 답 모으기(28번 가): 실행기가 멈춘 채집 호출이 POPUP_PROBE_MS 뒤에도 안 끝났으면
+ * get_activity를 한 번 읽어 그대로 기록한다(보통은 몇 초 안에 끝남. 팝업이면 1~3분 더 걸렸음). 감지·처리는 아직 안 함.
+ */
+function probeAfterStop(line, inf, stopAt) {
+  const job = current;
+  setTimeout(async () => {
+    try {
+      if (!labor || !current || current !== job || current.handle.inflight() !== inf) return;
+      const a = await runExact({ kind: '행동 확인', cmdId: '', model: lastSettings.modelCollect || 'haiku', reads: [ACTIVITY_CMD], timeoutMs: 60_000, bare: true });
+      const c = a.calls.find((x) => x.command === ACTIVITY_CMD);
+      const busy = activityStoppable(c);
+      const still = !!current && current === job && current.handle.inflight() === inf;
+      log(`  팝업 기록(28번): ${line.name} 멈춤 보낸 뒤 ${Math.round((Date.now() - stopAt) / 1000)}초째 채집 호출이 ${still ? '안 끝남' : '방금 끝남'} → get_activity: ${busy === true ? '멈출 행동 있음' : busy === false ? '멈출 행동 없음' : '못 읽음'}${c && isPopup(c.stdout) ? ' · 팝업 표시 있음' : ''} · ${rawOf(c)}`);
+    } catch (e) {
+      log('  팝업 기록(28번) 실패: ' + e.message);
+    }
+  }, Math.max(0, stopAt + POPUP_PROBE_MS - Date.now()));
+}
 /** 퇴근 신호로 보낸 stop_action(퇴근 결과에 씀, 두 번 보내지 않게) */
 let stopAsked = null;
 
@@ -1236,6 +1259,13 @@ async function laborBatch(settings, gameRunning) {
     const bl = blockedNow();
     if (bl.length) log('  막힌 일: ' + bl.join(', '));
     const now = Date.now();
+    // 쉬는 이유(27번 가): 가방·레벨업 못 한 스킬·참고를 기록에 남김(앞과 같으면 짧게). 가방 때문이면 앱 상태에도 붙이고 1시간마다 알림(나)
+    const bagWhy = plan.bagFull != null;
+    const restWhy = restReason(plan);
+    log(`  쉬는 이유: ${restWhy === labor.lastRestWhy ? '앞과 같음' : restWhy}`);
+    labor.lastRestWhy = restWhy;
+    if (bagWhy) notify(toastForBag(plan.bagFull, true));
+    const tail = bagWhy ? ` · 가방 ${plan.bagFull}%라 채집 쉬어요` : '';
     if (visit.due && (labor.dueRests || 0) < 2) {
       // 방문 시각인데 받을 게 안 보임: 읽은 직후에 끝나는 가공 → 잠깐 뒤 새로 읽으면 받을 수 있음(연달아 2번까지)
       labor.dueRests = (labor.dueRests || 0) + 1;
@@ -1247,11 +1277,12 @@ async function laborBatch(settings, gameRunning) {
       const ms = Math.min(VISIT_REST_MAX_MS, Math.max(30_000, Math.min(...wake) - now));
       const g = visit.due ? '' : `, ${visit.group.join('·')}`;
       const show = `${hhmm(nextAt)} ${visit.due || !visit.group.length ? '가공 시설' : visit.group.join('·')} 들를 때까지`;
-      return restLabor(cmdId, `가공 시설 다음 방문(${hhmm(nextAt)}${g})까지 기다려요`, ms, show);
+      return restLabor(cmdId, `가공 시설 다음 방문(${hhmm(nextAt)}${g})까지 기다려요${tail}`, ms, show + tail);
     }
-    return restLabor(cmdId, '지금 할 수 있는 일이 없어요');
+    return restLabor(cmdId, '지금 할 수 있는 일이 없어요' + tail);
   }
   labor.dueRests = 0;
+  labor.lastRestWhy = '';
   labor.batch++;
   const n = labor.batch;
   const gReads = run.filter((l) => l.kind === 'read' && String(l.key).startsWith('read:items:g')).length;
@@ -1292,6 +1323,7 @@ async function laborBatch(settings, gameRunning) {
   const cutDone = new Set();
   const cutWhy = new Map(); // key → '방문 시각이라' | '목표 n개라'
   const cutSent = []; // stop_action을 보낸 시각(그사이 다음 채집이 시작돼 같이 멈춘 경우를 가리려고)
+  const cutStopAt = new Map(); // key → 멈춤을 보낸 시각(팝업 기록에 씀)
   let cutTimer = null;
   if (cutLines.length) {
     const tick = () => {
@@ -1306,8 +1338,14 @@ async function laborBatch(settings, gameRunning) {
           const visit = !!l.cutAt && l.cutAt <= (byTarget ?? Infinity);
           cutDone.add(l.key);
           cutWhy.set(l.key, visit ? '방문 시각이라' : `목표 ${l.target}개라`);
-          cutSent.push(Date.now());
-          runStopAction(visit ? `가공 시설 방문 시각(${hhmm(l.cutAt)}): 채집 멈춤` : `${l.name} 목표 ${l.target}개: 채집 멈춤`).catch((e) => log('채집 멈춤 실패: ' + e.message));
+          const stopAt = Date.now();
+          cutSent.push(stopAt);
+          cutStopAt.set(l.key, stopAt);
+          runStopAction(visit ? `가공 시설 방문 시각(${hhmm(l.cutAt)}): 채집 멈춤` : `${l.name} 목표 ${l.target}개: 채집 멈춤`)
+            .then((out) => {
+              if (out !== 'error') probeAfterStop(l, inf, stopAt);
+            })
+            .catch((e) => log('채집 멈춤 실패: ' + e.message));
         }
       }
       if (cutLines.some((x) => !cutDone.has(x.key))) cutTimer = setTimeout(tick, 5000);
@@ -1323,6 +1361,13 @@ async function laborBatch(settings, gameRunning) {
     lines: run.map((l) => l.cmd), reads: nextList.map((x) => x.cmd),
     onCall: (call) => {
       const c = classifyCall(call);
+      if (c.code === 'popup') {
+        // 팝업 중 커넥터 답 모으기(28번 가): 어느 줄이 얼마나 걸려서 무슨 답으로 끝났는지 그대로 남김(내일 점검용)
+        const ln = run.find((l) => l.cmd === call.command);
+        const sec = Number.isFinite(call.startedAt) && Number.isFinite(call.endedAt) ? Math.round((call.endedAt - call.startedAt) / 1000) : null;
+        const sent = ln ? cutStopAt.get(ln.key) : null;
+        log(`  팝업 기록(28번): ${ln ? ln.text : '(줄 모름)'} 호출 ${sec ?? '?'}초${sent ? `, 멈춤 보낸 뒤 ${Math.round((call.endedAt - sent) / 1000)}초` : ''}에 팝업 답 · ${rawOf(call)}`);
+      }
       if (c.outcome === 'stop' && !stopWhy) {
         stopWhy = c.reason;
         if (current) current.handle.kill(); // 남은 줄은 실행하지 않음(한 응답에 이미 불러 둔 것도)
