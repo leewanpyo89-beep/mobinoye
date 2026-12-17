@@ -237,9 +237,12 @@ function runnerTime_(v, now) {
 }
 
 /**
- * runnerWork: 실행기가 한 채집·가공·제작으로 생긴 재료 차이를 기준값 탭('작업')에 남긴다.
- * 인자: id(지시), kind, startedAt, endedAt, before/after: { items: {이름: 개수}, gold }
- * 물물교환 판정에서 이 차이를 빼고 계산한다(Judge.js workDelta_).
+ * runnerWork: 실행기가 한 채집·가공·제작으로 생긴 재료 변화를 기준값 탭('작업')에 남긴다.
+ * 인자: id(지시), kind, startedAt, endedAt, 그리고
+ *  - change: { items: {이름: 변화}, gold } 실행기 명령이 바꾼 양(노동: 쉬는 시간·팝업 대기에 직접 한 교환이 섞이지 않게), 또는
+ *  - before/after: { items: {이름: 개수}, gold } 작업 전후 차이(명령창 채집·수거)
+ *  - cur?: { items, gold } 묶음 끝에 읽은 재료, missions?: { daily, weekly, growth } 노동이 읽은 미션 → 바로 판정(Judge.js judgeLive_)
+ * 물물교환 판정에서 이 변화를 빼고 계산한다(Judge.js workDelta_).
  */
 function runnerWork_(b) {
   var id = idArg_(b.id, 'id');
@@ -248,25 +251,35 @@ function runnerWork_(b) {
   var start = runnerTime_(b.startedAt, now);
   var end = runnerTime_(b.endedAt, now);
   var s = readSettings_();
-  var snap = function (x) {
-    if (!isPlainObject_(x)) return null;
-    var m = pickMaterials_({ items: rcItems_(x.items), gold: rcNum_(x.gold) }, s);
-    return MAT_FIELDS_.every(function (f) { return m[f.k] !== null; }) ? m : null;
-  };
-  var before = snap(b.before);
-  var after = snap(b.after);
-  if (!before || !after) return { recorded: false, delta: null };
-  var delta = {};
-  var any = false;
-  MAT_FIELDS_.forEach(function (f) {
-    delta[f.k] = after[f.k] - before[f.k];
-    if (delta[f.k] !== 0) any = true;
-  });
-  if (!any) return { recorded: false, delta: delta };
-  var row = { '기준종류': BASELINE_WORK_, '기간키': dayKey_(end), '종류': kind, '시각': kstText_(end), '명령id': id, '시작시각': kstText_(start), '끝시각': kstText_(end) };
-  MAT_FIELDS_.forEach(function (f) { row[f.h] = delta[f.k]; });
-  appendRows_(openAppend_(TAB_BASELINES_), [row]); // 기준값 탭은 작업분으로 계속 길어지므로 머리글만 읽고 붙인다
-  return { recorded: true, delta: delta };
+  var delta = null;
+  if (isPlainObject_(b.change)) {
+    // 실행기 명령이 바꾼 양(이름별 변화 + 골드): 가공 넣기 재료, 받기·제작 결과, 제작 재료, 채집 개수
+    var ch = rcItems_(b.change.items) || {};
+    var g = rcNum_(b.change.gold);
+    delta = pickMaterials_({ items: ch, gold: g === null ? 0 : g }, s);
+  } else {
+    var snap = function (x) {
+      if (!isPlainObject_(x)) return null;
+      var m = pickMaterials_({ items: rcItems_(x.items), gold: rcNum_(x.gold) }, s);
+      return MAT_FIELDS_.every(function (f) { return m[f.k] !== null; }) ? m : null;
+    };
+    var before = snap(b.before);
+    var after = snap(b.after);
+    if (before && after) {
+      delta = {};
+      MAT_FIELDS_.forEach(function (f) { delta[f.k] = after[f.k] - before[f.k]; });
+    }
+  }
+  var recorded = false;
+  if (delta && MAT_FIELDS_.some(function (f) { return delta[f.k] !== 0; })) {
+    var row = { '기준종류': BASELINE_WORK_, '기간키': dayKey_(end), '종류': kind, '시각': kstText_(end), '명령id': id, '시작시각': kstText_(start), '끝시각': kstText_(end) };
+    MAT_FIELDS_.forEach(function (f) { row[f.h] = delta[f.k]; });
+    appendRows_(openAppend_(TAB_BASELINES_), [row]); // 기준값 탭은 작업분으로 계속 길어지므로 머리글만 읽고 붙인다
+    recorded = true;
+  }
+  // 묶음 끝에 읽은 재료(cur)·미션(missions)이 있으면 점호를 기다리지 않고 바로 판정(작업분을 남긴 뒤라 이번 묶음 몫도 빠짐)
+  var judged = judgeLive_(b, s, end);
+  return { recorded: recorded, delta: delta, judged: judged };
 }
 
 /** runnerMemo: 노동 중 Claude가 남긴 메모(실측값 등)를 메모 탭에 쌓는다. 같은 내용은 한 번만. */

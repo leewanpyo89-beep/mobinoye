@@ -1419,6 +1419,53 @@ test('runnerWork: 실행기 작업분 재료 차이를 기준값 탭에, 판정�
   eq(autoOf(s, '트레이시 · 생가죽 교환', 'D2026-12-15').status, '완료');
 });
 
+test('runnerWork change·cur: 실행기 명령이 바꾼 양만 빼고, 묶음 끝 재료로 바로 판정', () => {
+  const s = ready();
+  yesterday(s, '2026-12-14 23:00:00', BASE);
+  const now = s.clock.now;
+  // 경갑 레벨업 가공이 생가죽 10개를 씀(실행기 작업분) + 직접 트레이시 생가죽 10회(+10)·말콤 30개(+30, −7,500)
+  // → 가방 생가죽 0 + 40 − 10 = 30. 작업분 −10을 빼야 트레이시 10회·말콤으로 나뉜다.
+  const cur = { items: { '통나무': 777, '생가죽': 30, '상급 생가죽': 11, '상급 생가죽+': 20 }, gold: BASE.gold - 7500 };
+  const w = good(s.api('runnerWork', { id: 'cmd-labor-9', kind: '노동', startedAt: now - 600000, endedAt: now, change: { items: { '생가죽': -10, '가죽': 5 }, gold: 0 }, cur }));
+  eq(w.recorded, true);
+  eq(w.delta, { logs: 0, hide: -10, fine: 0, plus: 0, gold: 0 });
+  ok(w.judged >= 4, String(w.judged));
+  eq([autoOf(s, '트레이시 · 생가죽 교환', 'D2026-12-15').progress, autoOf(s, '말콤 · 생가죽 구매', 'D2026-12-15').status], ['10/10', '완료']);
+  // 작업분이 없으면(실행기가 생가죽을 안 썼다고 보면) 같은 가방은 말콤 30 + 트레이시 0으로 보임
+  const s2 = ready();
+  yesterday(s2, '2026-12-14 23:00:00', BASE);
+  const w2 = good(s2.api('runnerWork', { id: 'cmd-labor-9', kind: '노동', startedAt: now - 600000, endedAt: now, change: { items: { '가죽': 5 }, gold: 0 }, cur }));
+  eq(w2.recorded, false, '판정 재료가 안 바뀌면 작업분 줄은 안 남김');
+  eq(autoOf(s2, '트레이시 · 생가죽 교환', 'D2026-12-15').progress, '0/10');
+  // 미션도 같이 오면 바로 판정, cur·missions가 없으면 판정 안 함
+  const w3 = good(s2.api('runnerWork', { id: 'cmd-labor-9', kind: '노동', startedAt: now - 1000, endedAt: now, change: { items: {}, gold: 0 },
+    missions: { daily: [{ title: 'A', cur: 1, goal: 1, done: true }], weekly: null, growth: null } }));
+  ok(w3.judged >= 1, String(w3.judged));
+  eq(autoOf(s2, '일일 미션', 'D2026-12-15'), { status: '완료', progress: '1/1', memo: '' });
+  eq(good(s2.api('runnerWork', { id: 'cmd-labor-9', kind: '노동', change: { items: {}, gold: 0 } })).judged, 0);
+});
+
+test('미션: 초기화 뒤에도 지난 기간 목록 그대로면 판정 안 함(게임을 다시 켜야 새 미션)', () => {
+  const s = ready();
+  const old = [{ title: '에린에 돌아왔습니다', cur: 1, goal: 1, done: true }, { title: '꼬르륵', cur: 2, goal: 2, done: true }];
+  const fresh = [{ title: '오늘도 던전 한 바퀴', cur: 0, goal: 3, done: false }, { title: '꼬르륵', cur: 0, goal: 2, done: false }];
+  const roll = (iso, daily) => {
+    s.clock.now = kst(iso);
+    good(s.api('runnerResult', { id: 'cmd-none-1', status: '완료', result: '', rollCall: rc(kst(iso), null, { daily, weekly: null, growth: null }) }));
+  };
+  roll('2026-12-15T05:40:00', old); // 초기화 전: 어제 기간(D2026-12-14) 다 함
+  eq(autoOf(s, '일일 미션', 'D2026-12-14').status, '완료');
+  roll('2026-12-15T06:41:00', old); // 초기화 뒤인데 어제 목록 그대로 → 완료로 찍지 않음
+  eq(autoOf(s, '일일 미션', 'D2026-12-15'), { status: '안 함', progress: '', memo: '초기화 전 미션이 그대로 보여요 · 게임을 다시 켜야 새 미션이 보여요' });
+  roll('2026-12-15T08:42:00', old);
+  eq(autoOf(s, '일일 미션', 'D2026-12-15').status, '안 함', '다시 켜기 전까지 계속');
+  roll('2026-12-15T11:41:00', fresh); // 게임을 다시 켬: 새 목록
+  eq(autoOf(s, '일일 미션', 'D2026-12-15').progress, '0/2');
+  ok(pcVal(s, '일일미션서명').startsWith('D2026-12-15|'), pcVal(s, '일일미션서명'));
+  roll('2026-12-15T20:00:00', fresh.map((m) => ({ ...m, cur: m.goal, done: true })));
+  eq(autoOf(s, '일일 미션', 'D2026-12-15').status, '완료');
+});
+
 test('runnerProgress / runnerEnqueueAuto', () => {
   const s = ready();
   addCmd(s, 'cmd-roll-01', '점호');
@@ -1476,7 +1523,7 @@ test('점호: 재료 기록·미션·성장 가이드, 직접 표시는 그대�
 test('점호 판정: 다 하면 완료, 일부는 진행도, 한도 초과·이상한 차이는 검수 필요', () => {
   const day = (m, opts = {}) => {
     const s = ready();
-    yesterday(s, opts.baseAt || '2026-12-14 23:10:00', BASE);
+    yesterday(s, opts.baseAt || '2026-12-14 23:10:00', opts.base || BASE);
     if (opts.manual) good(s.api('check', { itemId: byTitle(s, opts.manual).id, periodKey: 'D2026-12-15', op: 'done' }));
     const r = good(s.api('runnerResult', { id: 'cmd-none-1', status: '완료', result: '', rollCall: rc(kst('2026-12-15T11:00:00'), m) }));
     const g = (t) => autoOf(s, t, 'D2026-12-15');
@@ -1501,26 +1548,47 @@ test('점호 판정: 다 하면 완료, 일부는 진행도, 한도 초과·이�
   eq([x.hide.status, x.hide.progress], ['안 함', '4/10']);
   eq([x.fine.status, x.fine.progress], ['안 함', '2/10']);
   eq([x.mal.status, x.con.status], ['안 함', '안 함']);
-  // 통나무가 늘었으면(채집) 트레이시 생가죽·말콤은 검수 필요, 상급은 그대로 계산
+  // 통나무는 판정에 안 씀(노동이 캐고 씀): 늘어도 트레이시·말콤은 받은 생가죽으로
   x = day({ logs: 600, hide: 0, fine: 13, plus: 20, gold: BASE.gold });
-  eq(x.hide.status, '검수 필요');
-  ok(x.hide.memo.includes('늘었어요'), x.hide.memo);
-  eq(x.mal.status, '검수 필요');
+  eq([x.hide.status, x.hide.progress], ['안 함', '0/10']);
+  eq([x.mal.status, x.mal.progress], ['안 함', '0/30']);
   eq([x.fine.status, x.fine.progress], ['안 함', '2/10']);
+  x = day({ logs: 777, hide: 40, fine: 21, plus: 50, gold: BASE.gold - 25500 });
+  eq([x.hide.status, x.fine.status, x.mal.status, x.con.status], ['완료', '완료', '완료', '완료'], '통나무 차이와 상관없이 다 함');
   // 한도 초과
   x = day({ logs: 500 - 15, hide: 15, fine: 11, plus: 20, gold: BASE.gold });
-  eq(x.hide.status, '검수 필요');
+  eq([x.hide.status, x.mal.status], ['검수 필요', '검수 필요'], '생가죽 15: 트레이시 한도(10) 넘고 말콤(30)도 아니고 골드도 그대로');
+  ok(x.hide.memo.includes('나눌 수 없어요'), x.hide.memo);
   x = day({ logs: 500 - 120, hide: 0, fine: 23, plus: 20, gold: BASE.gold });
   eq(x.fine.status, '검수 필요');
-  // 상급 생가죽이 줄었으면 상급·생가죽·말콤 모두 검수 필요
+  // 상급 생가죽이 줄었으면 상급만 검수 필요(생가죽·말콤은 따로 셈)
   x = day({ logs: 500, hide: 0, fine: 5, plus: 20, gold: BASE.gold });
-  eq([x.fine.status, x.hide.status, x.mal.status], ['검수 필요', '검수 필요', '검수 필요']);
+  eq([x.fine.status, x.hide.status, x.mal.status], ['검수 필요', '안 함', '안 함']);
   eq(x.con.status, '안 함');
+  // 생가죽이 줄었으면 트레이시 생가죽·말콤 둘 다 검수 필요
+  x = day({ logs: 500, hide: 5, fine: 11, plus: 20, gold: BASE.gold }, { base: { ...BASE, hide: 10 } });
+  eq([x.hide.status, x.mal.status], ['검수 필요', '검수 필요']);
+  ok(x.hide.memo.includes('−5'), x.hide.memo);
+  // 말콤을 다 샀으면 나머지가 트레이시: 생가죽 +33 = 말콤 30 + 트레이시 3
+  x = day({ logs: 500, hide: 33, fine: 11, plus: 20, gold: BASE.gold - 7500 });
+  eq([x.hide.status, x.hide.progress, x.mal.status], ['안 함', '3/10', '완료']);
+  // 말콤 일부(20개): 생가죽 +25는 '트레이시 a + 30×m'로 안 나뉨 → 골드 −5,000 ÷ 개당 250 = 말콤 20개, 트레이시 5회
+  x = day({ logs: 500, hide: 25, fine: 11, plus: 20, gold: BASE.gold - 5000 });
+  eq([x.hide.status, x.hide.progress], ['안 함', '5/10']);
+  eq([x.mal.status, x.mal.progress], ['안 함', '20/30']);
+  ok(x.mal.memo.includes('골드') && x.mal.memo.includes('말콤 20개'), x.mal.memo);
+  // 코너를 같이 샀으면 코너 몫(18,000)을 빼고 말콤 몫을 셈
+  x = day({ logs: 500, hide: 25, fine: 11, plus: 50, gold: BASE.gold - 23000 });
+  eq([x.con.status, x.mal.progress, x.hide.progress], ['완료', '20/30', '5/10']);
+  // 골드로도 안 맞으면(트레이시가 한도를 넘음) 둘 다 검수 필요 + 이유
+  x = day({ logs: 500, hide: 25, fine: 11, plus: 20, gold: BASE.gold - 2500 });
+  eq([x.hide.status, x.mal.status], ['검수 필요', '검수 필요']);
+  ok(x.mal.memo.includes('골드 −2,500'), x.mal.memo);
   // 생가죽 차이가 30이 아니면 말콤 검수 필요, 상급+가 30이 아니면 코너 검수 필요
   x = day({ logs: 500, hide: 12, fine: 11, plus: 25, gold: BASE.gold });
   eq([x.mal.status, x.con.status], ['검수 필요', '검수 필요']);
   // 직접 완료 표시는 자동 결과와 상관없이 그대로
-  x = day({ logs: 600, hide: 0, fine: 11, plus: 20, gold: BASE.gold }, { manual: '트레이시 · 생가죽 교환' });
+  x = day({ logs: 600, hide: 15, fine: 11, plus: 20, gold: BASE.gold }, { manual: '트레이시 · 생가죽 교환' });
   const d = good(x.s.api('dashboard'));
   const it = byTitle(x.s, '트레이시 · 생가죽 교환');
   eq(d.checks[it.id].manual.status, '완료');
@@ -1540,7 +1608,7 @@ test('점호 판정: 기준값 고정·없을 때·완료는 안 내림·작업�
   s.appendDirect('재료', { '시각': '2026-12-16 05:50:00', '게임일': 'D2026-12-15', '통나무': '300', '생가죽': '0', '상급 생가죽': '0', '상급 생가죽+': '0', '골드': '1000000' });
   s.clock.now = kst('2026-12-16T09:00:00');
   good(s.api('runnerResult', { id: 'cmd-none-2', status: '완료', result: '', rollCall: rc(kst('2026-12-16T08:59:00'), { logs: 290, hide: 10, fine: 0, plus: 0, gold: 1000000 }) }));
-  eq(autoOf(s, '트레이시 · 생가죽 교환', 'D2026-12-16'), { status: '완료', progress: '10/10', memo: '통나무 −10 (기준: 05:40 기록 05:50)' });
+  eq(autoOf(s, '트레이시 · 생가죽 교환', 'D2026-12-16'), { status: '완료', progress: '10/10', memo: '생가죽 +10 (기준: 05:40 기록 05:50)' });
   // 오늘 기준이 정해진 뒤에 어제 기록이 늦게 들어와도 기준은 그대로
   s.appendDirect('재료', { '시각': '2026-12-16 05:59:00', '게임일': 'D2026-12-15', '통나무': '1', '생가죽': '0', '상급 생가죽': '0', '상급 생가죽+': '0', '골드': '0' });
   // 완료 뒤 채집으로 통나무가 늘어도 완료는 그대로

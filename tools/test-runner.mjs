@@ -16,6 +16,7 @@ import {
   alterKnown, cleanShop, durText, emptyShop, estimateSec, gradeOf, facilityTimes, fillShop, hm, learnDiff, learnFull, learnRead, levelFacsOf, markLevelFacs, shopFromRows, shopRows, visitPlan, workshopRows,
 } from '../runner/lib/workshop.mjs';
 import { toastForBag, toastForConnector, toastForResult, toastForTool } from '../runner/lib/toast.mjs';
+import { goldCost, nightLeft, rewardItems, workChange } from '../runner/lib/work.mjs';
 import {
   DEFAULT_LEVEL, blockText, buildPlan, classifyCall, completedPicks, connectorCmd, defaultBase, defaultLate, execLines, matchCalls,
   parseRead, planReadCommands, planText, readTargets, recipeLookupCommands, recipesFromLookup, retryFirst, skillOrder, snapshotOf,
@@ -223,9 +224,9 @@ eq(JSON.parse(dec(connectorCmd('execute_crafting', { displayName: '야채볶음'
 ok(/^[\x20-\x7e]+$/.test(connectorCmd('execute_gathering', { displayName: '통나무' })), '한글 없이 ASCII만');
 
 const rl = planReadCommands({ withGather: true, craftNames: ['야채볶음', '야채볶음'], useNames: ['통나무'] });
-eq(rl.map((x) => x.key), ['items', 'works', 'alter', 'info', 'currencies', 'daily', 'weekly', 'gather', 'craft:야채볶음', 'uses:통나무']);
+eq(rl.map((x) => x.key), ['items', 'works', 'alter', 'info', 'currencies', 'daily', 'weekly', 'growth', 'gather', 'craft:야채볶음', 'uses:통나무']);
 eq(planReadCommands({ withMissions: false }).map((x) => x.key), ['items', 'works', 'alter', 'info', 'currencies'], '미션은 가끔만');
-eq(planReadCommands().length, 7, '기본은 7개');
+eq(planReadCommands().length, 8, '기본은 8개(미션·성장 가이드 포함)');
 const bashEv = (command) => ({ tool_name: 'Bash', tool_input: { command } });
 ok(rl.every((x) => decide(bashEv(x.cmd), { mode: 'exact', commands: rl.map((y) => y.cmd) }).ok), '읽기 명령은 그대로 허용');
 ok(!decide(bashEv(connectorCmd('execute_gathering', { displayName: '통나무' })), { mode: 'exact', commands: rl.map((y) => y.cmd) }).ok, '목록에 없는 명령은 거절');
@@ -258,6 +259,7 @@ const G = {
   ], Vitals: { InventoryWeightCurrent: 920, InventoryWeightMax: 1000, SatietyRatio: 0 } },
   daily: [{ Title: '재료 채집', Description: '재료 아이템 3회 채집', CurrentCount: 1, GoalCount: 3, IsCompleted: false }, { Title: '던전', Description: '던전 1회 클리어', CurrentCount: 0, GoalCount: 1, IsCompleted: false }],
   weekly: [],
+  growth: { Contents: [{ Target: '레이드', DayType: 'Weekly', IsUnlocked: true, IsCompleted: true, RemainingCount: 0 }] },
   currencies: [{ DisplayName: '골드', Amount: 1234 }],
   gather: { items: [{ DisplayName: '통나무', ToolOk: true }, { DisplayName: '감자', ToolOk: true }, { DisplayName: '양파', ToolOk: true }, { DisplayName: '양털', ToolOk: true }, { DisplayName: '철 광석', ToolOk: false }, { DisplayName: '농어', ToolOk: true }] },
   'craft:야채볶음': { craftingUnlocked: true, items: [{ DisplayName: '야채볶음', Craftable: true, ProducedPerCraft: 1, Ingredients: [{ DisplayName: '감자', Required: 8, Owned: 30 }, { DisplayName: '양파', Required: 3, Owned: 3 }] }] },
@@ -1277,6 +1279,74 @@ eq(isFood('특제 기력 보충 라임 주스', { '특제 기력 보충 라임 �
   eq(k3.rows.some((r) => r.name === '셀러리'), false, '하루 지나면 빠짐');
   ok(!('셀러리' in k3.short));
   eq(refreshBuyBag(fresh, null, ['셀러리']), fresh, '가방을 못 읽으면 그대로');
+}
+
+// ---------- 20번: 노동 작업분 = 실행기 명령이 바꾼 양(쉬는 시간·팝업 대기에 직접 한 교환·구매는 안 섞임) ----------
+{
+  const ok1 = (body) => esc({ status: 'accepted', body });
+  const C = (line, stdout, ex = {}) => ({ command: line.cmd, ok: true, denied: false, exitCode: 0, stdout, ...ex });
+  const alter = (name) => ({ kind: 'alter', name, cmd: connectorCmd('execute_altering', { displayName: name }) });
+  const shop = emptyShop();
+  // 경갑 레벨업 가공: 가죽 1번 넣을 때 생가죽 2개(가방 차이로 배운 재료)
+  shop.alter['가죽'] = { inputs: [{ name: '생가죽', qty: 2 }], makes: 1, tried: 2, fac: '가죽 가공 시설', sec: 600, src: '가방 차이로 확인' };
+  const hideAlter = alter('가죽');
+  const glove = { kind: 'craft', name: '가죽 갑옷 장갑S', variant: null, count: 3, cmd: connectorCmd('execute_crafting', { displayName: '가죽 갑옷 장갑S', craftCount: 3 }) };
+  const craft = { '가죽 갑옷 장갑S': [{ name: '가죽 갑옷 장갑S', variant: null, ok: true, makes: 1, inputs: [{ name: '가죽', qty: 4 }, { name: '생가죽', qty: 1 }] }] };
+  const read = { key: 'items', cmd: ITEMS_CMD };
+  let w = workChange([
+    C(read, '{"items":[]}'),
+    C(hideAlter, ok1({ result: 'queued' })),
+    C(hideAlter, ok1({ result: 'queued' })),
+    C(glove, ok1({ result: 'completed', craftCount: 3, rewards: [{ DisplayName: '가죽 갑옷 장갑S', Count: 3 }] })),
+  ], [hideAlter, hideAlter, glove], { shop, craft });
+  eq(w.items, { 생가죽: -7, 가죽: -12, '가죽 갑옷 장갑S': 3 }, '경갑 레벨업 가공·제작이 쓴 생가죽(2×2 + 1×3)은 실행기 작업분(a)으로 빠짐');
+  eq([w.gold, w.unknown], [0, []]);
+
+  // 받기(rewards + criticalRewards, 모양이 달라도), 채집(캔 만큼만, 멈춰도·넘어져도), 거절·막힌 줄·읽기는 안 셈
+  const collect = { kind: 'collect', name: '가죽 가공 시설', pick: '가죽', cmd: connectorCmd('complete_altering_work', { displayName: '가죽' }) };
+  const logs = { kind: 'gather', name: '통나무', cmd: connectorCmd('execute_gathering', { displayName: '통나무' }) };
+  const blocked = alter('상급 옷감');
+  w = workChange([
+    C(collect, ok1({ collected: 2, rewards: [{ Name: '가죽', Amount: 2 }], criticalRewards: { 가죽: 1 } })),
+    C(logs, ok1({ result: 'completed', gained: 12 })),
+    C(logs, esc({ status: 'accepted', body: { error: 'interrupted_by_attack', gained: 3 } })),
+    C(logs, '', { denied: true }),
+    C(blocked, esc({ status: 'accepted', body: { error: 'not_enough_ingredient', message: 'x' } })),
+  ], [collect, logs, blocked], { shop });
+  eq(w.items, { 가죽: 3, 통나무: 15 });
+
+  // 골드: 결과의 cost만(정령의 날개 같은 다른 재화는 안 셈), 재료를 모르는 가공은 따로 알림
+  const unk = alter('모르는 가공품');
+  w = workChange([
+    C(hideAlter, ok1({ result: 'queued', cost: { currency: '골드', spent: 500, remaining: 1000 } })),
+    C(unk, ok1({ result: 'queued', cost: { currency: '정령의 날개', spent: 1 } })),
+  ], [hideAlter, unk], { shop });
+  eq([w.items, w.gold, w.unknown], [{ 생가죽: -2 }, -500, ['모르는 가공품']]);
+  eq(goldCost({ cost: 300 }), 300);
+  eq(goldCost({}), 0);
+  eq(rewardItems([{ DisplayName: '가죽', Quantity: 2 }, { name: '실' }, null]), [{ name: '가죽', qty: 2 }, { name: '실', qty: 1 }], '개수가 없으면 1개');
+  eq(rewardItems({ 가죽: 2, x: '?' }), [{ name: '가죽', qty: 2 }]);
+  eq(workChange([], [], {}), { items: {}, gold: 0, unknown: [] });
+
+  // 미션·성장 가이드: 노동도 15분마다 같이 읽어 서버가 바로 판정
+  const ml = planReadCommands({ withMissions: true });
+  const md = parseRead(ml, [
+    { command: ml.find((x) => x.key === 'daily').cmd, exitCode: 0, stdout: esc([{ Title: '꼬르륵', CurrentCount: 2, GoalCount: 2, IsCompleted: true }]) },
+    { command: ml.find((x) => x.key === 'weekly').cmd, exitCode: 0, stdout: esc({ error: 'loading' }) },
+    { command: ml.find((x) => x.key === 'growth').cmd, exitCode: 0, stdout: esc({ Contents: [{ Target: '어비스', DayType: 'Weekly', IsUnlocked: true, IsCompleted: false, RemainingCount: 3 }] }) },
+  ]);
+  eq(md.missionsOk, { daily: true, weekly: false }, '못 읽은 주간 미션은 판정에 안 보냄');
+  eq(md.growth, [{ target: '어비스', dayType: 'Weekly', unlocked: true, done: false, remaining: 3 }], '점호와 같은 모양');
+  eq(parseRead(planReadCommands({ withMissions: false }), []).growth, null);
+
+  // 야근 중 팝업: 이번 묶음 계획에서 못 넣은 가공을 시설별로
+  const np = { lines: [
+    { kind: 'alter', name: '상급 옷감+', fac: '옷감 가공 시설' }, { kind: 'alter', name: '상급 옷감+', fac: '옷감 가공 시설' },
+    { kind: 'alter', name: '철괴', fac: '금속 가공 시설' }, { kind: 'collect', name: '옷감 가공 시설' }, { kind: 'alter', name: '목재' },
+  ] };
+  eq(nightLeft(np, { '상급 옷감+': 1 }), ['옷감 가공 시설(상급 옷감+ 1건)', '금속 가공 시설(철괴 1건)', '시설 모름(목재 1건)']);
+  eq(nightLeft(np, { '상급 옷감+': 2, 철괴: 1, 목재: 1 }), [], '다 넣었으면 없음');
+  eq(nightLeft(null, {}), [], '계획 전에 막혔으면 모름');
 }
 
 console.log(`실행기 테스트: 확인 ${n}개 모두 통과`);

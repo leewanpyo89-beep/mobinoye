@@ -164,7 +164,7 @@ export function bagOfCall(call) {
 export const ITEMS_CMD = connectorCmd('get_items');
 
 /**
- * 묶음 시작 때 읽을 명령(정해진 것만): 가방 전체, 가공 현황, 가공 목록, 내 정보(스킬·가방 무게), 미션, 골드
+ * 묶음 시작 때 읽을 명령(정해진 것만): 가방 전체, 가공 현황, 가공 목록, 내 정보(스킬·가방 무게), 미션·성장 가이드, 골드
  * withGather: 채집 목록(가끔), craftNames: 제작·요리 레시피를 볼 이름, useNames: 교환용 재료를 쓰는 가공을 찾을 이름
  */
 export function planReadCommands({ withGather = false, withMissions = true, craftNames = [], useNames = [] } = {}) {
@@ -178,6 +178,7 @@ export function planReadCommands({ withGather = false, withMissions = true, craf
   if (withMissions) {
     list.push({ key: 'daily', cmd: connectorCmd('get_daily_missions') });
     list.push({ key: 'weekly', cmd: connectorCmd('get_weekly_missions') });
+    list.push({ key: 'growth', cmd: connectorCmd('get_growth_guide') });
   }
   if (withGather) list.push({ key: 'gather', cmd: connectorCmd('get_gatherable_items') });
   for (const n of [...new Set(craftNames)].slice(0, 12)) list.push({ key: 'craft:' + n, cmd: connectorCmd('get_craftable_items', n) });
@@ -226,7 +227,7 @@ export function parseRead(list, calls) {
   const by = new Map(calls.map((c) => [c.command, c]));
   const out = {
     ok: true, problems: [], items: {}, bag: {}, cats: {}, gold: null, bagPct: null, satiety: null,
-    skills: [], works: [], completed: [], alter: [], missions: null, gather: null, craft: {}, uses: {},
+    skills: [], works: [], completed: [], alter: [], missions: null, missionsOk: {}, growth: null, gather: null, craft: {}, uses: {},
   };
   for (const x of list) {
     const c = by.get(x.cmd);
@@ -269,10 +270,19 @@ export function parseRead(list, calls) {
     } else if (x.key === 'daily' || x.key === 'weekly') {
       const arr = Array.isArray(b) ? b : [];
       if (!out.missions) out.missions = [];
+      out.missionsOk[x.key] = Array.isArray(b);
       for (const m of arr) {
         if (!m || typeof m.Title !== 'string') continue;
         out.missions.push({ cycle: x.key, title: m.Title, desc: str(m.Description), cur: num(m.CurrentCount) || 0, goal: num(m.GoalCount) || 0, done: m.IsCompleted === true });
       }
+    } else if (x.key === 'growth') {
+      // 점호와 같은 모양(서버 판정용): 성장 가이드 어비스·레이드 등
+      const c = b && Array.isArray(b.Contents) ? b.Contents : null;
+      if (!c) { out.problems.push(x.key); continue; }
+      out.growth = c.filter((g) => g && typeof g === 'object').map((g) => ({
+        target: String(g.Target ?? ''), dayType: g.DayType === 'Weekly' ? 'Weekly' : 'Daily', unlocked: g.IsUnlocked !== false,
+        done: typeof g.IsCompleted === 'boolean' ? g.IsCompleted : null, remaining: num(g.RemainingCount),
+      }));
     } else if (x.key === 'gather') {
       const it = b && Array.isArray(b.items) ? b.items : null;
       if (!it) { out.problems.push(x.key); continue; }
@@ -777,7 +787,7 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
     collect: (c) => ({ key: 'collect:' + c.facility, kind: 'collect', name: c.facility, pick: c.name, how: '가공', text: `${c.facility} 가공품 받기`, cmd: connectorCmd('complete_altering_work', { displayName: c.name }) }),
     alter: (name, tail) => ({ key: 'alter:' + name, kind: 'alter', name, how: '가공', text: `${name} 가공 넣기${tail ? ' (' + tail + ')' : ''}`, cmd: connectorCmd('execute_altering', { displayName: name }) }),
     craft: (name, variant, count, makes, how, tail) => ({
-      key: 'craft:' + name, kind: 'craft', name, how, count,
+      key: 'craft:' + name, kind: 'craft', name, how, count, variant: variant || null,
       text: `${name} ${count * makes}개 ${how === '요리' ? '요리' : '제작'}${tail ? ' (' + tail + ')' : ''}`,
       cmd: connectorCmd('execute_crafting', variant ? { displayName: name, variant, craftCount: count } : { displayName: name, craftCount: count }),
     }),

@@ -38,7 +38,8 @@ function recentLine(cmd: Command, now: number): { text: string; cls: string } {
     case '실패': {
       const r = cmd.result.trim();
       return {
-        text: `${label} · ${r ? (r.startsWith('실패') ? r : '실패: ' + r) : '실패'}`,
+        // '팝업 때문에 …'·'멈춤 …'은 그대로(이미 무슨 일인지 말함)
+        text: `${label} · ${r ? (/^(실패|팝업 때문에|멈춤)/.test(r) ? r : '실패: ' + r) : '실패'}`,
         cls: 'border-l-[#EF4444] text-[#EF4444]',
       };
     }
