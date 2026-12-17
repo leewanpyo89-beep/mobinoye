@@ -22,7 +22,7 @@ import {
   DEFAULT_LEVEL, blockText, buildPlan, classifyCall, completedPicks, connectorCmd, defaultBase, defaultLate, execLines, matchCalls,
   parseRead, planReadCommands, planText, readTargets, recipeLookupCommands, recipesFromLookup, retryFirst, skillOrder, snapshotOf,
   actionCleared, gainedOf, levelFirst, messageOf, usageOf, buyList, keepBuy, refreshBuyBag, BUY_KEEP_MS, isFood, bagOfCall, ITEMS_CMD, STEP, toolNameOf, stoppedBy, gatherTarget, gatherDueAt, learnGatherRate, weekEndsAt, nextKstAt,
-  FAC_BLOCK_MS, blockFor, withBagReads,
+  FAC_BLOCK_MS, blockFor, withBagReads, stopOutcome, activityStoppable, ACTIVITY_CMD,
 } from '../runner/lib/plan.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -1529,6 +1529,101 @@ eq(isFood('특제 기력 보충 라임 주스', { '특제 기력 보충 라임 �
   ok(one.includes("'mbny 번호' 한 줄이 그대로 실행할 Bash 명령 하나예요"), '번호 한 줄이 명령이라고 밝힘');
   ok(one.includes('줄이 하나뿐이어도 바로 실행하세요'));
   ok(one.trimEnd().endsWith('mbny r1'), '명령 줄은 맨 끝');
+}
+
+// ---------- 14번: stop_action 결과 읽기(12-17 'Stop confirmed…' 21번을 못 알아봄) ----------
+{
+  const C = (stdout, exitCode = 0) => ({ command: STOP_COMMANDS[0], stdout, exitCode });
+  eq(stopOutcome(C('{"message":"Stop confirmed; no stoppable action remains."}')), 'accepted', '오늘 실제 결과: 멈춤 확인');
+  eq(stopOutcome(C('{"status":"accepted","body":{"message":"Stop requested."}}')), 'accepted', '설명대로 accepted');
+  eq(stopOutcome(C('{"status":"rejected","body":{"error":"invalid_state","message":"No stoppable action."}}')), 'none', 'invalid_state는 이미 멈춰 있음');
+  eq(stopOutcome(C('{"status":"rejected","body":{"error":"timeout","message":"x"}}')), 'error', 'timeout은 못 알아봄');
+  eq(stopOutcome(C('{"message":"Stop confirmed; no stoppable action remains."}', 1)), 'error', '종료 코드가 0이 아니면 못 알아봄');
+  eq(stopOutcome(C('{"pipe":"disconnected","reason":"game_off"}', 5)), 'error');
+  eq(stopOutcome(C('')), 'error', '빈 출력');
+  eq(stopOutcome(null), 'error', '호출 없음');
+  eq(stopOutcome({ ...C('{"message":"Stop confirmed"}'), denied: true }), 'error', '거절된 호출');
+  // 못 알아본 것만 get_activity로: 게임의 멈춤 버튼(Mode.MainButtonState = Stop)·자동 진행이 있으면 아직 멈출 행동이 있음
+  const A = (v, exitCode = 0) => ({ command: ACTIVITY_CMD, stdout: JSON.stringify(v), exitCode });
+  eq(ACTIVITY_CMD, connectorCmd('get_activity'));
+  eq(activityStoppable(A({ status: 'ok', body: { Mode: { MainButtonState: 'Hide' }, autoPlay: { IsAutoPlaying: false } } })), false, '멈춤 버튼 없음 → 이미 멈춰 있음');
+  eq(activityStoppable(A({ Mode: { MainButtonState: 'Compass' } })), false);
+  eq(activityStoppable(A({ Mode: { MainButtonState: 'Stop' } })), true, '멈춤 버튼이 보이면 아직 하는 중');
+  eq(activityStoppable(A({ mode: { mainButtonState: 'Interaction' }, AutoPlay: { isAutoPlaying: true } })), true, '자동 진행 중(이름 대소문자 무관)');
+  eq(activityStoppable(A({ Mode: {} })), null, '버튼 상태가 없으면 못 읽음');
+  eq(activityStoppable(A({ Mode: { MainButtonState: 'Hide' } }, 5)), null, '연결 끊김은 못 읽음');
+  eq(activityStoppable({ command: ACTIVITY_CMD, stdout: 'not json', exitCode: 0 }), null);
+  eq(activityStoppable(null), null);
+}
+
+// ---------- 23번: 레벨업 재료가 막힌 시설에도 낮에 긴 가공을 안 넣음 + 같은 시설로 시간 어림 ----------
+{
+  const KST = (d, h, m = 0) => Date.UTC(2026, 11, d, h - 9, m);
+  const now = KST(17, 14, 51);
+  const MF = '금속 가공 시설';
+  const SH = {
+    alter: {
+      합금강괴: { inputs: [{ name: '강철괴', qty: 3 }], makes: 3, src: '확인', fac: MF, sec: 3000 },
+      강철괴: { inputs: [{ name: '석탄', qty: 4 }, { name: '철괴', qty: 3 }], makes: 3, src: '확인', fac: MF, sec: 300 },
+      '철괴(철 광석)': { inputs: [{ name: '철 광석', qty: 10 }], makes: 3, src: '확인', fac: MF, sec: 30 },
+      특수강괴: { inputs: [{ name: '합금강괴', qty: 4 }], makes: 3, src: '확인', fac: MF, sec: 9000 },
+      운철괴: { inputs: [{ name: '은합금괴', qty: 5 }], makes: 3, src: '확인', fac: MF, sec: 14400 },
+      은합금괴: { inputs: [{ name: '석탄', qty: 16 }, { name: '은 광석', qty: 20 }], makes: 3, src: '확인', fac: MF },
+      마요네즈: { sec: 45, fac: '식재료 가공 시설' }, 생크림: { sec: 1500, fac: '식재료 가공 시설' }, 목재: { sec: 45, fac: '목재 가공 시설' },
+    },
+    fac: { [MF]: { slots: 7 } }, // lv 없음: 어제 철괴를 넣은 지 24시간이 지남(12-17 14:51과 같음)
+  };
+  // 시간 어림: 같은 시설의 같은 등급(철괴 30초·강철괴 5분·합금강괴 50분·특수강괴 2시간 30분·운철괴 4시간) → 50분
+  eq(estimateSec(SH, '은합금괴'), 3000, '금속 시설 기준 50분(예전엔 요리·목재까지 섞어 10분 안팎)');
+  eq(estimateSec({ alter: { ...SH.alter, 은합금괴: { inputs: [] } }, fac: {} }, '은합금괴'), 1500, '시설을 모르면 같은 등급 전부(8개 중 짝수면 긴 쪽: 생크림 25분)');
+  const ARM = { name: '사슬 갑옷 장갑S', variant: null, ok: false, reason: 'not_enough_ingredient', makes: 1, inputs: [{ name: '합금강괴', qty: 2 }, { name: '가죽', qty: 1 }] };
+  const rdB = {
+    ...rd2, skills: [{ name: '중갑 제작', level: 19, ratio: 0.2 }], missions: [], completed: [], works: [], uses: {}, at: now,
+    alter: [
+      { name: '합금강괴', ok: false, makes: 3, reason: 'not_enough_ingredient', missing: [{ name: '강철괴', req: 3, own: 0 }] },
+      { name: '강철괴', ok: false, makes: 3, reason: 'not_enough_ingredient', missing: [{ name: '철괴', req: 3, own: 0 }] },
+      { name: '철괴', ok: false, makes: 50, reason: 'insufficient_facility_level', missing: [] },
+      { name: '철괴(철 광석)', ok: true, makes: 3, reason: '', missing: [] },
+      { name: '은합금괴', ok: true, makes: 3, reason: '', missing: [] },
+    ],
+    craft: { '사슬 갑옷 장갑S': [ARM] }, bag: { ...rd2.bag, 합금강괴: 0, 강철괴: 0, 철괴: 0, 가죽: 10, '철 광석': 200, 석탄: 100, '은 광석': 100, 은합금괴: 0 },
+  };
+  const SB = { ...ST, laborLevel: [{ skill: '중갑 제작', how: '제작', name: '사슬 갑옷 장갑S', variant: null, count: 1 }], laborLevelFirst: '중갑 제작', laborLate: [{ name: '은합금괴', target: 6 }] };
+  const blockedB = { 'alter:철괴(철 광석)': { until: now + 3 * 3600_000, reason: '시설 레벨 부족' } };
+  const pB = buildPlan({ read: rdB, settings: SB, need: [], now, shop: SH, blocked: blockedB });
+  ok(!pB.lines.some((l) => l.kind === 'alter' && l.name === '은합금괴'), '철괴가 막혀도 금속 시설은 레벨업 재료 시설 → 낮에 은합금괴(어림 50분) 안 넣음');
+  ok(pB.levelFacs.includes(MF), '막힌 레벨업 재료의 시설도 레벨업 재료 시설');
+  ok(!pB.lines.some((l) => l.kind === 'alter' && /^철괴/.test(l.name)), '철괴는 막혀서 안 넣음');
+  ok((pB.blocks || []).some((b) => /^alter:철괴/.test(b.key)) || pB.notes.some((x) => /^철괴.*막혀서 쉬는 중$/.test(x)), '철괴는 막힘으로 남음');
+  ok(pB.notes.some((x) => x.startsWith('은합금괴: 긴 가공') && x.includes(MF)), '이유 남김');
+  // 레벨업 재료 가공 자체가 막혀서(쉬는 중) 사슬에 다른 금속 가공이 없을 때도 금속 시설은 레벨업 재료 시설(시간을 아는 긴 은합금괴도 안 넣음)
+  const SD = { ...SB, laborLevel: [{ skill: '중갑 제작', how: '가공', name: '철괴', variant: null, count: 1 }] };
+  const rdD = { ...rdB, alter: rdB.alter.filter((x) => x.name !== '철괴'), craft: {} };
+  const SHD = { ...SH, alter: { ...SH.alter, 은합금괴: { ...SH.alter.은합금괴, sec: 11400 } } };
+  const pD = buildPlan({ read: rdD, settings: SD, need: [], now, shop: SHD, blocked: blockedB });
+  ok(pD.notes.includes('철괴(철 광석): 막혀서 쉬는 중'));
+  ok(pD.levelFacs.includes(MF) && !pD.lines.some((l) => l.kind === 'alter' && l.name === '은합금괴'), '막힌 레벨업 재료의 시설에도 낮에 긴 가공 안 넣음');
+  ok(buildPlan({ read: rdD, settings: { ...SD, laborLevel: [] }, need: [], now, shop: SHD, blocked: blockedB }).lines.some((l) => l.kind === 'alter' && l.name === '은합금괴'), '레벨업 재료 시설이 아니면 넣음');
+  // 레벨업 사슬이 금속 시설을 안 쓰면(다른 시설) 은합금괴는 그대로 넣음
+  const SHo = { ...SH, alter: { ...SH.alter, '철괴(철 광석)': { ...SH.alter['철괴(철 광석)'], fac: '다른 시설' }, 강철괴: { ...SH.alter.강철괴, fac: '다른 시설' }, 합금강괴: { ...SH.alter.합금강괴, fac: '다른 시설' } } };
+  ok(buildPlan({ read: rdB, settings: SB, need: [], now, shop: SHo, blocked: blockedB }).lines.some((l) => l.kind === 'alter' && l.name === '은합금괴'), '레벨업 재료 시설이 아니면 넣음');
+  // 야근이면 넣음(기상까지 끝나는 만큼)
+  const pN = buildPlan({ read: { ...rdB, at: KST(17, 23) }, settings: SB, need: [], now: KST(17, 23), shop: { ...SH, alter: { ...SH.alter, 은합금괴: { ...SH.alter.은합금괴, sec: 11400 } } }, blocked: blockedB, mode: '야근' });
+  ok(pN.lines.some((l) => l.kind === 'alter' && l.name === '은합금괴'), '야근엔 넣음');
+}
+
+// ---------- 24번: 레벨업 레시피는 스킬 순서대로 전부 봄(천옷 제작 전투복 장갑S '재료를 몰라요(제작표)') ----------
+{
+  const SK17 = [
+    ['일상 채집', 22, 0.11], ['나무 베기', 33, 0.44], ['광석 캐기', 31, 0.44], ['약초 채집', 31, 0.11], ['양털 깎기', 32, 0], ['추수', 27, 0.22],
+    ['호미질', 23, 0.24], ['곤충 채집', 21, 0.17], ['낚시', 31, 0.18], ['대장 기술', 19, 0.04], ['목공', 19, 0.53], ['매직 크래프트', 19, 0.44],
+    ['중갑 제작', 19, 0.27], ['경갑 제작', 19, 0.25], ['천옷 제작', 19, 0.88], ['물약 조제', 25, 0.54], ['요리', 25, 0.1], ['핸디크래프트', 22, 0.02],
+    ['연금술', 10, 0], ['아르바이트', 23, 0.41],
+  ].map(([name, level, ratio]) => ({ name, level, ratio }));
+  const t = readTargets({}, [], SK17).craftNames;
+  ok(t.includes('전투복 장갑S'), '12-17 스킬: 천옷 제작은 6번째라 예전(먼저 할 2개 + 낮은 3개)엔 빠졌음');
+  eq(t.slice(0, 6), ['사슬 갑옷 장갑S', '가죽 갑옷 장갑S', '숏소드', '크리스탈 스태프S', '라이트 크로스보우S', '전투복 장갑S'], '스킬 순서대로(먼저 할 스킬 → 레벨 낮은 순)');
+  ok(planReadCommands({ craftNames: t }).some((x) => x.key === 'craft:전투복 장갑S'), '한 번 읽기(12개)에 들어감');
 }
 
 console.log(`실행기 테스트: 확인 ${n}개 모두 통과`);

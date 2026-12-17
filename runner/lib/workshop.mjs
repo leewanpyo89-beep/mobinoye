@@ -93,11 +93,16 @@ export function gradeOf(name) {
 export function estimateSec(shop, name) {
   if (hasOwn(DEFAULT_ALTER_SEC, name)) return DEFAULT_ALTER_SEC[name];
   const g = gradeOf(name);
-  const secs = Object.entries((shop && shop.alter) || {})
-    .filter(([n, e]) => e && e.sec > 0 && gradeOf(n) === g)
-    .map(([, e]) => e.sec)
-    .sort((a, b) => a - b);
-  return secs.length ? secs[Math.floor((secs.length - 1) / 2)] : 0;
+  const all = Object.entries((shop && shop.alter) || {}).filter(([n, e]) => e && e.sec > 0 && gradeOf(n) === g);
+  // 시설을 알면 같은 시설의 같은 등급만(23번: 은합금괴를 요리·채집 재료까지 섞은 가운데 값 10분으로 어림해 낮에 금속 시설에
+  // 넣었는데 실제 3시간 10분. 같은 시설이면 철괴 30초·강철괴 5분·합금강괴 50분·특수강괴 2시간 30분·운철괴 4시간 → 50분)
+  const own = alterKnown(shop, name);
+  if (own.sec > 0) return own.sec; // 배운 값이 있으면 그대로
+  const fac = own.fac;
+  const same = fac ? all.filter(([, e]) => e.fac === fac) : [];
+  // 가운데 값(짝수면 긴 쪽): 짧게 어림해서 레벨업 재료 시설을 몇 시간 묶는 것보다 길게 어림해 야근으로 미루는 편이 낫다
+  const secs = (same.length ? same : all).map(([, e]) => e.sec).sort((a, b) => a - b);
+  return secs.length ? secs[Math.floor(secs.length / 2)] : 0;
 }
 
 // ---------- 같은 이름 가공 (docs/LABOR-ISSUES.md 22번) ----------

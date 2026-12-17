@@ -71,6 +71,8 @@ export const DEFAULT_LEVEL = [
   { skill: '천옷 제작', how: '제작', name: '전투복 장갑S', variant: null, count: 3 },
 ];
 export const DEFAULT_BASE_MIN = 20;
+/** 기록 '레벨업 못 한 스킬'에 남길 수(4개면 천옷 제작처럼 뒤 스킬 이유가 안 보였음) */
+export const LEVEL_WHY_MAX = 7;
 export const BAG_FULL_PCT = 85; // 가방이 이만큼(%) 차면 레벨업·기본 재료 채집은 쉼(설정 laborBagMax)
 export const LEVEL_GATHER = 30; // 채집 스킬 레벨업으로 한 번에 캘 개수(설정 laborLevelGather)
 export const GATHER_FULL = 90; // 목표가 이보다 많으면 멈추지 않음(커넥터는 한 번에 100개까지 캠)
@@ -180,6 +182,43 @@ export function bagOfCall(call) {
 }
 /** 가방 읽기 명령(묶음 끝 읽기와 같은 명령) */
 export const ITEMS_CMD = connectorCmd('get_items');
+/** 지금 하는 행동 읽기(stop_action 결과를 못 알아봤을 때 확인용) */
+export const ACTIVITY_CMD = connectorCmd('get_activity');
+
+/**
+ * stop_action 결과 → 'accepted'(멈춤 확인) | 'none'(이미 멈춰 있음) | 'error'(못 알아봄). 14번:
+ * 커넥터는 멈추면 종료 코드 0에 {"message":"Stop confirmed; no stoppable action remains."}만 돌려준다(12-17 21번, 'accepted' 글자 없음).
+ * 멈출 행동이 없으면 invalid_state(rejected).
+ */
+export function stopOutcome(call) {
+  if (!call || call.denied) return 'error';
+  const text = String(call.stdout || '');
+  if (/invalid_state/.test(text)) return 'none';
+  if (call.exitCode !== 0) return 'error';
+  const v = parseJson(text);
+  const msg = (v && typeof v === 'object' && (typeof v.message === 'string' ? v.message : v.body && typeof v.body.message === 'string' ? v.body.message : '')) || '';
+  if ((v && v.status === 'accepted') || /stop confirmed|no stoppable action remains/i.test(msg)) return 'accepted';
+  return 'error';
+}
+
+/**
+ * get_activity 결과로 지금 멈출 행동이 있는지: true(게임의 멈춤 버튼이 보임·자동 진행·연주 중) | false(없음) | null(못 읽음).
+ * stop_action은 멈춤 버튼(Mode.MainButtonState = Stop)이 보일 때만 듣는다(커넥터 설명).
+ */
+export function activityStoppable(call) {
+  if (!call || call.denied || call.exitCode !== 0 || isPopup(call.stdout)) return null;
+  const v = unwrap(parseJson(call.stdout));
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+  const get = (o, k) => {
+    if (!o || typeof o !== 'object') return undefined;
+    const key = Object.keys(o).find((x) => x.toLowerCase() === k.toLowerCase());
+    return key === undefined ? undefined : o[key];
+  };
+  const mode = get(v, 'Mode');
+  const btn = get(mode, 'MainButtonState');
+  if (typeof btn !== 'string') return null;
+  return btn === 'Stop' || get(get(v, 'autoPlay'), 'IsAutoPlaying') === true || get(get(v, 'Performance'), 'IsPlaying') === true;
+}
 
 /**
  * 채집 줄 바로 앞뒤에 가방 읽기를 끼운다(채집 작업분 = 앞뒤 가방 차이, 20번). 이어진 채집은 사이 읽기 하나를 같이 쓰고,
@@ -381,13 +420,12 @@ export function readTargets(settings, need, skills, week = null) {
   }
   const level = levelTable(settings);
   const first = levelFirst(settings);
-  // 먼저 할 스킬 + 레벨 낮은 스킬 몇 개(재료가 없어도 넘어가지 않으니 먼저 할 스킬 레시피는 늘 봄)
-  const order = skills && skills.length ? skillOrder(skills, first).slice(0, first.length + 3).map((s) => s.name) : null;
-  for (const e of level) {
-    if (e.how !== '요리' && e.how !== '제작') continue;
-    if (order && !order.includes(e.skill)) continue;
-    craftNames.push(e.name);
-  }
+  // 레벨업 스킬 순서대로 전부(먼저 할 스킬 → 레벨 낮은 순). 예전엔 '먼저 할 스킬 + 낮은 3개'만 봐서, 앞 스킬이 막혀
+  // 뒤 스킬(천옷 제작 전투복 장갑S)까지 내려가면 '재료를 몰라요(제작표)'(12-17 12:48부터, 24번). 한 번에 12개까지·6시간 저장
+  const order = skills && skills.length ? skillOrder(skills, first).map((s) => s.name) : null;
+  const lv = level.filter((e) => (e.how === '요리' || e.how === '제작') && (!order || order.includes(e.skill)));
+  if (order) lv.sort((a, b) => order.indexOf(a.skill) - order.indexOf(b.skill));
+  for (const e of lv) craftNames.push(e.name);
   const useNames = (need || []).filter((r) => r.need > 0).map((r) => r.name);
   return { craftNames, useNames };
 }
@@ -990,6 +1028,9 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
       }
       const product = name; // 구하려는 가공품(시설에서 곧 받을 양은 이 이름으로 셈)
       name = a.name; // 가공 목록의 정확한 이름(예: 철괴 → 철괴(철 광석))으로 넣는다
+      // 레벨업 재료 가공이 막혔거나(시설 레벨·쉬는 중) 이번에 못 넣어도 그 시설은 레벨업 재료 시설: 낮에 긴 가공을 안 넣어서
+      // 막힘이 풀렸을 때 시설이 몇 시간씩 묶여 있지 않게(23번)
+      if (step === STEP.level && know(name).fac) planLevelFacs.add(know(name).fac);
       if (alterBlocked(name)) {
         if (step === STEP.level) notes.push(`${name}: 막혀서 쉬는 중`);
         return false;
@@ -1179,7 +1220,7 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
   //    다음 스킬로 넘어가는 건 막혔거나(레벨·도구·레시피) 재료를 구할 길이 없을 때, 같은 제작을 연달아 3번 했을 때,
   //    레벨업으로 만든 것이 가방에 너무 많을 때(tooMany)뿐. 요리는 이번 주 교환 요리 중 모자란 것을 돌아가며 만든다.
   let levelSkipped = false;
-  const levelWhy = []; // 앞에서 못 한 레벨업 스킬과 이유(기록용, 4개까지)
+  const levelWhy = []; // 앞에서 못 한 레벨업 스킬과 이유(기록용, LEVEL_WHY_MAX개까지)
   if (!prepOnly && !night && read.skills.length) {
     const table = levelTable(settings);
     const streak = (key) => levelLog.length >= LEVEL_STREAK_MAX && levelLog.slice(-LEVEL_STREAK_MAX).every((k) => k === key);
@@ -1225,13 +1266,13 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
       } else {
         if (streak((e.how === '가공' ? 'alter:' : 'craft:') + e.name)) {
           notes.push(`${e.name}: 레벨업으로 연달아 ${LEVEL_STREAK_MAX}번 해서 이번엔 다른 스킬`);
-          if (levelWhy.length < 4) levelWhy.push(`${s.name}(${e.name}): 연달아 ${LEVEL_STREAK_MAX}번 해서 이번엔 다른 스킬`);
+          if (levelWhy.length < LEVEL_WHY_MAX) levelWhy.push(`${s.name}(${e.name}): 연달아 ${LEVEL_STREAK_MAX}번 해서 이번엔 다른 스킬`);
           levelSkipped = true;
           continue;
         }
         if (tooMany(e.name)) {
           notes.push(keepNote(e.name));
-          if (levelWhy.length < 4) levelWhy.push(`${s.name}(${e.name}): 가방에 ${bag(e.name)}개라 쉼`);
+          if (levelWhy.length < LEVEL_WHY_MAX) levelWhy.push(`${s.name}(${e.name}): 가방에 ${bag(e.name)}개라 쉼`);
           continue;
         }
         obtain(e.name, e.how === '가공' ? 1 : e.count || 1, STEP.level, 0, extra);
@@ -1249,7 +1290,7 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
         }
         break;
       }
-      if (levelWhy.length < 4) {
+      if (levelWhy.length < LEVEL_WHY_MAX) {
         const r = [...new Set([...notes.slice(nb), ...blocks.slice(bb).map((b) => `${b.key.split(':').slice(1).join(':')}: ${b.reason}`)])];
         levelWhy.push(`${s.name}(${e.name}): ${r.length ? r.slice(0, 4).join(', ') : '이번 목록에 이미 있거나 넣을 줄 없음'}`);
       }

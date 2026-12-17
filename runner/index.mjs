@@ -32,6 +32,7 @@ import {
   ATTACK_TRIES, DEFAULT_LEVEL, isFood, blockText, buildPlan, buyList, classifyCall, defaultBase, defaultLate, execLines, keepBuy, matchCalls, refreshBuyBag,
   parseRead, planReadCommands, planText, readTargets, recipeLookupCommands, recipesFromLookup, retryFirst, snapshotOf, bagOfCall, ITEMS_CMD,
   actionCleared, gainedOf, messageOf, usageOf, toolNameOf, stoppedBy, gatherDueAt, learnGatherRate, NIGHT_WAKE, blockFor, withBagReads,
+  ACTIVITY_CMD, activityStoppable, stopOutcome,
 } from './lib/plan.mjs';
 import { nightLeft, workChange } from './lib/work.mjs';
 import { cleanShop, emptyShop, fillShop, learnDiff, learnFull, learnRead, markLevelFacs, pickAlter, shopFromRows, shopRows } from './lib/workshop.mjs';
@@ -393,10 +394,16 @@ async function runStopAction(why) {
   log(why + ' → stop_action');
   const r = await runExact({ kind: '멈추기', cmdId: '', model: lastSettings.modelCollect || 'haiku', lines: STOP_COMMANDS, timeoutMs: 120_000, bare: true });
   const c = r.calls.find((x) => x.command === STOP_COMMANDS[0]);
-  const out = c ? (/accepted/.test(c.stdout) ? 'accepted' : /invalid_state/.test(c.stdout) ? 'none' : 'error') : 'error';
+  // 멈춤 확인('Stop confirmed…'·accepted) / 이미 멈춰 있음(invalid_state) / 그 밖(못 알아봄)만 get_activity로 확인(14번)
+  let out = stopOutcome(c);
+  if (out === 'error') {
+    log(`  stop_action 결과를 못 알아봄: ${c ? `종료 코드 ${c.exitCode} · ${String(c.stdout || '').replace(/\s+/g, ' ').trim().slice(0, 160) || '(빈 출력)'}` : '호출 없음'} → 지금 하는 행동을 읽어 확인`);
+    const a = await runExact({ kind: '행동 확인', cmdId: '', model: lastSettings.modelCollect || 'haiku', reads: [ACTIVITY_CMD], timeoutMs: 60_000, bare: true });
+    const busy = activityStoppable(a.calls.find((x) => x.command === ACTIVITY_CMD));
+    if (busy === false) out = 'none';
+    log(`  행동 확인: ${busy === false ? '멈출 행동 없음(이미 멈춰 있음)' : busy ? '아직 멈출 행동이 있어요(게임 화면 확인 필요)' : '못 읽음'}`);
+  }
   if (out !== 'error') lastStop = { at: Date.now(), out };
-  // 원인 찾기(12-16 '확인 못 함' 3번): 커넥터가 돌려준 글 앞부분
-  else log(`  stop_action 결과를 못 알아봄: ${c ? `종료 코드 ${c.exitCode} · ${String(c.stdout || '').replace(/\s+/g, ' ').trim().slice(0, 160) || '(빈 출력)'}` : '호출 없음'}`);
   return out;
 }
 let lastStop = { at: 0, out: '' };
@@ -1611,7 +1618,7 @@ async function doStop(cmd, settings, gameRunning) {
   }
   const asked = stopAsked;
   stopAsked = null;
-  const said = (s, what) => (s === 'accepted' ? what + ' 멈춤' : s === 'none' ? '멈출 행동 없음' : 'stop_action 확인 못 함');
+  const said = (s, what) => (s === 'accepted' ? what + ' 멈춤' : s === 'none' ? '이미 멈춰 있음' : 'stop_action 확인 못 함');
   if (gameRunning === false) {
     parts.push('게임 꺼짐');
   } else if (asked) {
