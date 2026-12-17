@@ -176,8 +176,22 @@ export function useActions(conn: Conn, dash: DashboardApi, toastApi: ToastApi) {
       });
     }
 
-    /** 사다 주세요 [샀어요]·되돌리기 */
+    /** 사다 주세요 [샀어요]: 목록에서 바로 빠지고 5초 동안 '되돌리기' 토스트 */
     function buyCheck(name: string, done: boolean) {
+      const p = buyWrite(name, done);
+      if (done) {
+        toast.showUndo(`'${name}' 샀어요로 표시했어요`, () => {
+          toast.hide();
+          // 샀어요 응답을 받은 뒤에 되돌린다(실패했으면 mutate가 이미 되돌리고 오류 토스트를 띄움)
+          void p.then((r) => {
+            if (r) void buyWrite(name, false);
+          });
+        });
+      }
+      return p;
+    }
+
+    function buyWrite(name: string, done: boolean) {
       return mutate({
         optimistic: (x) => ({
           ...x,

@@ -136,14 +136,19 @@ export function isDone(d: Dashboard, item: Item, now: number): boolean {
 }
 
 /**
- * 오른쪽 작은 글자 (손노동 / 자동 / 직접 표시 / 검수 필요)
- * 자동 항목을 '검수 통과'·'안 했어요'·눌러서 직접 표시했으면 '직접 표시'(자동 판정은 그대로 연결돼 있음)
+ * 할 일 줄 오른쪽 글자: '자동 체크'(점호가 게임을 읽어 체크) / '직접 체크'(눌러서 체크) / '검수 필요'.
+ * 자동으로 완료된 줄은 그 시각(at: 오늘이면 HH:MM, 아니면 M/D)도 함께.
  */
-export function sourceLabel(item: Item, c: CheckState | undefined): string {
-  if (effectiveStatus(c) === '검수 필요') return '검수 필요';
-  if (c?.manual) return item.kind === '자동' ? '직접 표시' : '손노동';
-  if (c?.auto) return '자동';
-  return item.kind === '직접' ? '손노동' : '자동';
+export function sourceLabel(item: Item, c: CheckState | undefined, now: number): { label: string; at: string } {
+  if (effectiveStatus(c) === '검수 필요') return { label: '검수 필요', at: '' };
+  if (c?.manual) return { label: '직접 체크', at: '' };
+  if (c?.auto?.status === '완료' && c.auto.at) {
+    const a = kstWall(c.auto.at);
+    const b = kstWall(now);
+    const sameDay = a.year === b.year && a.month === b.month && a.date === b.date;
+    return { label: '자동 체크', at: sameDay ? kstHHMM(c.auto.at) : `${a.month}/${a.date}` };
+  }
+  return { label: item.kind === '직접' ? '직접 체크' : '자동 체크', at: '' };
 }
 
 export function isMission(item: Item): boolean {

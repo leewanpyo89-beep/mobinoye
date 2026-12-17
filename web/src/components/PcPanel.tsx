@@ -13,8 +13,14 @@ import type { CmdKind, Command, Dashboard } from '../lib/types';
 
 const RECENT_MS = 10 * 60_000;
 
-const BTN =
-  'min-h-[44px] px-3 rounded bg-[#1C1E24] border border-[#2A2D35] hover:bg-[#242730] text-[13.5px] font-medium text-[#EDEDEF] flex items-center justify-center gap-2 transition-colors';
+/** 아래 버튼 한 칸: 아이콘 위·이름 아래, 높이 48px. on = 켜짐(흰색), stop = 다 꺼짐(퇴근 빨강) */
+function btnCls(tone: 'off' | 'on' | 'stop'): string {
+  const base =
+    'min-h-[48px] px-0.5 rounded border text-[12.5px] font-medium flex flex-col items-center justify-center gap-1 transition-colors';
+  if (tone === 'on') return `${base} bg-[#EDEDEF] border-[#EDEDEF] text-[#0B0C0E] font-semibold`;
+  if (tone === 'stop') return `${base} bg-[#2A1517] border-[#EF4444]/60 text-[#EF4444]`;
+  return `${base} bg-[#1C1E24] border-[#2A2D35] text-[#EDEDEF] hover:bg-[#242730]`;
+}
 
 /** 최근 명령 상태 줄 문구와 색 */
 function recentLine(cmd: Command, now: number): { text: string; cls: string } {
@@ -164,67 +170,33 @@ export function PcPanel({
         </div>
       )}
 
-      {/* 버튼: 원격·점호 / 노동·교환 준비 / 야근 걸기·퇴근 (결근이어도 누를 수 있음: 대기열에 남음) */}
-      <div className="grid grid-cols-2 gap-2 pt-1">
-        <button type="button" onClick={onRemote} className={BTN}>
+      {/* 버튼 한 줄: 원격·점호·노동·교환·야근·퇴근 (결근이어도 누를 수 있음: 대기열에 남음) */}
+      <div className="grid grid-cols-6 gap-1.5 pt-1">
+        <button type="button" onClick={onRemote} className={btnCls('off')} aria-label="원격 화면 열기" title="원격 화면 열기">
           <ExternalLink className="w-4 h-4 text-[#8A8F98]" />
-          <span>원격 화면 열기</span>
+          <span>원격</span>
         </button>
-        <button type="button" onClick={() => onCommand('점호', '점호')} className={BTN}>
+        <button type="button" onClick={() => onCommand('점호', '점호')} className={btnCls('off')} aria-label={rollOn ? '점호 중' : '점호'} title="점호">
           <RefreshCw className={`w-4 h-4 ${rollOn ? 'animate-spin text-[#34D399]' : 'text-[#8A8F98]'}`} />
-          <span>{rollOn ? '점호 중…' : '점호'}</span>
+          <span>점호</span>
         </button>
-      </div>
-      <div className="grid grid-cols-2 gap-2">
-        <button
-          type="button"
-          onClick={() => onCommand('노동', '노동 시작')}
-          className={`min-h-[44px] px-2 rounded border text-[13.5px] font-medium flex items-center justify-center gap-1.5 transition-colors ${
-            laborOn
-              ? 'bg-[#EDEDEF] border-[#EDEDEF] text-[#0B0C0E] font-semibold'
-              : 'bg-[#1C1E24] border-[#2A2D35] text-[#EDEDEF] hover:bg-[#242730]'
-          }`}
-        >
-          <Play className="w-3.5 h-3.5 fill-current flex-shrink-0" />
-          <span>노동 시작</span>
+        <button type="button" onClick={() => onCommand('노동', '노동 시작')} className={btnCls(laborOn ? 'on' : 'off')} aria-label="노동 시작" aria-pressed={laborOn} title="노동 시작">
+          <Play className="w-3.5 h-3.5 fill-current" />
+          <span>노동</span>
         </button>
         {/* 교환 준비만: 이번 기간에 남은 교환에 필요한 재료·요리 부족분을 채움 */}
-        <button
-          type="button"
-          onClick={() => onCommand('준비', '교환 준비')}
-          className={`min-h-[44px] px-2 rounded border text-[13.5px] font-medium flex items-center justify-center gap-1.5 transition-colors ${
-            prepOn
-              ? 'bg-[#EDEDEF] border-[#EDEDEF] text-[#0B0C0E] font-semibold'
-              : 'bg-[#1C1E24] border-[#2A2D35] text-[#EDEDEF] hover:bg-[#242730]'
-          }`}
-        >
-          <PackageCheck className="w-4 h-4 flex-shrink-0" />
-          <span>교환 준비</span>
+        <button type="button" onClick={() => onCommand('준비', '교환 준비')} className={btnCls(prepOn ? 'on' : 'off')} aria-label="교환 준비" aria-pressed={prepOn} title="교환 준비">
+          <PackageCheck className="w-4 h-4" />
+          <span>교환</span>
         </button>
         {/* 야근 걸기: 하던 노동을 멈추고 받기 → 시설마다 기상 08:00까지 끝나는 긴 가공(밤엔 점호만) */}
-        <button
-          type="button"
-          onClick={() => onCommand('야근', '야근 걸기')}
-          className={`min-h-[44px] px-2 rounded border text-[13.5px] font-medium flex items-center justify-center gap-1.5 transition-colors ${
-            nightOn
-              ? 'bg-[#EDEDEF] border-[#EDEDEF] text-[#0B0C0E] font-semibold'
-              : 'bg-[#1C1E24] border-[#2A2D35] text-[#EDEDEF] hover:bg-[#242730]'
-          }`}
-        >
-          <Moon className="w-4 h-4 flex-shrink-0" />
-          <span>{nightOn ? '야근 거는 중…' : '야근 걸기'}</span>
+        <button type="button" onClick={() => onCommand('야근', '야근 걸기')} className={btnCls(nightOn ? 'on' : 'off')} aria-label={nightOn ? '야근 거는 중' : '야근 걸기'} aria-pressed={nightOn} title="야근 걸기">
+          <Moon className="w-4 h-4" />
+          <span>야근</span>
         </button>
-        {/* 디자인 '멈추기'와 같은 짝 표시: 노동이 꺼져 있으면 빨강 '꺼짐' 스타일 */}
-        <button
-          type="button"
-          onClick={() => onCommand('퇴근', '퇴근')}
-          className={`min-h-[44px] px-2 rounded border text-[13.5px] font-medium flex items-center justify-center gap-1.5 transition-colors ${
-            !laborOn && !prepOn && !nightOn
-              ? 'bg-[#2A1517] border-[#EF4444]/60 text-[#EF4444]'
-              : 'bg-[#1C1E24] border-[#2A2D35] text-[#EDEDEF] hover:bg-[#242730]'
-          }`}
-        >
-          <Square className="w-3.5 h-3.5 fill-current flex-shrink-0" />
+        {/* 디자인 '멈추기'와 같은 짝 표시: 다 꺼져 있으면 빨강 '꺼짐' 스타일 */}
+        <button type="button" onClick={() => onCommand('퇴근', '퇴근')} className={btnCls(!laborOn && !prepOn && !nightOn ? 'stop' : 'off')} aria-label="퇴근" title="퇴근">
+          <Square className="w-3.5 h-3.5 fill-current" />
           <span>퇴근</span>
         </button>
       </div>

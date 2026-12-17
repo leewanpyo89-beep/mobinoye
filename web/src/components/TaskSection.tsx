@@ -65,6 +65,7 @@ export function TaskSection({
                     key={item.id}
                     item={item}
                     check={viewCheck(data, item, now)}
+                    now={now}
                     prep={isPeriodOver(data, cycle, now) ? undefined : data.prep.items[item.id]}
                     onOp={onOp}
                   />

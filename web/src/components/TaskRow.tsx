@@ -8,9 +8,11 @@ export function TaskRow({
   item,
   check,
   prep,
+  now,
   onOp,
 }: {
   item: Item;
+  now: number;
   check: CheckState | undefined;
   /** 교환 준비 상태(교환·구매 항목만) */
   prep?: PrepItem;
@@ -28,21 +30,17 @@ export function TaskRow({
     const p = parseProgress(progress);
     const pct = done ? 100 : p ? p.pct : 0;
     return (
-      <div className="border-b border-[#1F2229] pl-4 pr-2 py-1.5 flex items-center justify-between gap-3">
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <span className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${done ? 'bg-[#34D399]' : 'bg-[#8A8F98]'}`} />
-            <span
-              className={`text-[14.5px] font-medium truncate ${done ? 'text-[#5C616B] line-through' : 'text-[#EDEDEF]'}`}
-            >
-              {item.title}
-            </span>
-          </div>
-          {item.desc && <div className="text-[12.5px] text-[#8A8F98] mt-0.5 pl-3.5">{item.desc}</div>}
+      <div className="border-b border-[#1F2229] pl-4 pr-1 flex items-center justify-between gap-2">
+        <div className="min-w-0 flex-1 flex items-center gap-2">
+          <span className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${done ? 'bg-[#34D399]' : 'bg-[#8A8F98]'}`} />
+          <span className="min-w-0 truncate">
+            <span className={`text-[14px] font-medium ${done ? 'text-[#5C616B] line-through' : 'text-[#EDEDEF]'}`}>{item.title}</span>
+            {item.desc && <span className="ml-1.5 text-[12px] text-[#8A8F98]">{item.desc}</span>}
+          </span>
         </div>
         <div className="flex items-center flex-shrink-0">
           <div className="w-[64px] flex flex-col items-end">
-            <span className="text-[14.5px] font-semibold tabular-nums text-[#EDEDEF] leading-tight">{progress || '–'}</span>
+            <span className="text-[13.5px] font-semibold tabular-nums text-[#EDEDEF] leading-tight">{progress || '–'}</span>
             <div className="mt-1 h-[2px] w-full bg-[#1F2229] overflow-hidden" aria-hidden="true">
               <div className={`h-full ${done ? 'bg-[#34D399]' : 'bg-[#8A8F98]'}`} style={{ width: `${pct}%` }} />
             </div>
@@ -72,47 +70,48 @@ export function TaskRow({
   // 2) 일반 줄 / 검수 필요 줄
   const sub = review ? check?.auto?.memo || item.desc : item.desc;
   const badge = prepBadge(prep);
-  const rowCls = 'w-full min-h-[54px] px-4 py-3 text-left flex items-center justify-between gap-3';
+  const src = sourceLabel(item, check, now);
+  const rowCls = `w-full min-h-[44px] px-4 ${review ? 'pt-2.5 pb-1' : 'py-1'} text-left flex items-center justify-between gap-3`;
   const inner = (
     <>
-        <div className="flex items-start gap-3 min-w-0">
-          <div className="mt-0.5 flex-shrink-0">
-            {done ? (
-              <div className="w-[18px] h-[18px] rounded-[4px] bg-[#34D399]/15 border border-[#34D399] text-[#34D399] flex items-center justify-center">
-                <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-              </div>
-            ) : review ? (
-              <div className="w-[18px] h-[18px] rounded-[4px] bg-[#F59E0B]/15 border border-[#F59E0B] text-[#F59E0B] flex items-center justify-center text-[12px] font-bold">
-                !
-              </div>
-            ) : (
-              <div className="w-[18px] h-[18px] rounded-[4px] border border-[#3A3F4B]" />
-            )}
-          </div>
-
-          <div className="min-w-0">
-            <div
-              className={`text-[14.5px] font-medium leading-snug break-words ${
-                done ? 'text-[#5C616B] line-through' : 'text-[#EDEDEF]'
-              }`}
-            >
-              {item.title}
-              {item.place && (
-                <span className="inline-block ml-1.5 align-[1px] px-1.5 rounded-[4px] bg-[#1F2229] text-[11.5px] font-normal text-[#8A8F98]">
-                  {item.place}
-                </span>
-              )}
+      <div className="flex items-center gap-3 min-w-0 flex-1">
+        <div className="flex-shrink-0">
+          {done ? (
+            <div className="w-[20px] h-[20px] rounded-[4px] bg-[#34D399]/15 border border-[#34D399] text-[#34D399] flex items-center justify-center">
+              <Check className="w-3.5 h-3.5 stroke-[2.5]" />
             </div>
-            {sub && <div className="text-[12.5px] text-[#8A8F98] mt-0.5 break-words">{sub}</div>}
-            {badge && !done && (
-              <div className={`text-[12px] mt-0.5 break-words ${badge.ok ? 'text-[#34D399]' : 'text-[#F59E0B]'}`}>{badge.text}</div>
-            )}
-          </div>
+          ) : review ? (
+            <div className="w-[20px] h-[20px] rounded-[4px] bg-[#F59E0B]/15 border border-[#F59E0B] text-[#F59E0B] flex items-center justify-center text-[12px] font-bold">
+              !
+            </div>
+          ) : (
+            <div className="w-[20px] h-[20px] rounded-[4px] border border-[#3A3F4B]" />
+          )}
         </div>
 
-        <span className={`text-[12.5px] flex-shrink-0 ${review ? 'text-[#F59E0B] font-medium' : 'text-[#5C616B]'}`}>
-          {sourceLabel(item, check)}
-        </span>
+        {review ? (
+          <div className="min-w-0">
+            <div className="text-[14px] font-medium leading-snug break-words text-[#EDEDEF]">{item.title}</div>
+            {sub && <div className="text-[12px] text-[#8A8F98] mt-0.5 break-words">{sub}</div>}
+          </div>
+        ) : (
+          <span className="min-w-0 truncate leading-snug">
+            <span className={`text-[14px] font-medium ${done ? 'text-[#5C616B] line-through' : 'text-[#EDEDEF]'}`}>{item.title}</span>
+            {item.place && <span className="ml-1.5 px-1 rounded-[4px] bg-[#1F2229] text-[11px] text-[#8A8F98]">{item.place}</span>}
+            {badge && !done && (
+              <span className={`ml-1.5 text-[12px] ${badge.ok ? 'text-[#34D399]' : 'text-[#F59E0B]'}`}>{badge.text}</span>
+            )}
+            {sub && <span className="ml-1.5 text-[12px] text-[#8A8F98]">{sub}</span>}
+          </span>
+        )}
+      </div>
+
+      <span
+        className={`flex-shrink-0 text-right leading-tight tabular-nums ${review ? 'text-[12px] text-[#F59E0B] font-medium' : 'text-[11.5px] text-[#5C616B]'}`}
+      >
+        {src.label}
+        {src.at && <span className="block text-[10.5px] text-[#5C616B]">{src.at}</span>}
+      </span>
     </>
   );
 
@@ -138,7 +137,7 @@ export function TaskRow({
       )}
 
       {review && (
-        <div className="px-4 pb-3.5 pl-11 grid grid-cols-2 gap-2">
+        <div className="px-4 pb-2.5 pl-12 grid grid-cols-2 gap-2">
           <button
             type="button"
             onClick={() => onOp(item, 'approve')}

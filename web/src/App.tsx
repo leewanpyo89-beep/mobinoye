@@ -341,7 +341,7 @@ function MainApp({
         ) : (
           <div className="flex flex-col h-full">
             <div className="flex-1 overflow-y-auto pb-4">
-              <Header data={data} now={now} onSettings={() => open('settings')} />
+              <Header onSettings={() => open('settings')} />
               <AlertBanner
                 kind={banner}
                 onRemote={() => open('remote')}
