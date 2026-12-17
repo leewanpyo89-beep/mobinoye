@@ -1607,6 +1607,12 @@ eq(isFood('특제 기력 보충 라임 주스', { '특제 기력 보충 라임 �
   ok(pD.notes.includes('철괴(철 광석): 막혀서 쉬는 중'));
   ok(pD.levelFacs.includes(MF) && !pD.lines.some((l) => l.kind === 'alter' && l.name === '은합금괴'), '막힌 레벨업 재료의 시설에도 낮에 긴 가공 안 넣음');
   ok(buildPlan({ read: rdD, settings: { ...SD, laborLevel: [] }, need: [], now, shop: SHD, blocked: blockedB }).lines.some((l) => l.kind === 'alter' && l.name === '은합금괴'), '레벨업 재료 시설이 아니면 넣음');
+  // 점검 7번(확인): 레벨업 재료가 막혀 비어 있는 시설에도 짧은 가공(20분 안)은 넣음. 긴 가공(은합금괴)은 낮엔 안 넣음
+  const SHq = { ...SHD, alter: { ...SHD.alter, 청동괴: { inputs: [{ name: '구리 광석', qty: 10 }], makes: 3, src: '확인', fac: MF, sec: 600 } } };
+  const rdQ = { ...rdD, alter: [...rdD.alter, { name: '청동괴', ok: true, makes: 3, reason: '', missing: [] }], bag: { ...rdD.bag, '구리 광석': 100, 청동괴: 0 } };
+  const pQ = buildPlan({ read: rdQ, settings: { ...SD, laborLate: [{ name: '은합금괴', target: 6 }, { name: '청동괴', target: 6 }] }, need: [], now, shop: SHq, blocked: blockedB });
+  ok(pQ.levelFacs.includes(MF), '금속 시설은 레벨업 재료 시설');
+  eq(pQ.lines.filter((l) => l.kind === 'alter').map((l) => l.name), ['청동괴', '청동괴'], '짧은 후반 가공(10분)은 채우고, 긴 은합금괴는 안 넣음');
   // 레벨업 사슬이 금속 시설을 안 쓰면(다른 시설) 은합금괴는 그대로 넣음
   const SHo = { ...SH, alter: { ...SH.alter, '철괴(철 광석)': { ...SH.alter['철괴(철 광석)'], fac: '다른 시설' }, 강철괴: { ...SH.alter.강철괴, fac: '다른 시설' }, 합금강괴: { ...SH.alter.합금강괴, fac: '다른 시설' } } };
   ok(buildPlan({ read: rdB, settings: SB, need: [], now, shop: SHo, blocked: blockedB }).lines.some((l) => l.kind === 'alter' && l.name === '은합금괴'), '레벨업 재료 시설이 아니면 넣음');
