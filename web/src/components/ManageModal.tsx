@@ -36,6 +36,7 @@ export function ManageModal({
   const [autoKey, setAutoKey] = useState('');
   const [town, setTown] = useState('');
   const [place, setPlace] = useState('');
+  const [opensOn, setOpensOn] = useState('');
   const [tradesText, setTradesText] = useState('');
 
   const resetForm = (item: Item | null) => {
@@ -47,6 +48,7 @@ export function ManageModal({
     setAutoKey(item?.autoKey ?? '');
     setTown(item?.town ?? '');
     setPlace(item?.place ?? '');
+    setOpensOn(item?.opensOn ?? '');
     setTradesText(tradesToText(item?.trades ?? []));
   };
 
@@ -68,6 +70,7 @@ export function ManageModal({
       town: town.trim(),
       place: place.trim(),
       trades: parsed.trades,
+      opensOn: /^\d{4}-\d{2}-\d{2}$/.test(opensOn) ? opensOn : '',
     };
     void actions.saveItem(draft).then((r) => {
       if (r) onSaved(editing ? `'${t}' 항목을 수정했어요.` : `'${t}' 항목을 추가했어요.`);
@@ -125,6 +128,7 @@ export function ManageModal({
                       {CYCLE_LABEL[item.cycle]}
                       {item.town ? ` · ${item.town}` : ''}
                       {item.place ? ` ${item.place}` : ''}
+                      {item.opensOn ? ` · ${item.opensOn.slice(5).replace('-', '/')}부터` : ''}
                       {item.desc ? ` · ${item.desc}` : ''}
                     </div>
                   </div>
@@ -256,6 +260,19 @@ export function ManageModal({
                   className={INPUT}
                 />
               </div>
+            </div>
+
+            <div>
+              <label htmlFor="mf-opens" className="block text-[12.5px] text-[#8A8F98] mb-1.5">
+                여는 날 (그 전엔 흐리게 보이고 세지 않음 · 비우면 지금부터)
+              </label>
+              <input
+                id="mf-opens"
+                type="date"
+                value={opensOn}
+                onChange={(e) => setOpensOn(e.target.value)}
+                className={INPUT}
+              />
             </div>
 
             {kind === '자동' && (

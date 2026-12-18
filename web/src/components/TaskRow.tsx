@@ -9,10 +9,13 @@ export function TaskRow({
   check,
   prep,
   now,
+  opens = '',
   onOp,
 }: {
   item: Item;
   now: number;
+  /** 아직 안 열렸으면 '12/21(월)부터'(흐리게, 체크 안 됨) */
+  opens?: string;
   check: CheckState | undefined;
   /** 교환 준비 상태(교환·구매 항목만) */
   prep?: PrepItem;
@@ -23,6 +26,27 @@ export function TaskRow({
   const review = status === '검수 필요';
   // 서버 응답 전의 새 항목(임시 id)은 아직 체크할 수 없다
   const temp = item.id.startsWith('tmp-');
+
+  // 0) 아직 안 열린 줄: 흐리게, 오른쪽 라벨에 여는 날, 누를 수 없음
+  if (opens) {
+    return (
+      <div className="border-b border-[#1F2229] opacity-50" aria-disabled="true">
+        <div className="w-full min-h-[44px] px-4 py-1 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0 flex-1">
+            <div className="flex-shrink-0">
+              <div className="w-[20px] h-[20px] rounded-[4px] border border-[#3A3F4B]" />
+            </div>
+            <span className="min-w-0 truncate leading-snug">
+              <span className="text-[14px] font-medium text-[#EDEDEF]">{item.title}</span>
+              {item.place && <span className="ml-1.5 px-1 rounded-[4px] bg-[#1F2229] text-[11px] text-[#8A8F98]">{item.place}</span>}
+              {item.desc && <span className="ml-1.5 text-[12px] text-[#8A8F98]">{item.desc}</span>}
+            </span>
+          </div>
+          <span className="flex-shrink-0 text-right leading-tight tabular-nums text-[11.5px] text-[#8A8F98]">{opens}</span>
+        </div>
+      </div>
+    );
+  }
 
   // 1) 미션 줄: 진행도 숫자는 읽기 전용, 숫자 옆 작은 체크 버튼으로 완료 표시만 바꿈, 숫자 밑에 얇은 막대
   if (isMission(item) && !review) {

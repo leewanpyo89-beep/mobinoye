@@ -444,7 +444,7 @@ test('setup: 탭 9개·머리글·처음 항목 9개, 두 번 실행해도 그�
   eq(first.tokenSet, true);
   const names = s.state.ss.getSheets().map((x) => x.getName());
   eq(names, ['항목', '체크', 'PC상태', '명령', '재료', '기준값', '설정', '메모', '공방표']);
-  eq(s.headers('항목'), ['id', '제목', '설명', '주기', '구분', '자동키', '순서', '삭제됨', '마을', '교환', '장소']);
+  eq(s.headers('항목'), ['id', '제목', '설명', '주기', '구분', '자동키', '순서', '삭제됨', '마을', '교환', '장소', '여는 날']);
   eq(s.headers('체크'), ['항목id', '기간키', '자동상태', '자동진행도', '자동메모', '자동시각', '직접상태', '직접시각']);
   eq(s.headers('PC상태'), ['키', '값']);
   eq(s.headers('명령'), ['id', '내용', '종류', '출처', '상태', '결과', '진행도', '만든시각', '시작시각', '끝난시각']);
@@ -480,7 +480,7 @@ test('setup: 탭 9개·머리글·처음 항목 9개, 두 번 실행해도 그�
   eq(s.rows('항목').length, 9);
   eq(s.rows('설정').length, 33);
   eq(s.rows('PC상태').length, 19);
-  eq(s.headers('항목').length, 11);
+  eq(s.headers('항목').length, 12);
 
   // 로그: 토큰은 '설정됨'만, 값은 절대 안 나옴
   ok(s.state.logs.some((l) => l.includes('SECRET_TOKEN: 설정됨')));
@@ -521,7 +521,7 @@ test('dashboard: 모양과 기본값', () => {
   eq(d.nextDailyReset, kst('2026-12-16T06:00:00'));
   eq(d.nextWeeklyReset, kst('2026-12-21T06:00:00'));
   eq(d.items.length, 9);
-  eq(Object.keys(d.items[0]).sort(), ['autoKey', 'cycle', 'desc', 'id', 'kind', 'order', 'place', 'title', 'town', 'trades']);
+  eq(Object.keys(d.items[0]).sort(), ['autoKey', 'cycle', 'desc', 'id', 'kind', 'opensOn', 'order', 'place', 'title', 'town', 'trades']);
   eq(d.items.map((i) => [i.cycle, i.order]), [['매일', 0], ['매일', 1], ['매일', 2], ['매일', 3], ['매일', 4], ['매일', 5],
     ['매주', 0], ['매주', 1], ['매주', 2]]);
   eq(typeof d.items[0].order, 'number');
@@ -1710,6 +1710,24 @@ test('점호 판정: 일부만 읽혔을 때·시계가 틀린 PC·삭제된 항
   const r3 = good(s2.api('runnerResult', { id: 'cmd-none-3', status: '실패', result: '실패', rollCall: { at: kst('2026-12-15T12:00:00') } }));
   eq(r3.applied.ok, false);
   eq(s2.rows('PC상태').find((x) => x['키'] === '마지막점호성공')['값'], '2026-12-15 12:00:00');
+});
+
+test('itemSave: 여는 날(시즌3 새 콘텐츠) 저장·유지·지우기·형식 검사', () => {
+  const s = ready();
+  const it = good(s.api('itemSave', { item: { title: '크라테아 레이드', desc: '', cycle: '매주', kind: '직접', autoKey: '', opensOn: '2026-12-21' } })).item;
+  eq(it.opensOn, '2026-12-21');
+  eq(s.rows('항목').find((r) => r['id'] === it.id)['여는 날'], '2026-12-21');
+  eq(good(s.api('itemSave', { item: { title: '날짜 없음', cycle: '매일', kind: '직접' } })).item.opensOn, '', '안 보내면 빈칸');
+  // 고칠 때 안 보내면(예전 화면) 그대로, 빈 글이면 지움
+  eq(good(s.api('itemSave', { item: { id: it.id, title: '크라테아 레이드', cycle: '매주', kind: '직접' } })).item.opensOn, '2026-12-21');
+  eq(good(s.api('itemSave', { item: { id: it.id, title: '크라테아 레이드', cycle: '매주', kind: '직접', opensOn: '' } })).item.opensOn, '');
+  eq(good(s.api('itemSave', { item: { id: it.id, title: '크라테아 레이드', cycle: '매주', kind: '직접', opensOn: ' 2026-12-21 ' } })).item.opensOn, '2026-12-21', '앞뒤 공백은 지움');
+  for (const v of ['2026-13-01', '2026-02-30', '12/21', '2026-12-21T06:00', 20261221]) {
+    err(s.api('itemSave', { item: { title: 'x', cycle: '매일', kind: '직접', opensOn: v } }), 'bad_request', '여는 날 형식: ' + v);
+  }
+  // 시트에서 잘못 고쳤으면 열린 것으로 봄
+  s.writeDirect('항목', s.rows('항목').findIndex((r) => r['id'] === it.id) + 2, { '여는 날': '다음 주' });
+  eq(byTitle(s, '크라테아 레이드').opensOn, '');
 });
 
 test('itemSave: 마을·교환 정보 저장, 형식 검사, 트레이시·말콤·코너는 교환 칸을 비움', () => {

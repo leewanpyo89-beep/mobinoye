@@ -22,7 +22,7 @@ import {
   DEFAULT_LEVEL, blockText, buildPlan, classifyCall, completedPicks, connectorCmd, defaultBase, defaultLate, execLines, matchCalls,
   parseRead, planReadCommands, planText, readTargets, recipeLookupCommands, recipesFromLookup, retryFirst, skillOrder, snapshotOf,
   actionCleared, gainedOf, levelFirst, messageOf, usageOf, buyList, keepBuy, refreshBuyBag, BUY_KEEP_MS, isFood, bagOfCall, ITEMS_CMD, STEP, toolNameOf, stoppedBy, gatherTarget, gatherDueAt, LATE_FILL_GATHER, restReason, rawOf, learnGatherRate, weekEndsAt, nextKstAt,
-  FAC_BLOCK_MS, blockFor, withBagReads, stopOutcome, activityStoppable, ACTIVITY_CMD,
+  FAC_BLOCK_MS, blockFor, withBagReads, stopOutcome, activityStoppable, ACTIVITY_CMD, GOLD_CMD, goldOfCall,
   fallBlock, FALL_REST_MS, FALL_DAY_MAX, GATHER_SLACK_MAX,
 } from '../runner/lib/plan.mjs';
 
@@ -359,6 +359,14 @@ eq(skillOrder(SK, levelFirst({ laborLevelFirst: '' })).map((x) => x.name), ['요
 eq(levelFirst({ laborLevelFirst: ' 중갑 제작 ,경갑 제작，중갑 제작\n' }), ['중갑 제작', '경갑 제작'], '쉼표·줄바꿈, 같은 이름은 한 번');
 eq(levelFirst({ laborLevelFirst: '없음' }), [], "'없음'이면 먼저 할 스킬 없음");
 eq(skillOrder([{ name: '중갑 제작', level: 50, ratio: null }, ...SK.slice(0, 1)], ['중갑 제작']).map((x) => x.name), ['요리'], '만렙이면 먼저 할 스킬이어도 뺌');
+// 시즌3(12-18) 생활 만렙 40: 30을 넘어도 경험치(MaxExp)가 있으면 그대로 레벨업 대상. 만렙은 커넥터가 MaxExp를 빼서 알 수 있음
+{
+  const lv = parseRead([{ key: 'info', cmd: 'x' }], [{ command: 'x', exitCode: 0, ok: true, stdout: JSON.stringify({ LivingSkills: [
+    { DisplayName: '약초 채집', Level: 31, Exp: 9009, MaxExp: 26960 }, { DisplayName: '나무 베기', Level: 40 }, { DisplayName: '요리', Level: 25, Exp: 1, MaxExp: 15925 },
+  ] }) }]).skills;
+  eq(lv.map((x) => [x.name, x.ratio === null]), [['약초 채집', false], ['나무 베기', true], ['요리', false]], '31레벨도 비율 있음, 만렙(40)만 없음');
+  eq(skillOrder(lv, []).map((x) => x.name), ['요리', '약초 채집'], '31~39레벨도 레벨업 순서에 들어감');
+}
 const tgL = readTargets(ST, [], SK);
 ok(tgL.craftNames.includes('사슬 갑옷 장갑S') && tgL.craftNames.includes('가죽 갑옷 장갑S') && tgL.craftNames.includes('야채볶음'), '먼저 할 스킬 레시피는 늘 봄');
 const ARMOR = { name: '사슬 갑옷 장갑S', variant: null, ok: false, reason: 'not_enough_ingredient', makes: 1, inputs: [{ name: '합금강괴', qty: 2 }, { name: '가죽', qty: 1 }] };
@@ -1514,11 +1522,15 @@ eq(isFood('특제 기력 보충 라임 주스', { '특제 기력 보충 라임 �
   const G = (name) => ({ key: 'gather:' + name, kind: 'gather', name, text: name + ' 채집', cmd: connectorCmd('execute_gathering', { displayName: name }) });
   const AL = { key: 'alter:목재', kind: 'alter', name: '목재', text: '목재 가공 넣기', cmd: connectorCmd('execute_altering', { displayName: '목재' }) };
   const R = (t) => ({ key: 'read:items:' + t, kind: 'read', cmd: ITEMS_CMD, text: 'x' });
-  const shape = (run) => run.map((l) => (l.kind === 'read' ? 'R' : l.kind === 'gather' ? 'G' : l.kind[0]));
-  eq(shape(withBagReads([AL, G('나무'), G('달걀'), AL])), ['a', 'R', 'G', 'R', 'G', 'R', 'a'], '이어진 채집은 사이 읽기 하나를 같이 씀');
-  eq(shape(withBagReads([R('전'), AL, R('후'), G('나무')])), ['R', 'a', 'R', 'G', 'R'], '가공 재료 확인의 뒤 읽기를 채집 앞 읽기로 씀');
+  const shape = (run) => run.map((l) => (l.kind === 'read' ? (l.cmd === GOLD_CMD ? 'g' : 'R') : l.kind === 'gather' ? 'G' : l.kind[0]));
+  eq(shape(withBagReads([AL, G('나무'), G('달걀'), AL])), ['a', 'g', 'R', 'G', 'g', 'R', 'G', 'g', 'R', 'a'], '이어진 채집은 사이 읽기(골드·가방)를 같이 씀');
+  eq(shape(withBagReads([R('전'), AL, R('후'), G('나무')])), ['R', 'a', 'R', 'g', 'G', 'g', 'R'], '가공 재료 확인의 뒤 읽기를 채집 앞 읽기로 씀(골드만 더함)');
+  eq(shape(withBagReads([G('나무'), R('전'), AL, R('후')])), ['g', 'R', 'G', 'g', 'R', 'a', 'R'], '채집 뒤 가방 읽기가 가공 재료 확인의 앞 읽기(가공 바로 앞)');
   eq(shape(withBagReads([AL])), ['a'], '채집이 없으면 그대로');
-  ok(withBagReads([G('a'), G('b')]).filter((l) => l.kind === 'read').every((l) => l.cmd === ITEMS_CMD && l.key.startsWith('read:items:g')));
+  eq(shape(withBagReads([AL, G('나무')], ITEMS_CMD, null)), ['a', 'R', 'G', 'R'], '골드 명령이 없으면 가방만');
+  const rr = withBagReads([G('a'), G('b')]).filter((l) => l.kind === 'read');
+  ok(rr.every((l) => (l.cmd === ITEMS_CMD && l.key.startsWith('read:items:g')) || (l.cmd === GOLD_CMD && l.key.startsWith('read:gold:g'))));
+  eq(new Set(rr.map((l) => l.key)).size, rr.length, '읽기 줄 key는 모두 다름');
 
   const ok1 = (body) => esc({ status: 'accepted', body });
   const call = (cmd, stdout, ex = {}) => ({ command: cmd, ok: true, denied: false, exitCode: 0, stdout, ...ex });
@@ -1548,6 +1560,30 @@ eq(isFood('특제 기력 보충 라임 주스', { '특제 기력 보충 라임 �
     call(ITEMS_CMD, bag({ 통나무: 5, 달걀: 4, 깃털: 2 })),
   ], [tree, egg], { shop: emptyShop() });
   eq(w.items, { 통나무: 5, 달걀: 3, 깃털: 2 });
+
+  // 시즌3 럭키 채집·골드(12-18): 덤으로 나온 물건은 가방 차이로, 골드는 바로 앞뒤 골드 읽기 차이로 셈
+  const cur = (g) => esc([{ DisplayName: 'M캐시', Amount: 5 }, { DisplayName: '골드', Amount: g }]);
+  eq(goldOfCall(call(GOLD_CMD, cur(867243))), 867243);
+  eq(goldOfCall(call(GOLD_CMD, '{"status":"blocked","error":"continuous_run_limit"}')), null, '팝업 답은 못 읽은 것');
+  eq(goldOfCall(call(GOLD_CMD, esc([{ DisplayName: '데카', Amount: 1 }]))), null, '골드가 없으면 null');
+  w = workChange([
+    call(GOLD_CMD, cur(1000)), call(ITEMS_CMD, bag({ 통나무: 10 })),
+    call(tree.cmd, ok1({ result: 'completed', gained: 20 })),
+    call(GOLD_CMD, cur(1750)), call(ITEMS_CMD, bag({ 통나무: 32, '특급 통나무': 1 })),
+  ], [tree], { shop: emptyShop() });
+  eq([w.items, w.gold], [{ 통나무: 22, '특급 통나무': 1 }, 750], '럭키 채집: 덤 물건 + 골드 +750');
+  w = workChange([
+    call(GOLD_CMD, cur(1000)), call(ITEMS_CMD, bag({ 통나무: 0 })), call(tree.cmd, ok1({ gained: 5 })),
+    call(GOLD_CMD, cur(1100)), call(ITEMS_CMD, bag({ 통나무: 5 })), call(egg.cmd, ok1({ gained: 3 })),
+    call(GOLD_CMD, cur(1100)), call(ITEMS_CMD, bag({ 통나무: 5, 달걀: 3 })),
+  ], [tree, egg], { shop: emptyShop() });
+  eq(w.gold, 100, '이어진 채집: 가운데 골드 읽기를 같이 씀');
+  w = workChange([call(GOLD_CMD, cur(1000)), call(ITEMS_CMD, bag({})), call(tree.cmd, ok1({ gained: 1 })), call(GOLD_CMD, cur(400)), call(ITEMS_CMD, bag({ 통나무: 1 }))], [tree], { shop: emptyShop() });
+  eq(w.gold, 0, '채집 중 줄어든 골드(직접 산 것)는 안 셈');
+  w = workChange([call(GOLD_CMD, '{"error":"x"}'), call(ITEMS_CMD, bag({})), call(tree.cmd, ok1({ gained: 1 })), call(GOLD_CMD, cur(400)), call(ITEMS_CMD, bag({ 통나무: 1 }))], [tree], { shop: emptyShop() });
+  eq([w.gold, w.items], [0, { 통나무: 1 }], '골드를 못 읽으면 골드는 안 셈(가방 차이는 그대로)');
+  w = workChange([call(GOLD_CMD, cur(1000)), call(tree.cmd, ok1({ gained: 1 })), call(GOLD_CMD, cur(1300))], [tree], { shop: emptyShop() });
+  eq([w.gold, w.items], [300, { 나무: 1 }], '가방 읽기가 없어도 골드는 셈');
 }
 
 // ---------- 13번: 미리 켜 둔 Claude에게 'mbny r1' 한 줄이 명령이라는 걸 밝힘 ----------

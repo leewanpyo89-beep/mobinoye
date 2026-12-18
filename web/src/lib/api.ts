@@ -129,6 +129,8 @@ export interface ItemDraft {
   town: string;
   place: string;
   trades: Trade[];
+  /** 'YYYY-MM-DD' 또는 ''(지움). 안 보내면 서버가 그대로 둠 */
+  opensOn?: string;
 }
 
 export function saveItem(conn: Conn, item: ItemDraft) {

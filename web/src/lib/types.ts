@@ -24,6 +24,8 @@ export interface Item {
   place: string;
   /** 교환·구매 정보 (트레이시·말콤·코너는 서버가 설정 값으로 계산하므로 빈 목록) */
   trades: Trade[];
+  /** 여는 날 'YYYY-MM-DD'(그 게임일 06:00부터). 그 전엔 흐리게 + 날짜, 세기에서 뺌. 빈칸이면 지금 열려 있음 */
+  opensOn?: string;
 }
 
 export interface TradeInput {

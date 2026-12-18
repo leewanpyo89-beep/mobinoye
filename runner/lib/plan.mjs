@@ -203,8 +203,19 @@ export function bagOfCall(call) {
   const b = unwrap(v);
   return Array.isArray(b) ? sumItems(b).bag : null;
 }
+/** 골드 읽기(get_currencies) 결과 하나 → 골드(못 읽으면 null). 채집 앞뒤 골드 차이(럭키 골드)에 씀 */
+export function goldOfCall(call) {
+  if (!call || call.exitCode !== 0 || isPopup(call.stdout)) return null;
+  const v = parseJson(call.stdout);
+  if (v === undefined) return null;
+  const b = unwrap(v);
+  const g = Array.isArray(b) ? b.find((e) => e && e.DisplayName === '골드') : null;
+  return g ? num(g.Amount) : null;
+}
 /** 가방 읽기 명령(묶음 끝 읽기와 같은 명령) */
 export const ITEMS_CMD = connectorCmd('get_items');
+/** 골드 읽기 명령(묶음 시작 읽기의 currencies와 같은 명령) */
+export const GOLD_CMD = connectorCmd('get_currencies');
 /** 지금 하는 행동 읽기(stop_action 결과를 못 알아봤을 때 확인용) */
 export const ACTIVITY_CMD = connectorCmd('get_activity');
 
@@ -247,15 +258,27 @@ export function activityStoppable(call) {
  * 채집 줄 바로 앞뒤에 가방 읽기를 끼운다(채집 작업분 = 앞뒤 가방 차이, 20번). 이어진 채집은 사이 읽기 하나를 같이 쓰고,
  * 바로 앞이 이미 가방 읽기면(가공 재료 확인의 '후' 등) 그걸 쓴다.
  */
-export function withBagReads(run, cmd = ITEMS_CMD) {
+export function withBagReads(run, cmd = ITEMS_CMD, goldCmd = GOLD_CMD) {
   const out = [];
   let k = 0;
+  let m = 0;
   const read = () => ({ key: 'read:items:g' + ++k, kind: 'read', name: '', how: '', text: '가방 읽기(채집 전후)', cmd });
+  const gold = () => ({ key: 'read:gold:g' + ++m, kind: 'read', name: '', how: '', text: '골드 읽기(채집 전후)', cmd: goldCmd });
   const isRead = (l) => !!l && l.kind === 'read' && l.cmd === cmd;
+  const isGold = (l) => !!goldCmd && !!l && l.kind === 'read' && l.cmd === goldCmd;
+  // 바로 앞에 붙어 있는 읽기(가방·골드) 중에 test에 맞는 게 있는지
+  const tailHas = (test) => {
+    for (let i = out.length - 1; i >= 0 && (isRead(out[i]) || isGold(out[i])); i--) if (test(out[i])) return true;
+    return false;
+  };
   for (const l of run || []) {
     if (l && l.kind === 'gather') {
-      if (!isRead(out[out.length - 1])) out.push(read());
-      out.push(l, read());
+      // 앞: 골드·가방(이미 붙어 있으면 그대로). 뒤: 골드 → 가방(가방이 끝이라 다음 가공 재료 확인의 앞 읽기로도 씀)
+      if (goldCmd && !tailHas(isGold)) out.push(gold());
+      if (!tailHas(isRead)) out.push(read());
+      out.push(l);
+      if (goldCmd) out.push(gold());
+      out.push(read());
     } else if (!(isRead(l) && isRead(out[out.length - 1]))) out.push(l); // 읽기 둘이 붙으면 하나로
   }
   return out;

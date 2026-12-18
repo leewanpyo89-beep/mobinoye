@@ -2,7 +2,7 @@ import { ChevronDown, ChevronRight } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useCollapse } from '../hooks/useCollapse';
 import { KEYS } from '../lib/storage';
-import { isDone, isPeriodOver, itemsOf, viewCheck } from '../lib/status';
+import { isDone, isPeriodOver, itemsOf, opensLabel, viewCheck } from '../lib/status';
 import { groupByTown } from '../lib/trades';
 import type { CheckOp, Cycle, Dashboard, Item } from '../lib/types';
 import { TaskRow } from './TaskRow';
@@ -22,9 +22,11 @@ export function TaskSection({
   footer?: ReactNode;
 }) {
   const items = itemsOf(data, cycle);
-  const doneCount = items.filter((i) => isDone(data, i, now)).length;
+  // 아직 안 열린 항목(여는 날 전)은 흐리게 보여 주기만 하고 세지 않음
+  const open = items.filter((i) => !opensLabel(data, i, now));
+  const doneCount = open.filter((i) => isDone(data, i, now)).length;
   const daily = cycle === '매일';
-  const allDone = items.length > 0 && doneCount === items.length;
+  const allDone = open.length > 0 && doneCount === open.length;
   const [collapsed, toggle] = useCollapse(daily ? KEYS.collapseDaily : KEYS.collapseWeekly, allDone);
   const title = daily ? '오늘의 노동' : '이번 주 노동';
   const groups = groupByTown(items);
@@ -42,7 +44,7 @@ export function TaskSection({
           <Chevron className="w-4 h-4 text-[#5C616B] -ml-1" />
           <span className="font-semibold text-[#EDEDEF]">{title}</span>
           <span className={`tabular-nums font-medium ${allDone || daily ? 'text-[#34D399]' : 'text-[#8A8F98]'}`}>
-            {doneCount}/{items.length}
+            {doneCount}/{open.length}
           </span>
         </span>
         <span className="text-[12.5px] text-[#5C616B]">{daily ? '매일 06:00 초기화' : '매주 월 06:00 초기화'}</span>
@@ -66,6 +68,7 @@ export function TaskSection({
                     item={item}
                     check={viewCheck(data, item, now)}
                     now={now}
+                    opens={opensLabel(data, item, now)}
                     prep={isPeriodOver(data, cycle, now) ? undefined : data.prep.items[item.id]}
                     onOp={onOp}
                   />

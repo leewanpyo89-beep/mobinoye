@@ -70,6 +70,8 @@ items.push(
   { id: 'i11', cycle: '매주', title: '앨빈 · 상급 목재 교환', desc: '야채볶음 2개 → 상급 목재 8개', kind: '직접', autoKey: '', order: 3, town: '두갈드아일', place: '벌목장', trades: [tr('야채볶음', 2)], deletedAt: null },
   { id: 'i12', cycle: '매주', title: '아그네스 · 산뜻 버섯 진액 구매', desc: '30개 · 개당 2,050골드', kind: '직접', autoKey: '', order: 4, town: '이멘마하', place: '힐러', trades: [{ options: [], gold: 61500, times: 1 }], deletedAt: null },
   { id: 'i13', cycle: '매주', title: '델렌 · 교환·구매', desc: '가든 샐러드 4개 → 특급 목재 2개 외', kind: '직접', autoKey: '', order: 5, town: '이멘마하', place: '잡화점', trades: [tr('가든 샐러드', 4), tr('호박 수프', 8), { options: [], gold: 35000, times: 7 }], deletedAt: null },
+  // 아직 안 열린 항목(여는 날 전: 흐리게 + 'M/D(요일)부터', 세기에서 뺌)
+  { id: 'i14', cycle: '매주', title: '크라테아 레이드', desc: '시즌3', kind: '직접', autoKey: '', order: 6, town: '', place: '', trades: [], opensOn: '2099-12-21', deletedAt: null },
 );
 items[1].town = '두갈드아일';
 items[1].place = '벌목 캠프';

@@ -198,6 +198,21 @@ export function itemsOf(d: Dashboard, cycle: Cycle): Item[] {
   return d.items.filter((i) => i.cycle === cycle).sort((a, b) => a.order - b.order);
 }
 
+/** 아직 안 열린 항목(여는 날 게임일 전)이면 '12/21(월)부터', 열렸으면 '' */
+export function opensLabel(d: Dashboard, item: Item, now: number): string {
+  const on = item.opensOn || '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(on)) return '';
+  if (currentDayKey(d, now) >= 'D' + on) return '';
+  const [y, m, day] = on.split('-').map(Number);
+  const wd = '일월화수목금토'[new Date(Date.UTC(y, m - 1, day)).getUTCDay()];
+  return `${m}/${day}(${wd})부터`;
+}
+
+/** 지금 열린 항목만(세기·배너용) */
+export function openItemsOf(d: Dashboard, cycle: Cycle, now: number): Item[] {
+  return itemsOf(d, cycle).filter((i) => !opensLabel(d, i, now));
+}
+
 export function isDone(d: Dashboard, item: Item, now: number): boolean {
   return effectiveStatus(viewCheck(d, item, now)) === '완료';
 }
@@ -241,7 +256,7 @@ export function pickBanner(d: Dashboard, now: number, doneDismissedKey: string |
   if (pc.connector === '로그아웃') return 'logout';
   if (pc.connector === '팝업') return 'popup';
 
-  const daily = itemsOf(d, '매일');
+  const daily = openItemsOf(d, '매일', now);
   const allDone = daily.length > 0 && daily.every((i) => isDone(d, i, now));
 
   const hour = kstWall(now).hour;

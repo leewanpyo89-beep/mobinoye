@@ -51,7 +51,8 @@
 Item = { id: string; title: string; desc: string; cycle: Cycle; kind: Kind; autoKey: string; order: number;
          town: string;                            // NPC가 있는 마을(빈칸 가능). 화면은 마을별로 묶음
          place: string;                           // 마을 안 장소(대장간·잡화점 등, 빈칸 가능, 20자)
-         trades: Trade[] }                        // 교환·구매 정보(트레이시·말콤·코너는 빈 목록: 설정 값으로 계산)
+         trades: Trade[];                         // 교환·구매 정보(트레이시·말콤·코너는 빈 목록: 설정 값으로 계산)
+         opensOn: string }                        // 여는 날 'YYYY-MM-DD'(그 게임일 06:00부터) 또는 ''. 그 전엔 화면이 흐리게 + 'M/D(요일)부터', 완료 세기·배너에서 뺌(12-18 시즌3)
 Trade = { options: { name: string; qty: number }[][];   // 대신 낼 수 있는 재료 묶음('또는'), 비어 있으면 골드만
           gold: number|null;                     // 1회 골드(0 없음, null 가격 모름)
           times: number }                        // 기간(하루·한 주)당 횟수
@@ -159,7 +160,7 @@ Prep = {
 |---|---|---|---|
 | `dashboard` | – | `Dashboard` 필드 전부 | 시트는 읽기만. 캐시에 2분짜리 '앱 열림' 표시(아래 `runnerPoll`의 `appActive`) |
 | `check` | `itemId`, `periodKey`, `op` | `{ check: CheckState }` | 아래 표 |
-| `itemSave` | `item: { id?, title, desc, cycle, kind, autoKey, town?, place?, trades? }` | `{ item }` | id 없으면 새로 만듦(그 주기 맨 끝). 있으면 고침: 주기가 같으면 순서 유지, 주기가 바뀌면 새 주기 맨 끝 |
+| `itemSave` | `item: { id?, title, desc, cycle, kind, autoKey, town?, place?, trades?, opensOn? }` | `{ item }` | `opensOn`은 `YYYY-MM-DD`(있는 날짜) 또는 빈 글(지움), 안 보내면 그대로. id 없으면 새로 만듦(그 주기 맨 끝). 있으면 고침: 주기가 같으면 순서 유지, 주기가 바뀌면 새 주기 맨 끝 |
 | `itemDelete` | `id` | `{}` | 삭제됨 칸에 시각 기록(되돌리기 가능) |
 | `itemRestore` | `id` | `{ item }` | 삭제됨 칸 비움 |
 | `itemReorder` | `cycle`, `ids: string[]` | `{}` | ids 순서대로 order 0,1,2… 다시 매김. 목록에 없는 항목은 뒤로 |
@@ -191,7 +192,7 @@ Prep = {
 | `runnerProgress` | `id`, `progress`(60자), `labor?`, `planNow?`, `planNext?` | `{ command }` | 진행 중인 지시와 PC상태의 진행도. 노동은 상태가 바뀔 때(묶음 시작·줄마다·쉼·팝업 대기) `labor`·`planNow`·`planNext`도 같이 보냄(보낸 것만 바꿈, `runnerSync`와 같은 칸) |
 | `runnerResult` | `id`, `status`(`완료`\|`실패`), `result`(500자), `rollCall?` | `{ command, applied }` | `진행`인 지시만 끝냄. 점호 자료가 있으면 지시가 없어도 반영(아래). 마지막점호(시도)·마지막점호성공(읽은 시각) 기록 |
 | `runnerEnqueueAuto` | `id` | `{ command, added }` | 출처 `자동` 점호 넣기. 점호가 `대기`·`진행` 중이면 안 넣음(실행기가 1시간마다·05:40) |
-| `runnerWork` | `id`, `kind`, `startedAt`, `endedAt`, 그리고 `change` (`{ items: {이름: 변화}, gold }`) 또는 `before`·`after` (`{ items: {이름: 개수}, gold }`), `cur?` (`{ items, gold }`), `missions?` (`{ daily, weekly, growth }`, 점호와 같은 모양, 못 읽은 건 null) | `{ recorded, delta, judged }` | 실행기가 한 채집·가공·제작의 재료 변화를 기준값 탭 `작업` 줄로 남김. 노동은 `change`(실행기 명령이 바꾼 양: 가공 넣기 재료, 받기·제작 결과, 제작 재료, 채집 바로 앞뒤 가방 차이 중 늘어난 것(같은 자리에서 같이 나오는 것 포함, 앞뒤 읽기가 없으면 그 이름의 `gained`), 골드 cost)를 보내 쉬는 시간·팝업 대기에 직접 한 교환·구매가 섞이지 않게 한다. 명령창 채집·수거는 `before`·`after` 차이(한쪽이라도 못 읽으면 안 남김). 판정할 네 재료의 변화가 0이면 안 남김. 판정에서 이 변화를 뺀다. `cur`(묶음 끝 재료)·`missions`가 있으면 점호를 기다리지 않고 그걸로 바로 판정(`judged`: 바꾼 자동 칸 수) |
+| `runnerWork` | `id`, `kind`, `startedAt`, `endedAt`, 그리고 `change` (`{ items: {이름: 변화}, gold }`) 또는 `before`·`after` (`{ items: {이름: 개수}, gold }`), `cur?` (`{ items, gold }`), `missions?` (`{ daily, weekly, growth }`, 점호와 같은 모양, 못 읽은 건 null) | `{ recorded, delta, judged }` | 실행기가 한 채집·가공·제작의 재료 변화를 기준값 탭 `작업` 줄로 남김. 노동은 `change`(실행기 명령이 바꾼 양: 가공 넣기 재료, 받기·제작 결과, 제작 재료, 채집 바로 앞뒤 가방 차이 중 늘어난 것(같은 자리에서 같이 나오는 것·럭키 채집 덤 포함, 앞뒤 읽기가 없으면 그 이름의 `gained`), 채집 바로 앞뒤 골드 읽기 차이 중 늘어난 것(럭키 골드, 12-18), 골드 cost)를 보내 쉬는 시간·팝업 대기에 직접 한 교환·구매가 섞이지 않게 한다. 명령창 채집·수거는 `before`·`after` 차이(한쪽이라도 못 읽으면 안 남김). 판정할 네 재료의 변화가 0이면 안 남김. 판정에서 이 변화를 뺀다. `cur`(묶음 끝 재료)·`missions`가 있으면 점호를 기다리지 않고 그걸로 바로 판정(`judged`: 바꾼 자동 칸 수) |
 | `runnerMemo` | `id`, `memos: string[]`(10개, 각 200자) | `{ added }` | 노동·명령창 중 Claude가 쓴 `메모:` 줄을 메모 탭에 쌓음(같은 내용은 한 번). 사용 칸은 사용자가 CLAUDE.md에 합친 뒤 날짜를 적는 칸 |
 | `runnerWorkshop` | `rows?: {kind, name, value}[]`(60줄, 이름 60자·값 200자), `want?: boolean` | `{ saved, rows: {kind, name, value, at}[]\|null }` | 공방표 탭에 실행기가 배운 가공 정보를 적음. `kind`는 `가공 재료`·`가공 시설`·`가공 시간`·`시설 칸`, 같은 종류·이름이면 값을 고침(같은 값은 안 씀, 탭은 400줄까지). `want`면 표 전체를 돌려줌(실행기가 처음 켜질 때 비어 있는 것만 채움). 값은 사람이 읽는 글: `철괴 3 + 숯 1 → 3개 · 가방 차이로 확인`, `금속 가공 시설`, `9000초 (2시간 30분)`, `8칸`. 같은 이름 가공이 여럿이면 가공 재료 값 끝에 ` · 같은 이름 2개(됨 ×3 / 시설 레벨 부족 ×50) · 이름으로 넣으니 통나무 −10`처럼 덧붙임 |
 
@@ -252,7 +253,7 @@ RollCall = {
 
 | 탭 | 머리글 |
 |---|---|
-| 항목 | id, 제목, 설명, 주기, 구분, 자동키, 순서, 삭제됨, 마을, 교환(Trade[] JSON), 장소 |
+| 항목 | id, 제목, 설명, 주기, 구분, 자동키, 순서, 삭제됨, 마을, 교환(Trade[] JSON), 장소, 여는 날(YYYY-MM-DD, 잘못 쓰면 빈칸으로 봄) |
 | 체크 | 항목id, 기간키, 자동상태, 자동진행도, 자동메모, 자동시각, 직접상태, 직접시각 |
 | PC상태 | 키, 값 (키: 마지막보고, 게임실행, 커넥터상태, 현재작업id, 진행도, 마지막점호, 마지막점호성공, 감독관확인까지분, 실행기시작, 실행기id, 마지막오류, 직접요리, 지금할일, 다음할일, 막힌일, 사다주세요, 샀어요, 공방, 노동상태) |
 | 명령 | id, 내용, 종류, 출처, 상태, 결과, 진행도, 만든시각, 시작시각, 끝난시각 |

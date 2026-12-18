@@ -10,6 +10,27 @@ var ITEM_DESC_MAX_ = 200;
 var ITEM_TOWN_MAX_ = 20;
 var ITEM_PLACE_MAX_ = 20;
 
+/** 여는 날 글('2026-12-21') → 그대로, 아니면 ''(시트에서 잘못 고쳤으면 열린 것으로 봄) */
+function opensOnText_(v) {
+  var s = String(v === undefined || v === null ? '' : v).trim();
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) && isRealDate_(s) ? s : '';
+}
+
+function isRealDate_(s) {
+  var p = s.split('-').map(Number);
+  var d = new Date(Date.UTC(p[0], p[1] - 1, p[2]));
+  return d.getUTCFullYear() === p[0] && d.getUTCMonth() === p[1] - 1 && d.getUTCDate() === p[2];
+}
+
+/** itemSave의 opensOn: '' 또는 'YYYY-MM-DD'(있는 날짜) */
+function opensOnArg_(v) {
+  if (v === null || v === '') return '';
+  if (typeof v !== 'string') throw badRequest_('여는 날은 2026-12-21처럼 써 주세요.');
+  var s = opensOnText_(v);
+  if (!s && v.trim() !== '') throw badRequest_('여는 날은 2026-12-21처럼 써 주세요.');
+  return s;
+}
+
 /** 시트 줄 → Item */
 function itemFromRow_(t, r) {
   var orderText = get_(t, r, '순서');
@@ -24,7 +45,9 @@ function itemFromRow_(t, r) {
     order: numOr_(orderText, 1000000 + r.row),
     town: get_(t, r, '마을').trim(),
     place: get_(t, r, '장소').trim(),
-    trades: tradesFromText_(get_(t, r, '교환'))
+    trades: tradesFromText_(get_(t, r, '교환')),
+    // 이 게임일(06:00 초기화 기준)부터 함. 그 전엔 화면에서 흐리게 + 날짜, 세기에서 뺌. 빈칸이면 지금 열려 있음
+    opensOn: opensOnText_(get_(t, r, '여는 날'))
   };
 }
 
@@ -95,6 +118,8 @@ function itemSave_(b) {
   var keepTown = input.town === undefined;
   var keepPlace = input.place === undefined;
   var keepTrades = input.trades === undefined;
+  var keepOpens = input.opensOn === undefined;
+  var opensOn = keepOpens ? '' : opensOnArg_(input.opensOn);
   var town = keepTown ? '' : textArg_(input.town, '마을', ITEM_TOWN_MAX_);
   var place = keepPlace ? '' : textArg_(input.place, '장소', ITEM_PLACE_MAX_);
   // 트레이시·말콤·코너는 설정의 물물교환 값을 쓰므로 교환 칸을 비운다
@@ -108,7 +133,8 @@ function itemSave_(b) {
   if (isNew) {
     r = appendRows_(t, [{
       'id': Utilities.getUuid(), '제목': title, '설명': desc, '주기': cycle, '구분': kind,
-      '자동키': autoKey, '순서': nextOrder_(t, cycle, ''), '삭제됨': '', '마을': town, '교환': tradesText, '장소': place
+      '자동키': autoKey, '순서': nextOrder_(t, cycle, ''), '삭제됨': '', '마을': town, '교환': tradesText, '장소': place,
+      '여는 날': opensOn
     }])[0];
   } else {
     var id = idArg_(input.id, 'id');
@@ -120,6 +146,7 @@ function itemSave_(b) {
     if (!keepTown) fields['마을'] = town;
     if (!keepPlace) fields['장소'] = place;
     if (!keepTrades) fields['교환'] = tradesText;
+    if (!keepOpens) fields['여는 날'] = opensOn;
     set_(t, r, fields);
     writeRow_(t, r);
   }

@@ -1286,7 +1286,8 @@ async function laborBatch(settings, gameRunning) {
   labor.batch++;
   const n = labor.batch;
   const gReads = run.filter((l) => l.kind === 'read' && String(l.key).startsWith('read:items:g')).length;
-  log(`${mode === '준비' ? '교환 준비' : night ? '야근' : '노동'} 묶음 ${n}: ${run.filter((l) => !String(l.key).startsWith('read:items:g')).map((l) => l.text).join(' / ')}${gReads ? ` (채집 앞뒤 가방 읽기 ${gReads}번)` : ''}`);
+  const goldReads = run.filter((l) => l.kind === 'read' && String(l.key).startsWith('read:gold:g')).length;
+  log(`${mode === '준비' ? '교환 준비' : night ? '야근' : '노동'} 묶음 ${n}: ${run.filter((l) => !/^read:(items|gold):g/.test(String(l.key))).map((l) => l.text).join(' / ')}${gReads ? ` (채집 앞뒤 가방 읽기 ${gReads}번${goldReads ? ` · 골드 ${goldReads}번` : ''})` : ''}`);
   if (night) log(`  야근: 시설마다 기상 ${hhmm(plan.wakeAt)}까지 끝나는 긴 가공만`);
   else if (visit.group.length) {
     log(visit.due

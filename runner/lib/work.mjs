@@ -6,8 +6,8 @@
 //  - 제작·요리: rewards(없으면 이름 × 만드는 수) − 레시피 재료 × craftCount
 //  - 채집: 채집 바로 앞뒤 가방 읽기의 차이 중 늘어난 것 전부(같은 자리에서 같이 나오는 것까지, 20번).
 //    앞뒤 읽기가 없으면(퇴근으로 끊김 등) 캔 개수(gained, 그 이름만).
-//  - 골드: 결과의 cost가 골드면 그만큼 뺌
-import { ITEMS_CMD, bagOfCall, classifyCall, gainedOf } from './plan.mjs';
+//  - 골드: 결과의 cost가 골드면 그만큼 뺌. 채집은 바로 앞뒤 골드 읽기 차이 중 늘어난 것(시즌3 럭키 골드, 12-18)
+import { GOLD_CMD, ITEMS_CMD, bagOfCall, classifyCall, gainedOf, goldOfCall } from './plan.mjs';
 import { alterKnown } from './workshop.mjs';
 
 function parseJson(s) {
@@ -74,14 +74,29 @@ export function workChange(calls, lines, { shop, craft = {} } = {}) {
     if (items[name] === 0) delete items[name];
   };
   const list = calls || [];
-  const bagAt = (j) => (j >= 0 && list[j] && !list[j].denied && list[j].command === ITEMS_CMD ? bagOfCall(list[j]) : null);
+  const isReadCall = (c) => !!c && !c.denied && (c.command === ITEMS_CMD || c.command === GOLD_CMD);
+  /** 채집 호출 바로 앞(step −1)·뒤(+1)에 붙은 읽기들에서 가장 가까운 가방·골드 */
+  const near = (idx, step) => {
+    let bag = null;
+    let gold = null;
+    for (let j = idx + step; j >= 0 && j < list.length && isReadCall(list[j]); j += step) {
+      // 사이에 읽기만 있으니 못 읽은 게 있으면 그 옆 읽기를 씀
+      if (list[j].command === ITEMS_CMD) bag = bag || bagOfCall(list[j]);
+      else gold = gold ?? goldOfCall(list[j]);
+    }
+    return { bag, gold };
+  };
   list.forEach((call, idx) => {
     const line = call && !call.denied ? byCmd.get(call.command) : null;
     if (!line || !['gather', 'alter', 'collect', 'craft'].includes(line.kind)) return;
     if (line.kind === 'gather') {
+      const pre = near(idx, -1);
+      const post = near(idx, 1);
+      // 럭키 골드: 바로 앞뒤 골드 차이 중 늘어난 것(채집 중에 직접 쓴 골드는 안 셈)
+      if (pre.gold !== null && post.gold !== null && post.gold > pre.gold) gold += post.gold - pre.gold;
       // 캔 만큼은 결과가 어떻든 가방에 들어감(멈춤·9분 한도·넘어짐 포함): 바로 앞뒤 가방 차이 중 늘어난 것
-      const before = bagAt(idx - 1);
-      const after = before ? bagAt(idx + 1) : null;
+      const before = pre.bag;
+      const after = before ? post.bag : null;
       if (before && after) {
         for (const [n, v] of Object.entries(after)) if (v > (before[n] || 0)) add(n, v - (before[n] || 0));
         return;
