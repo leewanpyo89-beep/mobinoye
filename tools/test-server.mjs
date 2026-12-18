@@ -439,7 +439,7 @@ test('setup: 탭 9개·머리글·처음 항목 9개, 두 번 실행해도 그�
   const first = s.setup();
   eq(first.renamedFirstSheet, true);
   eq(first.itemsSeeded, 9);
-  eq(first.settingsAdded, 33);
+  eq(first.settingsAdded, 34);
   eq(first.pcKeysAdded, 19);
   eq(first.tokenSet, true);
   const names = s.state.ss.getSheets().map((x) => x.getName());
@@ -466,7 +466,7 @@ test('setup: 탭 9개·머리글·처음 항목 9개, 두 번 실행해도 그�
     'shop:connor_fineplus', '', 'mission:weekly', 'growth:abyss', 'growth:raid']);
   eq(items[5]['구분'], '직접');
   eq(new Set(items.map((r) => r.id)).size, 9);
-  eq(s.rows('설정').length, 33);
+  eq(s.rows('설정').length, 34);
   ok(s.rows('설정').every((r) => r['설명']), '설정 설명');
   eq(s.rows('설정').find((r) => r['키'] === 'popupLimitMin')['값'], '60');
   eq(s.rows('PC상태').map((r) => r['키']), ['마지막보고', '게임실행', '커넥터상태', '현재작업id', '진행도', '마지막점호',
@@ -478,7 +478,7 @@ test('setup: 탭 9개·머리글·처음 항목 9개, 두 번 실행해도 그�
   eq(second, { tabsCreated: [], renamedFirstSheet: false, itemsSeeded: 0, settingsAdded: 0, pcKeysAdded: 0, tokenSet: true });
   eq(s.state.ss.getSheets().length, 9);
   eq(s.rows('항목').length, 9);
-  eq(s.rows('설정').length, 33);
+  eq(s.rows('설정').length, 34);
   eq(s.rows('PC상태').length, 19);
   eq(s.headers('항목').length, 12);
 
@@ -536,7 +536,9 @@ test('dashboard: 모양과 기본값', () => {
     malcolmGold: 7500, connorQty: 30, connorGold: 18000, goldTolerance: 5000, nameLogs: '통나무', nameHide: '생가죽',
     nameFineHide: '상급 생가죽', nameFineHidePlus: '상급 생가죽+', modelRollCall: 'haiku', modelCollect: 'haiku',
     modelLabor: 'haiku', modelChat: 'sonnet', laborBlockHours: 3, laborLevelKeep: 20, laborBagMax: 85, laborLevelGather: 30, laborUnitMin: 20, laborFishMin: 10, laborLevelFirst: '중갑 제작, 경갑 제작',
-    laborRecipes: [], laborBase: [], laborLate: [], laborLevel: [], buyShops: [],
+    laborRecipes: [], laborBase: [], laborLate: [], laborLevel: [],
+    laborTargets: [{ name: '최상급 치명타 비약', keep: 15 }, { name: '상급 산성 마법 유탄', keep: 15 }, { name: '파이크퍼치 필레 리소토', keep: 5 }],
+    buyShops: [],
   });
 });
 
@@ -930,7 +932,7 @@ test('settingsSave: 아는 키만, 숫자 변환, https만', () => {
   ok(!('hacker' in r));
   ok(!s.rows('설정').some((x) => x['키'] === 'hacker'), '모르는 키는 시트에도 안 씀');
   eq(s.rows('설정').find((x) => x['키'] === 'popupLimitMin')['값'], '40', '시트에는 글자로');
-  eq(s.rows('설정').length, 33);
+  eq(s.rows('설정').length, 34);
   eq(good(s.api('dashboard')).settings.popupLimitMin, 40);
   // 레벨업 먼저 할 스킬: 글자 그대로, 빈 글은 안 됨('없음'으로 끔)
   eq(good(s.api('settingsSave', { settings: { laborLevelFirst: '경갑 제작' } })).settings.laborLevelFirst, '경갑 제작');
@@ -1017,6 +1019,17 @@ test('settingsSave: 노동 기준 목록(제작표·기본 재료·후반 재료
   eq(good(s.api('dashboard')).settings.laborLate, []);
 });
 
+test('settingsSave: 목표(계속 만들 것)·유지 수', () => {
+  const s = ready();
+  const r = good(s.api('settingsSave', { settings: { laborTargets: [{ name: ' 리소토 ', keep: '7' }, { name: '비약', keep: 0 }] } })).settings;
+  eq(r.laborTargets, [{ name: '리소토', keep: 7 }, { name: '비약', keep: 0 }], '0이면 안 만듦');
+  eq(good(s.api('dashboard')).settings.laborTargets, r.laborTargets, '시트에서 다시 읽어도 같음');
+  eq(s.api('settingsSave', { settings: { laborTargets: [{ name: 'a', keep: 1 }, { name: 'a', keep: 2 }] } }).message, '목표(계속 만들 것) 2번째 줄: a이(가) 두 번 있어요.');
+  eq(s.api('settingsSave', { settings: { laborTargets: [{ name: 'a', keep: -1 }] } }).message, '목표(계속 만들 것) 1번째 줄 유지 수은(는) 0~100000 사이 정수예요.');
+  err(s.api('settingsSave', { settings: { laborTargets: Array.from({ length: 11 }, (_, i) => ({ name: 'x' + i, keep: 1 })) } }), 'bad_request');
+  eq(good(s.api('settingsSave', { settings: { laborTargets: [] } })).settings.laborTargets, [], '비우면 목표 없음');
+});
+
 test('settingsSave: 오류 안내는 한국어 이름으로(영어 키 없음), 상한도 검사', () => {
   const s = ready();
   const defs = JSON.parse(JSON.stringify(s.ctx.settingDefs_()));
@@ -1052,6 +1065,7 @@ test('settingsSave: 오류 안내는 한국어 이름으로(영어 키 없음), 
       bad([{ name: '' }], '이름 빈 값');
       bad(Array.from({ length: d.max + 1 }, () => ({})), '너무 많음');
       good(s.api('settingsSave', { settings: { [d.key]: [] } }));
+      good(s.api('settingsSave', { settings: { [d.key]: d.def } }));
     } else {
       bad('', '빈 값');
       bad('   ', '공백뿐');
@@ -1896,7 +1910,7 @@ test('runnerSync: 점호·노동·교환 준비에 준비물을 주고, 퇴근�
   addCmd(s, 'cmd-roll-01', '점호');
   let r = sync(s, true);
   eq(r.prep.names, ['통나무', '야채볶음']);
-  eq(r.prep.need, [{ name: '통나무', need: 110 }, { name: '야채볶음', need: 2 }]);
+  eq(r.prep.need, [{ name: '통나무', need: 110 }, { name: '야채볶음', need: 2, weekly: 2 }], '매주 항목(앨빈) 몫은 weekly');
   eq(r.prep.week, [{ name: '통나무', need: 110 + 110 * 5 }, { name: '야채볶음', need: 2 }], '이번 주: 일일 교환은 남은 날 수(수~일 5일)만큼 더');
   result(s, 'cmd-roll-01', null);
   addCmd(s, 'cmd-collect-1', '수거');

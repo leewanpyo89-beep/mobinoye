@@ -88,7 +88,7 @@ function remainingTimes_(item, trade, check) {
  * extraDays: 오늘 다음 날부터 주간 초기화까지 남은 날 수(일일 교환의 이번 주 필요 수용, 없으면 0)
  * 돌려줌: { rows: [{ name, need, bag, short, manualCook }], gold: { need, have, unknown },
  *          items: { 항목id: { ready: true|false|null, short: [{ name, qty }], goldShort, goldUnknown } }, names: [...],
- *          week: [{ name, need }] }
+ *          week: [{ name, need }], weekly: { 이름: need 중 매주 항목 몫 } }
  */
 function computePrep_(items, checks, s, bag, gold, manualCook, extraDays) {
   var days = typeof extraDays === 'number' && extraDays > 0 ? Math.floor(extraDays) : 0;
@@ -96,6 +96,7 @@ function computePrep_(items, checks, s, bag, gold, manualCook, extraDays) {
   var weekOrder = [];
   var stock = {};
   var need = {};
+  var needWeekly = {};
   var order = [];
   var names = [];
   var seenName = {};
@@ -159,6 +160,7 @@ function computePrep_(items, checks, s, bag, gold, manualCook, extraDays) {
         var q = inp.qty * n;
         if (!hasOwn_(need, inp.name)) { need[inp.name] = 0; order.push(inp.name); }
         need[inp.name] += q;
+        if (it.cycle === '매주') needWeekly[inp.name] = (needWeekly[inp.name] || 0) + q;
         var have = avail(inp.name);
         var use = Math.min(have, q);
         stock[inp.name] = have - use;
@@ -187,7 +189,8 @@ function computePrep_(items, checks, s, bag, gold, manualCook, extraDays) {
     gold: { need: goldNeed, have: typeof gold === 'number' ? gold : null, unknown: goldUnknown },
     items: perItem,
     names: names,
-    week: weekOrder.map(function (name) { return { name: name, need: weekNeed[name] }; })
+    week: weekOrder.map(function (name) { return { name: name, need: weekNeed[name] }; }),
+    weekly: needWeekly
   };
 }
 

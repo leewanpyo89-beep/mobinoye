@@ -42,6 +42,7 @@ function settingDefs_() {
     { key: 'laborBase', type: 'json', def: [], max: 40, label: '기본 재료 보유량', desc: '노동: 기본 재료 최소·최대 보유량 (JSON)' },
     { key: 'laborLate', type: 'json', def: [], max: 60, label: '후반 재료 목표', desc: '노동: 후반 재료(가공품) 목표 수량 (JSON)' },
     { key: 'laborLevel', type: 'json', def: [], max: 40, label: '레벨업 표', desc: '노동: 생활 스킬별 레벨업 작업 (JSON)' },
+    { key: 'laborTargets', type: 'json', def: [{ name: '최상급 치명타 비약', keep: 15 }, { name: '상급 산성 마법 유탄', keep: 15 }, { name: '파이크퍼치 필레 리소토', keep: 5 }], max: 10, label: '목표(계속 만들 것)', desc: '노동: 계속 만들 목표 물품과 가방에 둘 개수(유지 수, 0이면 안 만듦) (JSON)' },
     { key: 'buyShops', type: 'json', def: [], max: 40, label: '사다 주세요 상점표', desc: '사다 주세요: 재료별 상점·가격(골드) (JSON)' }
   ];
 }
@@ -88,6 +89,8 @@ function cleanLaborList_(d, v) {
       row = { name: name, min: min, max: max };
     } else if (d.key === 'laborLate') {
       row = { name: name, target: laborInt_(r.target, 1, 100000, at + ' 목표') };
+    } else if (d.key === 'laborTargets') {
+      row = { name: name, keep: laborInt_(r.keep, 0, 100000, at + ' 유지 수') };
     } else if (d.key === 'buyShops') {
       var shop = r.shop === undefined || r.shop === null ? '' : laborShop_(r.shop, at);
       var price = r.price === undefined || r.price === null || r.price === '' ? null : laborInt_(r.price, 0, 1000000000, at + ' 가격');

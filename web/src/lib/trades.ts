@@ -34,6 +34,7 @@ export function normalizeDashboard(d: Dashboard): Dashboard {
     laborBase: arr(d.settings?.laborBase),
     laborLate: arr(d.settings?.laborLate),
     laborLevel: arr(d.settings?.laborLevel),
+    laborTargets: arr(d.settings?.laborTargets),
     buyShops: arr(d.settings?.buyShops),
   };
   const materials = d.materials ? { ...d.materials, bagItems: d.materials.bagItems ?? null } : null;

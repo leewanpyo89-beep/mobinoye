@@ -214,8 +214,10 @@ export interface Settings {
   laborBase: LaborBase[];
   /** 후반 재료 목표 수량 */
   laborLate: LaborLate[];
-  /** 생활 스킬별 레벨업 작업 */
+  /** 생활 스킬별 레벨업 작업(실행기는 제작 스킬 6개 줄만 씀) */
   laborLevel: LaborLevel[];
+  /** 목표(계속 만들 것): 물품과 가방에 둘 개수(유지 수) */
+  laborTargets: LaborTarget[];
   /** 사다 주세요 상점표 */
   buyShops: BuyShop[];
 }
@@ -240,6 +242,11 @@ export interface LaborBase {
 export interface LaborLate {
   name: string;
   target: number;
+}
+/** 목표 한 줄: 계속 만들 물품과 유지 수(가방에 이보다 적으면 만듦, 0이면 안 만듦) */
+export interface LaborTarget {
+  name: string;
+  keep: number;
 }
 export interface LaborLevel {
   skill: string;

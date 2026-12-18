@@ -14,14 +14,15 @@ import { ALIAS_RE, BUNDLE_LIMIT, aliasCalls, aliasOf, exactPrompt, exactSpec, gu
 import { resultIsError } from '../runner/lib/claude.mjs';
 import {
   alterKnown, cleanShop, durText, emptyShop, estimateSec, gradeOf, facilityTimes, fillShop, hm, learnDiff, learnFull, learnRead, levelFacsOf, markLevelFacs, shopFromRows, shopRows, visitPlan, workshopRows,
-  alterRank, pickAlter, sameSig, sameText,
+  alterRank, pickAlter, nameAlter, sameSig, sameText,
 } from '../runner/lib/workshop.mjs';
 import { toastDue, toastForAlterBlock, toastForFall, toastForBag, toastForConnector, toastForResult, toastForTool } from '../runner/lib/toast.mjs';
 import { goldCost, nightLeft, rewardItems, workChange } from '../runner/lib/work.mjs';
 import {
   DEFAULT_LEVEL, blockText, buildPlan, classifyCall, completedPicks, connectorCmd, defaultBase, defaultLate, execLines, matchCalls,
   parseRead, planReadCommands, planText, readTargets, recipeLookupCommands, recipesFromLookup, retryFirst, skillOrder, snapshotOf,
-  actionCleared, gainedOf, levelFirst, messageOf, usageOf, buyList, keepBuy, refreshBuyBag, BUY_KEEP_MS, isFood, bagOfCall, ITEMS_CMD, STEP, toolNameOf, stoppedBy, gatherTarget, gatherDueAt, LATE_FILL_GATHER, restReason, rawOf, learnGatherRate, weekEndsAt, nextKstAt,
+  stopAgain, fishingAfter, STOP_LEAD_S, STOP_RETRY_MAX, GATHER_SLACK_NEG, targetsOf, TARGET_AHEAD, SCRAP_LOW,
+  actionCleared, gainedOf, levelFirst, messageOf, usageOf, buyList, keepBuy, refreshBuyBag, BUY_KEEP_MS, isFood, bagOfCall, ITEMS_CMD, STEP, toolNameOf, stoppedBy, gatherTarget, gatherDueAt, restReason, rawOf, learnGatherRate, weekEndsAt, nextKstAt,
   FAC_BLOCK_MS, blockFor, withBagReads, stopOutcome, activityStoppable, ACTIVITY_CMD, GOLD_CMD, goldOfCall,
   fallBlock, FALL_REST_MS, FALL_DAY_MAX, GATHER_SLACK_MAX, fishWaitUntil, MIN_GATHER_MS,
 } from '../runner/lib/plan.mjs';
@@ -346,9 +347,9 @@ const cook = plan2.lines.find((l) => l.key === 'craft:야채볶음');
 eq(cook.text, '야채볶음 2개 요리');
 eq(cook.step, 3);
 eq(JSON.parse(dec(cook.cmd)), { displayName: '야채볶음', craftCount: 2 });
-// 레벨업 요리는 교환 몫(감자 16·양파 6)을 뺀 나머지로: 감자 30-16=14 → 1번만 가능한데 표는 2번 → 감자 채집
-eq(plan2.lines.filter((l) => l.key === 'craft:야채볶음').length, 1, '교환용 몫은 레벨업에 안 씀');
-ok(plan2.lines.some((l) => l.key === 'gather:감자' && l.step === 4), '④ 레벨업 재료 부족 → 채집');
+// 요리는 레벨업 안 함(12-18: 레벨업은 제작 스킬 6개만, 요리·물약은 목표로 오름) → 야채볶음은 교환 몫 한 줄만
+eq(plan2.lines.filter((l) => l.key === 'craft:야채볶음').length, 1, '교환 요리 한 줄');
+ok(!plan2.lines.some((l) => l.step === 4 && l.skill === '요리'), '요리 레벨업 줄 없음');
 
 // 레벨업 규칙: 먼저 할 스킬(기본 중갑·경갑) → 레벨 낮은 순. 재료가 없으면 넘어가지 않고 재료부터(교환용 몫은 따로 더 만듦).
 // 같은 레벨업 제작은 연달아 3번까지. 레벨업 줄에는 '(레벨업: 스킬 LvN)', 그 재료 줄에는 '(레벨업 재료: 스킬)'
@@ -368,7 +369,8 @@ eq(skillOrder([{ name: '중갑 제작', level: 50, ratio: null }, ...SK.slice(0,
   eq(skillOrder(lv, []).map((x) => x.name), ['요리', '약초 채집'], '31~39레벨도 레벨업 순서에 들어감');
 }
 const tgL = readTargets(ST, [], SK);
-ok(tgL.craftNames.includes('사슬 갑옷 장갑S') && tgL.craftNames.includes('가죽 갑옷 장갑S') && tgL.craftNames.includes('야채볶음'), '먼저 할 스킬 레시피는 늘 봄');
+ok(tgL.craftNames.includes('사슬 갑옷 장갑S') && tgL.craftNames.includes('가죽 갑옷 장갑S'), '먼저 할 스킬 레시피는 늘 봄');
+ok(!tgL.craftNames.includes('야채볶음'), '요리는 레벨업 안 함(12-18: 제작 스킬 6개만)이라 레벨업 표 요리는 안 찾음');
 const ARMOR = { name: '사슬 갑옷 장갑S', variant: null, ok: false, reason: 'not_enough_ingredient', makes: 1, inputs: [{ name: '합금강괴', qty: 2 }, { name: '가죽', qty: 1 }] };
 const rdL = {
   ...rd2, skills: SK, completed: [], missions: [],
@@ -393,12 +395,12 @@ const pL2 = buildPlan({ read: { ...rdL, bag: bagOk }, settings: ST, need: [], ga
 const armor = pL2.lines.find((l) => l.key === 'craft:사슬 갑옷 장갑S');
 eq(armor.text, '사슬 갑옷 장갑S 3개 제작 (레벨업: 중갑 제작 Lv10)');
 eq([armor.levelUp, armor.step], [true, 4]);
-// 같은 레벨업 제작을 연달아 3번 했으면 다음 스킬(경갑은 레시피를 몰라서 못 함 → 요리)
+// 같은 레벨업 제작을 연달아 3번 했으면 다음 스킬(경갑은 레시피를 몰라서 못 함, 요리는 레벨업 안 함 → 이번엔 쉼)
 const A3 = ['craft:사슬 갑옷 장갑S', 'craft:사슬 갑옷 장갑S', 'craft:사슬 갑옷 장갑S'];
 const pL3 = buildPlan({ read: { ...rdL, bag: bagOk }, settings: ST, need: [], gatherable: rd.gather, now: 1000, levelLog: A3 });
 ok(!pL3.lines.some((l) => l.key === 'craft:사슬 갑옷 장갑S'), '같은 레벨업 제작은 연달아 3번까지');
-eq(pL3.lines.find((l) => l.levelUp).text, '야채볶음 2개 요리 (레벨업: 요리 Lv3)', '요리 줄에도 이유');
-eq(pL3.levelSkipped, false);
+ok(!pL3.lines.some((l) => l.levelUp), '요리 레벨업 줄 없음(제작 스킬 6개만)');
+eq(pL3.levelSkipped, true);
 eq(pL3.levelWhy, ['중갑 제작(사슬 갑옷 장갑S): 연달아 3번 해서 이번엔 다른 스킬', '경갑 제작(가죽 갑옷 장갑S): 가죽 갑옷 장갑S: 재료를 몰라요(제작표)'], '못 한 이유를 기록');
 const pL6 = buildPlan({ read: { ...rdL, bag: bagOk }, settings: ST, need: [], now: 1000, blocked: { 'craft:사슬 갑옷 장갑S': { until: 2000 } } });
 eq(pL6.levelWhy[0], '중갑 제작(사슬 갑옷 장갑S): 사슬 갑옷 장갑S: 막혀서 쉬는 중', '막힌 일도 이유로');
@@ -425,11 +427,11 @@ const pI2 = buildPlan({ read: { ...rdI, alter: [IRON[0], { ...IRON[1], ok: true,
 const bar = pI2.lines.find((l) => l.kind === 'alter');
 eq([bar.key, bar.text], ['alter:철괴(철 광석)', '철괴(철 광석) 가공 넣기 (레벨업 재료: 대장 기술)'], '넣을 수 있는 쪽을 정확한 이름으로');
 eq(JSON.parse(dec(bar.cmd)), { displayName: '철괴(철 광석)' });
-// 강철괴의 모자란 재료 '철 괴'는 가방의 '철괴'로 셈(3 − 1 = 2개 부족 → 철괴 가공)
-const pI3 = buildPlan({ read: { ...rdI, alter: [IRON[0], { ...IRON[1], ok: true, reason: '', missing: [] }, IRON[2]] }, settings: ST, need: [{ name: '강철괴', need: 1 }], gatherable: gI, now: 1000 });
+// 강철괴의 모자란 재료 '철 괴'는 가방의 '철괴'로 셈(3 − 1 = 2개 부족 → 철괴 가공). 레벨업이 먼저 칸을 쓰지 않게 스킬은 비움
+const pI3 = buildPlan({ read: { ...rdI, skills: [], alter: [IRON[0], { ...IRON[1], ok: true, reason: '', missing: [] }, IRON[2]] }, settings: ST, need: [{ name: '강철괴', need: 1 }], gatherable: gI, now: 1000 });
 eq(pI3.lines.filter((l) => l.key === 'alter:철괴(철 광석)' && l.step === 3).length, 1, "철괴(철 광석) 재료는 기본값(확인 전)이라 1번");
 const SHI = { alter: { '철괴(철 광석)': { inputs: [{ name: '철 광석', qty: 10 }], makes: 1, src: '확인', fac: '금속 가공 시설', sec: 30 } }, fac: {} };
-const pI4 = buildPlan({ read: { ...rdI, alter: [IRON[0], { ...IRON[1], ok: true, reason: '', missing: [] }, IRON[2]] }, settings: ST, need: [{ name: '강철괴', need: 1 }], gatherable: gI, now: 1000, shop: SHI });
+const pI4 = buildPlan({ read: { ...rdI, skills: [], alter: [IRON[0], { ...IRON[1], ok: true, reason: '', missing: [] }, IRON[2]] }, settings: ST, need: [{ name: '강철괴', need: 1 }], gatherable: gI, now: 1000, shop: SHI });
 eq(pI4.lines.filter((l) => l.key === 'alter:철괴(철 광석)' && l.step === 3).length, 2, "'철 괴' 2개 부족 → 철괴(철 광석) 2번(확인된 재료)");
 // 가공 시간을 모르면 긴 것으로 봄(12-18): 레벨업 재료 시설(금속, 숏소드 사슬)엔 낮에 교환 가공을 안 넣음
 const SHI0 = { alter: { '철괴(철 광석)': { ...SHI.alter['철괴(철 광석)'], sec: 0 } }, fac: {} };
@@ -437,8 +439,8 @@ const pI5 = buildPlan({ read: { ...rdI, alter: [IRON[0], { ...IRON[1], ok: true,
 eq(pI5.lines.filter((l) => l.key === 'alter:철괴(철 광석)' && l.step === 3).length, 0, '시간 모르는 교환 가공은 레벨업 재료 시설에 안 넣음');
 ok(pI5.notes.includes('철괴(철 광석): 가공 시간을 몰라 긴 가공으로 보고 낮엔 레벨업 재료 시설(금속 가공 시설)에 안 넣어요'), '이유');
 
-// 설정을 비우면 예전처럼 레벨 낮은 순(요리 먼저)
-eq(buildPlan({ read: { ...rdL, bag: bagOk }, settings: { ...ST, laborLevelFirst: '' }, need: [], now: 1000 }).lines.find((l) => l.levelUp).key, 'craft:야채볶음');
+// 설정을 비우면 레벨 낮은 순(요리는 레벨업 안 해서 다음인 중갑 제작)
+eq(buildPlan({ read: { ...rdL, bag: bagOk }, settings: { ...ST, laborLevelFirst: '' }, need: [], now: 1000 }).lines.find((l) => l.levelUp).key, 'craft:사슬 갑옷 장갑S');
 
 // 준비 모드: ①과 ③만
 const plan3 = buildPlan({ read: rd, settings: ST, need: NEED, mode: '준비', gatherable: rd.gather, now: 1000 });
@@ -461,8 +463,8 @@ const rd3 = { ...rd2, alter: [{ name: '상급 목재', ok: true, makes: 1, reaso
 ok(!buildPlan({ read: rd3, settings: ST, need: [{ name: '목재', need: 3 }], now: 1000 }).lines.some((l) => l.key === 'alter:상급 목재'), '목재 4개(교환 3+여유30 미만)면 상급 목재 가공 안 함');
 ok(buildPlan({ read: { ...rd3, bag: { ...rd3.bag, 목재: 40 } }, settings: ST, need: [{ name: '목재', need: 3 }], now: 1000 }).lines.some((l) => l.key === 'alter:상급 목재'), '여유가 있으면 가공');
 
-// 같은 이름 가공이 여럿이면(22번 가·나) 넣을 수 있는 것이 하나라도 있으면 넣는다. 이름으로 넣으면 어느 레시피가 들어갈지
-// 모르니 처음 한 번은 가방 차이로 확인(verify, same=모양)하고 1번만
+// 같은 이름 가공이 여럿이면(22번 가·나, 33번) 이름으로 넣을 때 게임은 목록의 첫 항목을 넣는다(12-18 가방 차이 5건이 모두 첫 항목,
+// 최상급 가죽은 둘째가 되는데도 7번 실패). 그래서 첫 항목 재료로 센다: 첫 항목이 모자라면 넣지 않고 그 재료부터
 const rd5 = { ...rd2, alter: [
   { name: '은합금괴', ok: false, makes: 3, reason: 'not_enough_ingredient', missing: [{ name: '특수강괴', req: 5, own: 0 }] },
   { name: '은합금괴', ok: true, makes: 3, reason: '', missing: [] },
@@ -470,9 +472,17 @@ const rd5 = { ...rd2, alter: [
 ] };
 const p5 = buildPlan({ read: rd5, settings: { ...ST, laborLate: [{ name: '은합금괴', target: 5 }] }, need: [], now: 1000 });
 const p5a = p5.lines.filter((l) => l.key === 'alter:은합금괴');
-eq(p5a.length, 1, '같은 이름 은합금괴: 넣을 수 있는 것이 있으니 막지 않고 1번(확인용)');
-ok(p5a[0].verify && p5a[0].same === '3,3' && p5a[0].makes === 3, '확인용 표시와 같은 이름 모양');
-eq(p5.blocks.filter((b) => b.key === 'alter:은합금괴').length, 0, '막지 않음');
+eq(p5a.length, 0, '같은 이름 은합금괴: 첫 항목(특수강괴 5 모자람)이 들어가니 둘째가 되어도 안 넣음');
+ok(p5.lines.some((l) => l.key === 'alter:특수강괴'), '첫 항목의 모자란 재료(특수강괴)부터 가공');
+eq(p5.blocks.filter((b) => b.key === 'alter:은합금괴').length, 0, '막지 않음(재료만 모자람)');
+// 첫 항목이 되면 넣는다: 처음 한 번은 가방 차이로 확인(verify, same=모양)하고 1번만
+const p5b = buildPlan({ read: { ...rd5, alter: [rd5.alter[1], rd5.alter[0], rd5.alter[2]] }, settings: { ...ST, laborLate: [{ name: '은합금괴', target: 5 }] }, need: [], now: 1000 });
+const p5ba = p5b.lines.filter((l) => l.key === 'alter:은합금괴');
+eq(p5ba.length, 1, '첫 항목이 되면 1번(확인용)');
+ok(p5ba[0].verify && p5ba[0].same === '3,3' && p5ba[0].makes === 3, '확인용 표시와 같은 이름 모양');
+// 첫 항목의 모자란 재료가 시설에서 곧 들어오면 아무것도 안 넣음(다음 묶음에 받고 넣음)
+const p5c = buildPlan({ read: { ...rd5, works: [{ name: '특수강괴', facility: '금속 가공 시설', done: false, state: 'InProgress', left: 60 }] }, settings: { ...ST, laborLate: [{ name: '은합금괴', target: 5 }] }, need: [], now: 1000, shop: { alter: { 특수강괴: { inputs: [{ name: '철괴', qty: 1 }], makes: 5, src: '확인', fac: '금속 가공 시설', sec: 60 } }, fac: {} } });
+ok(!p5c.lines.some((l) => l.key === 'alter:은합금괴' || l.key === 'alter:특수강괴'), '곧 들어올 재료면 넣지 않음');
 eq(defaultLate({ alter: rd5.alter }).map((x) => x.name), ['은합금괴', '특수강괴'], '후반 재료 기본값은 이름 하나씩');
 eq(exactSpec({ lines: p5.lines.map((l) => l.cmd), reads: rl.map((x) => x.cmd) }).commands.slice(-1), [rl[rl.length - 1].cmd], '실행 뒤에 다음 묶음 읽기');
 
@@ -653,25 +663,14 @@ eq(buildPlan({ read: rd4, settings: ST4, need: [], now: 1000 }).lines.filter((l)
     bag: { ...rd2.bag, 감자: 100, 양파: 100, 야채볶음: 66, '감자 수프': 1 }, craft: { 야채볶음: rd.craft.야채볶음, '감자 수프': [SOUP], '양파 스튜': [STEW] } };
   const WEEK = [{ name: '감자 수프', need: 4 }, { name: '양파 스튜', need: 8 }, { name: '야채볶음', need: 6 }];
   const lv = (p) => p.lines.filter((l) => l.levelUp).map((l) => l.text);
-  eq(lv(buildPlan({ read: rd6, settings: ST6, need: [], week: WEEK, now: 1000 })), ['양파 스튜 5개 요리 (레벨업: 요리 Lv24)'], '교환 요리 중 많이 모자란 것 먼저(한 번에 5개까지)');
-  eq(lv(buildPlan({ read: rd6, settings: ST6, need: [], week: WEEK, now: 1000, levelLog: ['craft:양파 스튜'] })), ['감자 수프 3개 요리 (레벨업: 요리 Lv24)'], '최근에 한 건 뒤로(돌아가며)');
-  // 교환 요리가 다 있으면 레벨업 표 요리. 야채볶음 66개 > 이번 주 6 + 20 → 쉼
+  // 12-18 새 우선순위: 요리·물약은 레벨업으로 안 만듦(목표로 오름). 레벨업 표에 요리 줄이 있어도 안 함
   const full = { ...rd6, bag: { ...rd6.bag, '감자 수프': 4, '양파 스튜': 8 } };
-  const p6 = buildPlan({ read: full, settings: ST6, need: [], week: WEEK, now: 1000 });
-  eq(lv(p6), [], '레벨업 결과물이 가방에 너무 많으면 그 레시피는 쉼');
-  ok(p6.notes.includes('야채볶음: 가방에 66개(레벨업으로 20개 넘게 있음)라 쉬어요'));
-  eq(lv(buildPlan({ read: full, settings: { ...ST6, laborLevelKeep: 100 }, need: [], week: WEEK, now: 1000 })), ['야채볶음 2개 요리 (레벨업: 요리 Lv24)'], '개수는 설정으로');
-  eq(lv(buildPlan({ read: { ...full, bag: { ...full.bag, 야채볶음: 26 } }, settings: ST6, need: [], week: WEEK, now: 1000 })), ['야채볶음 2개 요리 (레벨업: 요리 Lv24)'], '26개 = 이번 주 6 + 20 이하');
-  eq(lv(buildPlan({ read: full, settings: ST6, need: [], now: 1000 })), [], '이번 주 필요 수를 모르면 20개만 봄');
-  // 교환 요리 하나만 모자라고 연달아 3번 했으면 건너뜀(표 요리는 너무 많아 쉼)
-  const one = { ...rd6, bag: { ...rd6.bag, '감자 수프': 4 } };
-  const p6s = buildPlan({ read: one, settings: ST6, need: [], week: WEEK, now: 1000, levelLog: ['craft:양파 스튜', 'craft:양파 스튜', 'craft:양파 스튜'] });
-  eq([lv(p6s), p6s.levelSkipped], [[], true]);
-  ok(p6s.notes.includes('양파 스튜: 레벨업으로 연달아 3번 해서 이번엔 다른 것'));
-  // 미션 '요리'도 교환 요리 먼저(미션이라 가방 개수는 안 봄), 레벨업은 그다음 교환 요리
+  eq(lv(buildPlan({ read: rd6, settings: ST6, need: [], week: WEEK, now: 1000 })), [], '요리 레벨업 없음');
+  eq(lv(buildPlan({ read: { ...full, bag: { ...full.bag, 야채볶음: 0 } }, settings: ST6, need: [], week: WEEK, now: 1000 })), [], '표 요리도 레벨업으로 안 만듦');
+  // 미션 '요리'도 교환 요리 먼저(미션이라 가방 개수는 안 봄)
   const MIS = [{ cycle: 'daily', title: '요리하기', desc: '요리 3회', cur: 0, goal: 3, done: false }];
   const pm = buildPlan({ read: { ...rd6, missions: MIS }, settings: ST6, need: [], week: WEEK, now: 1000 });
-  eq(pm.lines.filter((l) => l.kind === 'craft').map((l) => [l.step, l.text]), [[2, '양파 스튜 3개 요리'], [4, '감자 수프 3개 요리 (레벨업: 요리 Lv24)']]);
+  eq(pm.lines.filter((l) => l.kind === 'craft').map((l) => [l.step, l.text]), [[2, '양파 스튜 3개 요리']], '미션 요리만(요리 레벨업 없음)');
   eq(buildPlan({ read: { ...full, missions: MIS }, settings: ST6, need: [], week: WEEK, now: 1000 }).lines.filter((l) => l.kind === 'craft').map((l) => l.text), ['야채볶음 3개 요리'], '교환 요리가 다 있으면 미션은 표 요리(가방 개수 상관없음)');
   // 레시피 읽기: 이번 주 교환 요리도
   ok(readTargets(ST6, [], rd6.skills, WEEK).craftNames.includes('양파 스튜'));
@@ -705,10 +704,10 @@ eq(buildPlan({ read: rd4, settings: ST4, need: [], now: 1000 }).lines.filter((l)
   eq([r2.per, r2.travel, r2.t], [2, 120, 1], '적게 캔 결과로 이동 시간: 140 − 10 × 2');
   eq(learnGatherRate(r2, 100, 420).per, 2.4, '지수 평균: 2 × 0.6 + 3 × 0.4');
   eq(learnGatherRate(r1, 0, 100), r1, '못 캤으면 그대로');
-  eq(gatherDueAt(1000, 15, null), 1000 + (60 + 15 * 4) * 1000, '처음: 이동 60초 + 15 × 4초');
-  eq(gatherDueAt(1000, 15, r2), 1000 + (120 + 30) * 1000);
+  eq(gatherDueAt(1000, 15, null), 1000 + (60 + 15 * 4 - STOP_LEAD_S) * 1000, '처음: 이동 60초 + 15 × 4초 − 멈춤이 닿는 5초(34번)');
+  eq(gatherDueAt(1000, 15, r2), 1000 + (120 + 30 - STOP_LEAD_S) * 1000);
   eq(gatherDueAt(1000, null, r2), null);
-  // 계획: 교환 부족 채집은 부족 + 여유, 채집 스킬 레벨업은 설정 개수(기본 30)
+  // 계획: 교환 부족 채집은 부족 + 여유. 채집 스킬 레벨업은 안 함(12-18: 사용자가 직접 올림)
   const gG = [...rd.gather.filter((g) => g.name !== '초파리'), { name: '초파리', toolOk: true }];
   const rdG = { ...rd2, skills: [{ name: '곤충 채집', level: 20, ratio: 0.1 }], missions: [], works: [], completed: [], alter: [], uses: {}, bagPct: 60 };
   const SG = { ...ST, laborBagMax: 85, laborLevelFirst: '' };
@@ -716,10 +715,9 @@ eq(buildPlan({ read: rd4, settings: ST4, need: [], now: 1000 }).lines.filter((l)
   const pG = buildPlan({ read: rdG, settings: SG, need: needG, gatherable: gG, now: 1000 });
   const potato = pG.lines.find((l) => l.key === 'gather:감자');
   eq([potato.text, potato.target], ['감자 채집 (부족 10개)', 15]);
-  eq(pG.lines.find((l) => l.key === 'gather:초파리').target, 30);
+  ok(!pG.lines.some((l) => l.key === 'gather:초파리'), '레벨업 표에 곤충 채집 줄이 있어도 채집 레벨업은 안 함');
+  ok(!pG.spare || pG.spare.key !== 'gather:초파리', '방문 전 짧은 채집도 레벨업 채집은 아님');
   eq(potato.short, 10, '교환 부족 채집은 모자란 양을 같이(넘어지면 사다 주세요에 올릴 양)');
-  ok(!('short' in pG.lines.find((l) => l.key === 'gather:초파리')), '레벨업 채집은 없음');
-  eq(buildPlan({ read: rdG, settings: { ...SG, laborLevelGather: 12 }, need: needG, gatherable: gG, now: 1000 }).lines.find((l) => l.key === 'gather:초파리').target, 12);
   eq(pG.bagFull, null);
   // 가방 85% 이상: 레벨업 채집은 쉬고 교환 부족분만, 알림용 bagFull
   const pF = buildPlan({ read: { ...rdG, bagPct: 88 }, settings: SG, need: needG, gatherable: gG, now: 1000 });
@@ -788,11 +786,14 @@ eq(buildPlan({ read: rd4, settings: ST4, need: [], now: 1000 }).lines.filter((l)
   ok(t.body.includes('초파리') && t.body.includes('사다 주세요'));
   const gT = [...rd.gather.filter((g) => g.name !== '초파리'), { name: '초파리', toolOk: false }];
   const rdT = { ...rd2, skills: [{ name: '곤충 채집', level: 20, ratio: 0.1 }], missions: [], works: [], completed: [], alter: [], uses: {} };
-  const pT = buildPlan({ read: rdT, settings: { ...ST, laborLevelFirst: '' }, need: [], gatherable: gT, now: 1000 });
-  eq(pT.tools, ['초파리'], '레벨업 채집인데 도구 없음');
-  ok(pT.notes.includes('초파리: 도구 없음·고장'));
+  // 채집 레벨업은 안 하므로(12-18) 교환 부족분 채집으로 봄
+  const STt = { ...ST, laborLevelFirst: '', laborRecipes: [...ST.laborRecipes, { name: '초파리', how: '채집', makes: 1, variant: null, inputs: [] }] };
+  const pT = buildPlan({ read: rdT, settings: STt, need: [{ name: '초파리', need: 5 }], gatherable: gT, now: 1000 });
+  eq(pT.tools, ['초파리'], '교환 채집인데 도구 없음');
+  ok(pT.blocks.some((b) => b.key === 'gather:초파리' && b.reason === '도구 없음·고장'));
   ok(!pT.lines.some((l) => l.key === 'gather:초파리'));
-  eq(buildPlan({ read: rdT, settings: { ...ST, laborLevelFirst: '' }, need: [], gatherable: gT, now: 1000, blocked: { 'gather:초파리': { until: 9e12, reason: '도구 없음' } } }).tools, [], '이미 막혀 있으면 다시 안 알림');
+  eq(buildPlan({ read: rdT, settings: STt, need: [{ name: '초파리', need: 5 }], gatherable: gT, now: 1000, blocked: { 'gather:초파리': { until: 9e12, reason: '도구 없음' } } }).tools, [], '이미 막혀 있으면 다시 안 알림');
+  eq(buildPlan({ read: rdT, settings: { ...ST, laborLevelFirst: '' }, need: [], gatherable: gT, now: 1000 }).tools, [], '레벨업 표의 채집 줄로는 안 캐니 알림도 없음');
   // 교환 재료 채집도
   const gT2 = rd.gather.map((g) => (g.name === '통나무' ? { ...g, toolOk: false } : g));
   const pT2 = buildPlan({ read: { ...rd2, skills: [], missions: [] }, settings: ST, need: [{ name: '통나무', need: 999 }], gatherable: gT2, now: 1000 });
@@ -1072,12 +1073,12 @@ eq(toastForResult({ id: 'N1', kind: '야근' }, '완료', '완료: 야근 걸었
   const needP = [{ name: '철괴', need: 30 }];
   const pP = buildPlan({ read: rdP, settings: ST, need: needP, now: KST(16, 12), shop: SHP });
   const alters = pP.lines.filter((l) => l.kind === 'alter');
-  eq(alters.map((l) => l.name), [...Array(5).fill('철괴(철 광석)'), '합금강괴', '합금강괴'], '중갑 재료 몫 2칸, 교환은 남은 5칸(짧은 철괴 30초가 긴 합금강괴 50분보다 먼저: 17번)');
-  ok(alters.slice(5).every((l) => l.pri), '먼저 할 스킬 재료 표시');
-  // 먼저 할 스킬이 없으면 교환이 7칸을 다 쓰고 합금강괴는 자리 없음
+  // 12-18 새 순서: 레벨업(제작)이 교환보다 먼저 칸을 쓰고 교환은 남은 칸(짧은 철괴 30초가 긴 합금강괴 50분보다 먼저: 17번)
+  eq(alters.map((l) => l.name), ['철괴(철 광석)', ...Array(6).fill('합금강괴')], '중갑 재료(장갑 3개 몫) 6칸, 교환은 남은 1칸');
+  ok(alters.slice(1).every((l) => l.pri), '먼저 할 스킬 재료 표시');
+  // 먼저 할 스킬이 없어도 레벨업이 교환보다 먼저(표시만 없음)
   const pN0 = buildPlan({ read: rdP, settings: { ...ST, laborLevelFirst: '없음' }, need: needP, now: KST(16, 12), shop: SHP });
-  eq(pN0.lines.filter((l) => l.kind === 'alter').map((l) => l.name), Array(7).fill('철괴(철 광석)'));
-  ok(pN0.notes.includes('합금강괴: 가공 자리 없음(금속 가공 시설 7칸)'));
+  eq(pN0.lines.filter((l) => l.kind === 'alter').map((l) => [l.name, !!l.pri]), [['철괴(철 광석)', false], ...Array(6).fill(['합금강괴', false])]);
   // 비워 둘 칸은 실제로 넣을 만큼만(합금강괴 1번이면 1칸)
   const rdP1 = { ...rdP, bag: { ...rdP.bag, 강철괴: 3 } };
   eq(buildPlan({ read: rdP1, settings: ST, need: needP, now: KST(16, 12), shop: SHP }).lines.filter((l) => l.kind === 'alter').map((l) => l.name),
@@ -1085,7 +1086,7 @@ eq(toastForResult({ id: 'N1', kind: '야근' }, '완료', '완료: 야근 걸었
   // 남은 칸이 먼저 할 스킬 몫뿐이면 이유
   const rdP2 = { ...rdP, works: Array(5).fill(0).map(() => W('철괴(철 광석)', '금속 가공 시설', 'NotStarted', 30)) };
   const pP2 = buildPlan({ read: rdP2, settings: ST, need: [{ name: '철괴', need: 60 }], now: KST(16, 12) + 200_000, shop: SHP });
-  ok(pP2.notes.includes('철괴(철 광석): 금속 가공 시설 남은 2칸은 먼저 할 레벨업 재료 몫'), '교환은 비워 둔 칸을 안 씀');
+  ok(pP2.notes.includes('철괴(철 광석): 가공 자리 없음(금속 가공 시설 7칸)'), '레벨업이 남은 2칸을 먼저 써서 교환은 자리 없음');
   eq(pP2.lines.filter((l) => l.kind === 'alter').map((l) => l.name), ['합금강괴', '합금강괴']);
 
   // 낮: 긴 교환 가공(2시간 30분)은 레벨업 재료 시설(옷감)에 안 넣고 야근으로, 주간 마감 24시간 안이면 넣음
@@ -1221,15 +1222,13 @@ eq(toastForResult({ id: 'N1', kind: '야근' }, '완료', '완료: 야근 걸었
   const ore = p8.lines.find((l) => l.key === 'gather:철 광석');
   ok(ore, '합금강괴 ← 강철괴 ← 철괴 ← 철 광석: 모자란 철 광석부터 캠');
   eq([ore.skill, ore.target], ['중갑 제작', 10], '철괴 1번에 철 광석 10개 − 가방 5 = 5개 모자람 → 목표 10개(19번 여유)');
-  const fly8 = p8.lines.find((l) => l.key === 'gather:초파리');
-  ok(fly8 && fly8.fill, '긴 일 빈자리엔 다른 스킬(곤충 채집) 레벨업 채집(29번 다 ①)');
-  ok(p8.lines.indexOf(ore) < p8.lines.indexOf(fly8), '먼저 할 스킬 재료(철 광석)가 먼저');
+  ok(!p8.lines.some((l) => l.key === 'gather:초파리'), '긴 일 빈자리여도 채집 스킬 레벨업은 안 함(12-18)');
   ok(!p8.lines.some((l) => l.kind === 'alter' || l.kind === 'craft'), '가공·제작 줄은 안 넣음(자리 없음)');
   ok(p8.notes.includes('중갑 제작: 가공 자리가 없어 그 재료(철 광석)부터 캐요'));
-  // 사슬 재료가 다 있으면 캘 게 없으니 다른 스킬 레벨업
+  // 사슬 재료가 다 있으면 캘 게 없음(채집 스킬 레벨업으로 채우지 않음)
   const p8b = buildPlan({ read: { ...rd8, bag: { ...rd8.bag, '철 광석': 500 } }, settings: S8, need: [], now, shop: SH8, gatherable: g8 });
   ok(!p8b.lines.some((l) => l.key === 'gather:철 광석'));
-  ok(p8b.lines.some((l) => l.key === 'gather:초파리'), '재료가 다 있으면 다른 스킬로');
+  ok(!p8b.lines.some((l) => l.key === 'gather:초파리'), '재료가 다 있어도 채집 레벨업은 안 함');
   // 가방이 차면(19번) 사슬 채집도 쉼
   ok(!buildPlan({ read: { ...rd8, bagPct: 90 }, settings: S8, need: [], now, shop: SH8, gatherable: g8 }).lines.some((l) => l.kind === 'gather'));
 }
@@ -1443,18 +1442,22 @@ eq(isFood('특제 기력 보충 라임 주스', { '특제 기력 보충 라임 �
   eq(p1.blocks, [], '하나라도 되면 막지 않음');
   ok(!p1.lines.find((l) => l.key === 'alter:철괴(철 광석)').same, '이름이 하나뿐이면 같은 이름 확인 없음');
 
-  // 라) 같은 이름 철괴 둘: 첫 번째 시설 레벨 부족, 두 번째 됨 → 안 막고 넣음(처음 한 번은 확인용 1번)
+  // 라) 33번(12-18): 같은 이름을 이름으로 넣으면 게임은 목록의 첫 항목을 넣는다. 첫 번째 시설 레벨 부족이면 둘째가 되어도 안 넣음
   const p2 = planOf([A('철괴', false, 50, FAC), A('철괴', true, 3)]);
-  const l2 = p2.lines.filter((l) => l.key === 'alter:철괴');
-  eq([l2.length, l2[0].verify, l2[0].same, l2[0].makes], [1, true, '50,3', 3], '같은 이름: 확인용 1번, 고른 것의 만드는 수');
-  eq(p2.blocks, []);
+  ok(!p2.lines.some((l) => l.key === 'alter:철괴'), '첫 항목이 시설 레벨 부족이면 안 넣음');
+  eq(p2.blocks, [{ key: 'alter:철괴', reason: '시설 레벨 부족' }], '이번 묶음에서만 뺌');
+  // 첫 항목이 되면 넣음(처음 한 번은 확인용 1번, 첫 항목의 만드는 수)
+  const p2r = planOf([A('철괴', true, 3), A('철괴', false, 50, FAC)]);
+  const l2 = p2r.lines.filter((l) => l.key === 'alter:철괴');
+  eq([l2.length, l2[0].verify, l2[0].same, l2[0].makes], [1, true, '3,50', 3], '같은 이름: 확인용 1번, 첫 항목의 만드는 수');
+  eq(p2r.blocks, []);
   // 확인한 뒤(같은 모양)에는 확인 없이 여러 번
-  const shopOk = { alter: { 철괴: { inputs: [{ name: '철 광석', qty: 10 }], makes: 3, src: '확인', fac: '금속 가공 시설', same: { sig: '50,3', tried: '50,3', went: '철 광석 −10' } } }, fac: {} };
-  const l2b = planOf([A('철괴', false, 50, FAC), A('철괴', true, 3)], { shop: shopOk }).lines.filter((l) => l.key === 'alter:철괴');
+  const shopOk = { alter: { 철괴: { inputs: [{ name: '철 광석', qty: 10 }], makes: 3, src: '확인', fac: '금속 가공 시설', same: { sig: '3,50', tried: '3,50', went: '철 광석 −10' } } }, fac: {} };
+  const l2b = planOf([A('철괴', true, 3), A('철괴', false, 50, FAC)], { shop: shopOk }).lines.filter((l) => l.key === 'alter:철괴');
   ok(l2b.length > 1 && !l2b[0].verify, '확인한 뒤에는 여러 번(확인 없이)');
   // 모양이 바뀌면(레시피가 또 생김) 다시 확인
-  const l2c = planOf([A('철괴', false, 50, FAC), A('철괴', true, 3), A('철괴', true, 9)], { shop: shopOk }).lines.filter((l) => l.key === 'alter:철괴');
-  eq([l2c.length, l2c[0].verify, l2c[0].same], [1, true, '50,3,9'], '같은 이름 모양이 바뀌면 다시 확인');
+  const l2c = planOf([A('철괴', true, 3), A('철괴', false, 50, FAC), A('철괴', true, 9)], { shop: shopOk }).lines.filter((l) => l.key === 'alter:철괴');
+  eq([l2c.length, l2c[0].verify, l2c[0].same], [1, true, '3,50,9'], '같은 이름 모양이 바뀌면 다시 확인');
 
   // 라) 둘 다 안 됨 → 이번 묶음에서만 뺌(계획의 blocks, 실행기는 시간으로 막지 않음)
   const p3 = planOf([A('철괴', false, 50, FAC), A('철괴', false, 3, 'insufficient_skill_level')]);
@@ -1482,7 +1485,8 @@ eq(isFood('특제 기력 보충 라임 주스', { '특제 기력 보충 라임 �
   ok(/직접 넣거나 .*레벨을 올려/.test(toastForAlterBlock('철괴', '금속 가공 시설', true).body), '커넥터로 못 넣음 알림');
   ok(/30분 뒤/.test(toastForAlterBlock('합금강괴', '', false).body));
 
-  // 4) 12-17 가공 목록의 같은 이름 16종(모양 그대로): 모든 가공에 같은 고르기가 쓰이는지
+  // 4) 12-17 가공 목록의 같은 이름 16종(모양 그대로): 계획·공방표·제작표가 모두 첫 항목(이름으로 넣으면 들어가는 것, 33번)으로 셈.
+  //    pickAlter(가장 좋은 것 고르기)는 이름이 다른 것끼리(철괴(철 광석)·철괴(광석))만 씀
   const SAME = {
     강철괴: [A('강철괴', false, 3, LACK, [{ name: '철괴', req: 3, own: 0 }]), A('강철괴', false, 50, FAC)],
     은합금괴: [A('은합금괴', false, 3, LACK, [{ name: '특수강괴', req: 5, own: 0 }]), A('은합금괴', true, 3)],
@@ -1503,18 +1507,18 @@ eq(isFood('특제 기력 보충 라임 주스', { '특제 기력 보충 라임 �
   };
   const all = Object.values(SAME).flat();
   for (const [name, group] of Object.entries(SAME)) {
-    const best = pickAlter(group);
-    const rank = Math.min(...group.map(alterRank));
-    eq(alterRank(best), rank, name + ': 가장 좋은 순서(됨 → 재료 부족·자리 없음 → 그 밖)를 고름');
-    ok(best.reason !== FAC || group.every((a) => a.reason === FAC), name + ': 다른 게 있으면 시설 레벨 부족은 안 고름');
+    const best = nameAlter(group);
+    const rank = alterRank(best);
+    eq(best, group[0], name + ': 첫 항목');
+    eq(alterRank(pickAlter(group)), Math.min(...group.map(alterRank)), name + ': pickAlter는 가장 좋은 순서(됨 → 재료 부족·자리 없음 → 그 밖)');
     eq(sameSig(group), group.map((a) => a.makes).join(','), name + ': 같은 이름 모양');
     // 계획(가공 목록 전체가 있을 때도)
     const p = buildPlan({ read: { ...iron, alter: all, bag: { ...iron.bag, 철괴: 100, '상급 목재+': 3, '최상급 목재': 1, 가죽: 0, '타닌 가루': 5 } }, settings: late(name), need: [], now: 1000 });
     const ls = p.lines.filter((l) => l.key === 'alter:' + name);
-    if (rank === 0) eq([ls.length, ls[0].verify, ls[0].same], [1, true, sameSig(group)], name + ': 넣을 수 있으면 넣음(처음은 확인용 1번)');
-    else eq(ls.length, 0, name + ': 지금 넣을 수 있는 게 없으면 안 넣음');
-    eq(p.blocks.some((b) => b.key === 'alter:' + name), rank === 2, name + ': 막는 건 다 안 될 때만(이번 묶음만)');
-    // 공방표 배우기(learnRead)도 같은 것을 고름: 고른 것이 재료 부족일 때만 그 모자란 재료를 배움
+    if (rank === 0) eq([ls.length, ls[0].verify, ls[0].same], [1, true, sameSig(group)], name + ': 첫 항목이 되면 넣음(처음은 확인용 1번)');
+    else eq(ls.length, 0, name + ': 첫 항목이 안 되면 안 넣음(둘째가 되어도)');
+    eq(p.blocks.some((b) => b.key === 'alter:' + name), rank === 2, name + ': 막는 건 첫 항목이 재료·자리 말고 다른 이유로 안 될 때만(이번 묶음만)');
+    // 공방표 배우기(learnRead)도 첫 항목: 재료 부족일 때만 그 모자란 재료를 배움
     const sh = emptyShop();
     learnRead(sh, { alter: group, works: [] }, 1);
     eq(sh.alter[name].same.sig, sameSig(group), name + ': 같은 이름 기록');
@@ -1529,7 +1533,7 @@ eq(isFood('특제 기력 보충 라임 주스', { '특제 기력 보충 라임 �
     { DisplayName: '은합금괴', Alterable: false, ProducedPerWork: 50, Reason: FAC, MissingIngredients: [] },
     { DisplayName: '은합금괴', Alterable: false, ProducedPerWork: 3, Reason: LACK, MissingIngredients: [{ DisplayName: '특수강괴', Required: 5, Owned: 0 }] },
   ] }) }];
-  eq(recipesFromLookup(['은합금괴'], lk, lkCalls).rows[0], { name: '은합금괴', how: '가공', makes: 3, variant: null, inputs: [{ name: '특수강괴', qty: 5 }] }, '제작표도 시설 레벨 부족 말고 재료 부족 쪽');
+  eq(recipesFromLookup(['은합금괴'], lk, lkCalls).rows[0], { name: '은합금괴', how: '가공', makes: 50, variant: null, inputs: [] }, '제작표도 첫 항목(이름으로 넣으면 들어가는 것, 33번)');
 
   // 2) 이름으로 넣었을 때 실제로 들어간 레시피(가방 차이) → 공방표
   const sh = emptyShop();
@@ -1733,7 +1737,7 @@ eq(isFood('특제 기력 보충 라임 주스', { '특제 기력 보충 라임 �
   // 12-17 실제: 초파리 목표 30개 어림 멈춤 2개 194초 → 예전엔 이동 186초
   const a = learnGatherRate(null, 2, 194, { cut: 'target', target: 30 });
   eq([a.travel, a.per, a.slack], [60, 4, 112], '이동은 그대로, 목표의 80%도 못 캤으니 여유 +28개 × 4초');
-  eq(gatherDueAt(0, 30, a), (60 + 112 + 120) * 1000, '다음 어림 = 이동 + 여유 + 목표 × 개당');
+  eq(gatherDueAt(0, 30, a), (60 + 112 + 120 - STOP_LEAD_S) * 1000, '다음 어림 = 이동 + 여유 + 목표 × 개당 − 5초');
   // 우유: 목표 9개에 0개(어림 멈춤) → 여유만 늘림(예전엔 0개라 아무것도 안 배워 계속 0개)
   const milk = { per: 4.91, travel: 60, n: 1, t: 0 };
   eq(learnGatherRate(milk, 0, 104, { cut: 'target', target: 9 }).slack, 44, '0개도 여유를 늘림');
@@ -1744,10 +1748,11 @@ eq(isFood('특제 기력 보충 라임 주스', { '특제 기력 보충 라임 �
   eq(learnGatherRate(sj, 10, 80, { cut: 'other' }), sj, '퇴근 등');
   // 30개 이상이면 멈춘 결과라도 개당 시간만(이동 + 여유를 뺀 시간으로)
   const b = learnGatherRate({ per: 8, travel: 60, slack: 100, n: 2, t: 0 }, 44, 476, { cut: 'target', target: 30 });
-  eq([b.travel, b.slack, b.per], [60, 100, 7.67], '(476 − 60 − 100) / 44 = 7.18 → 8 × 0.6 + 7.18 × 0.4');
+  eq([b.travel, b.slack, b.per], [60, -7, 7.67], '(476 − 60 − 100) / 44 = 7.18 → 8 × 0.6 + 7.18 × 0.4, 목표의 130% 넘게 캐서 여유도 100 − 14 × 7.67(34번)');
   // 목표보다 크게 넘침(30개 미만): 여유를 줄임, 0 아래로는 안 감
   eq(learnGatherRate({ per: 4, travel: 60, slack: 50, n: 1, t: 0 }, 10, 150, { cut: 'target', target: 6 }).slack, 34, '10 − 6 = 4개 × 4초');
-  ok(!('slack' in learnGatherRate({ per: 4, travel: 60, slack: 10, n: 1, t: 0 }, 20, 150, { cut: 'target', target: 6 })), '0이 되면 뺌');
+  eq(learnGatherRate({ per: 4, travel: 60, slack: 10, n: 1, t: 0 }, 20, 150, { cut: 'target', target: 6 }).slack, -36, '34번: 0 아래로도(이동 60초의 60%까지)');
+  ok(!('slack' in learnGatherRate({ per: 4, travel: 60, slack: 16, n: 1, t: 0 }, 10, 150, { cut: 'target', target: 6 })), '0이 되면 뺌');
   eq(learnGatherRate({ per: 4, travel: 60, slack: 290, n: 1, t: 0 }, 0, 400, { cut: 'target', target: 20 }).slack, GATHER_SLACK_MAX, '여유는 5분까지');
   // 목표의 80~130%면 그대로
   const c = { per: 4, travel: 60, n: 1, t: 0 };
@@ -1794,8 +1799,8 @@ eq(isFood('특제 기력 보충 라임 주스', { '특제 기력 보충 라임 �
   ok(!toastForFall('달걀', 2, 0).body.includes('사다 주세요'), '레벨업 재료면 사다 주세요 말은 안 함');
 }
 
-// 29번 나무 진액(후반 재료 사슬 채집): 다음 2건 몫만 + 여유, 같은 재료는 연달아 2묶음까지,
-// 긴 일 빈자리는 ① 다른 레벨업 채집 → ② 기본 재료 최소 아래 → ④ 후반 재료 채집 30개로 채움(서 있지 않게)
+// 29번 나무 진액(후반 재료 사슬 채집): 다음 2건 몫만 + 여유, 같은 재료는 연달아 2묶음까지.
+// 긴 일 빈자리(12-18 새 순서): ① 목표 재료 채집 → ② 제작 레벨업 재료 채집 → ③ 기본 재료 최소 아래. 채집 레벨업·후반 재료 채집으로는 안 채움
 {
   const now = Date.UTC(2026, 11, 17, 5);
   const WF = '목재 가공 시설';
@@ -1812,31 +1817,184 @@ eq(isFood('특제 기력 보충 라임 주스', { '특제 기력 보충 라임 �
   const pW = buildPlan({ read: rdW, settings: SW, need: [], now, shop: SHW, gatherable: gW });
   eq(gathers(pW), [['나무 진액', 21, false]], '후반 재료 사슬 채집은 다음 2건 몫 + 여유');
   eq(pW.lines.find((l) => l.kind === 'gather').step, STEP.late);
-  // 가방에 2건 몫이 있으면 더 구하지 않고 2건 넣음. 긴 일 자리가 비어서 30개만 짧게(④)
+  // 가방에 2건 몫이 있으면 더 구하지 않고 2건 넣음. 빈자리를 후반 재료 채집으로 채우지 않음(12-18)
   const pW2 = buildPlan({ read: { ...rdW, alter: [{ name: '상급 목재', ok: true, makes: 3, reason: '', missing: [] }], bag: { ...rdW.bag, '나무 진액': 16 } }, settings: SW, need: [], now, shop: SHW, gatherable: gW });
   eq(pW2.lines.filter((l) => l.key === 'alter:상급 목재').length, 2, '가방 나무 진액 16개로 2건');
-  eq(gathers(pW2), [['나무 진액', LATE_FILL_GATHER, true]], '필요한 만큼 있으면 빈 시간에만 30개');
-  // 나) 두 묶음 연달아 캤으면 빠지고, ① 다른 레벨업 채집 스킬로 채움
+  eq(gathers(pW2), [], '필요한 만큼 있으면 더 안 캠');
+  // 나) 두 묶음 연달아 캤으면 빠짐. 레벨업 표에 채집 줄이 있어도 채집 레벨업으로 안 채움
   const SW2 = { ...SW, laborLevelFirst: '', laborLevel: [
     { skill: '곤충 채집', how: '채집', name: '초파리', variant: null, count: 1 },
     { skill: '약초 채집', how: '채집', name: '진정초', variant: null, count: 1 },
   ] };
   const rdW3 = { ...rdW, skills: [{ name: '약초 채집', level: 30, ratio: 0.5 }, { name: '곤충 채집', level: 21, ratio: 0.1 }] };
   const pW3 = buildPlan({ read: rdW3, settings: SW2, need: [], now, shop: SHW, gatherable: gW, gatherLog: [['나무 진액'], ['나무 진액']] });
-  eq(gathers(pW3), [['초파리', 30, false], ['진정초', 30, true]], '레벨업 채집(곤충) + 빈자리는 다음 채집 스킬(약초)');
+  eq(gathers(pW3), [], '채집 레벨업 없음(12-18: 사용자가 직접 올림)');
   ok(pW3.notes.includes('나무 진액: 두 묶음 연달아 캐서 이번엔 다른 일'));
-  // 연달아 캤어도 다른 할 일이 없으면 ④로 30개만
   const pW3b = buildPlan({ read: rdW, settings: SW, need: [], now, shop: SHW, gatherable: gW, gatherLog: [['나무 진액'], ['나무 진액']] });
-  eq(gathers(pW3b), [['나무 진액', 30, true]], '다른 할 일이 없으면 짧게');
-  // 긴 일이 이미 2개면 안 채움(레벨업 채집 + 후반 재료 채집)
+  eq(gathers(pW3b), [], '연달아 캤으면 다른 할 일이 없어도 후반 재료 채집으로 안 채움');
   const pW3c = buildPlan({ read: { ...rdW3, skills: [rdW3.skills[1]] }, settings: SW2, need: [], now, shop: SHW, gatherable: gW });
-  eq(gathers(pW3c), [['초파리', 30, false], ['나무 진액', 21, false]], '자리가 차 있으면 그대로');
+  eq(gathers(pW3c), [['나무 진액', 21, false]], '후반 재료 채집만(채집 레벨업 없음)');
   // ② 기본 재료 둘이 최소 아래면 둘째는 빈자리로
   const SW3 = { ...SW, laborLate: [], laborBase: [{ name: '감자', min: 20, max: 40 }, { name: '양파', min: 20, max: 40 }] };
   const pW4 = buildPlan({ read: { ...rdW, alter: [], bag: { 감자: 5, 양파: 8 } }, settings: SW3, need: [], now, shop: SHW, gatherable: gW });
   eq(gathers(pW4).map((g) => [g[0], g[2]]), [['감자', false], ['양파', true]], '기본 재료 빈자리(②)');
   // 가방이 차면 빈자리도 안 채움
   eq(gathers(buildPlan({ read: { ...rdW3, bagPct: 90 }, settings: SW2, need: [], now, shop: SHW, gatherable: gW })), [], '가방 85% 넘으면 채집 없음');
+}
+
+// ---------- 12-18 목표(계속 만들 것)·새 우선순위: 목표 → 제작 레벨업 → 미션·교환, 사슬 아래부터 ----------
+{
+  const now = Date.UTC(2026, 11, 18, 3); // 금 12:00 KST
+  const GOAL = '상급 산성 마법 유탄';
+  const PART = '상급 마법 유탄 부품';
+  const C = (name, variant, ok, inputs, reason = ok ? '' : 'not_enough_ingredient', makes = 1) => ({ name, variant, ok, reason, makes, inputs });
+  const partGa = C(PART, 0, true, [{ name: '마나석', qty: 3 }, { name: '철괴', qty: 1 }]);
+  const partNa = C(PART, 1, true, [{ name: '황야의 마나석', qty: 2 }, { name: '철괴', qty: 1 }]);
+  const top = C(GOAL, null, false, [{ name: PART, qty: 2 }, { name: '산성 용액', qty: 1 }]);
+  const RC = [
+    ...ST.laborRecipes,
+    { name: '마나석', how: '직접', makes: 1, variant: null, inputs: [] },
+    { name: '황야의 마나석', how: '직접', makes: 1, variant: null, inputs: [] },
+    { name: '철괴', how: '직접', makes: 1, variant: null, inputs: [] },
+  ];
+  const STG = { ...ST, laborBase: [], laborLate: [], laborLevel: [], laborLevelFirst: '', laborRecipes: RC, laborTargets: [{ name: GOAL, keep: 15 }] };
+  const rdG = {
+    ...rd2, skills: [], missions: [], works: [], completed: [], uses: {}, at: now, bagPct: 50,
+    alter: [{ name: '산성 용액', ok: true, makes: 1, reason: '', missing: [] }],
+    craft: { [GOAL]: [top], [PART]: [partGa, partNa] },
+    bag: { [GOAL]: 3, [PART]: 0, 마나석: 30, '황야의 마나석': 10, 철괴: 20, '산성 용액': 5 },
+  };
+  eq(targetsOf({}), [], '설정이 없으면 목표 없음');
+  eq(targetsOf({ laborTargets: [{ name: 'a', keep: 0 }, { name: 'b', keep: 3 }, null] }), [{ name: 'b', keep: 3 }], '유지 수 0은 안 만듦');
+  const STR = { ...STG, laborRecipes: [...RC, { name: GOAL, how: '제작', makes: 1, variant: null, inputs: top.inputs }] };
+  eq(readTargets(STR, [], []).craftNames.slice(0, 2), [GOAL, PART], '목표 사슬(제작표로 내려감)의 레시피를 레벨업보다 먼저 읽음');
+  ok(readTargets(STG, [], []).craftNames.includes(GOAL), '제작표에 없는 목표도 읽음(실행기가 제작표 찾기로 사슬을 배움)');
+  // 가) 부품이 없으면 부품부터(사슬 아래부터). 같은 이름 부품은 나(황야의 마나석) 먼저(variant로 보냄)
+  const pG = buildPlan({ read: rdG, settings: STG, need: [], now });
+  const part = pG.lines.find((l) => l.key === 'craft:' + PART);
+  ok(part, '목표 재료(부품)부터 제작');
+  eq([part.step, part.variant, part.goal], [STEP.target, 1, GOAL], '목표 단계, 나 레시피, 어느 목표 재료인지');
+  eq(JSON.parse(dec(part.cmd)), { displayName: PART, variant: 1, craftCount: 2 }, '부품 2개(목표 1번 몫)');
+  ok(part.text.includes('목표 재료: ' + GOAL) && part.text.includes('레시피 1: 황야의 마나석·철괴'), '왜·어느 레시피인지 줄에 보임');
+  ok(!pG.lines.some((l) => l.key === 'craft:' + GOAL), '부품이 없으니 목표 제작은 다음 묶음');
+  eq(planText({ lines: [part] }).slice(0, 1), '★', '목표 줄 표시');
+  // 나) 황야의 마나석이 모자라면(직접 구할 것) 가 레시피로
+  const pGa = buildPlan({ read: { ...rdG, bag: { ...rdG.bag, '황야의 마나석': 1 } }, settings: STG, need: [], now });
+  eq(pGa.lines.find((l) => l.key === 'craft:' + PART).variant, 0, '황야가 모자라면 가(마나석)');
+  // 제작표에 번호를 적어 두면 그 레시피
+  const STv = { ...STG, laborRecipes: [...RC, { name: PART, how: '제작', makes: 1, variant: 0, inputs: partGa.inputs }] };
+  eq(buildPlan({ read: rdG, settings: STv, need: [], now }).lines.find((l) => l.key === 'craft:' + PART).variant, 0, '제작표 번호(이름#0)가 먼저');
+  // 다) 부품이 있으면 목표 제작: 지금 재료로 되는 만큼(부품 6개 → 3번), 줄에 '목표: 가방 n/유지 수'
+  const rdG2 = { ...rdG, bag: { ...rdG.bag, [PART]: 6 }, craft: { ...rdG.craft, [GOAL]: [{ ...top, ok: true, reason: '' }] } };
+  const g2 = buildPlan({ read: rdG2, settings: STG, need: [], now }).lines.find((l) => l.key === 'craft:' + GOAL);
+  eq([g2.count, g2.text], [3, `${GOAL} 3개 제작 (목표: 가방 3/15)`]);
+  // 라) 유지 수만큼 있으면 안 만듦
+  ok(!buildPlan({ read: { ...rdG2, bag: { ...rdG2.bag, [GOAL]: 15 } }, settings: STG, need: [], now }).lines.some((l) => l.step === STEP.target), '유지 수면 목표 줄 없음');
+  // 마) 맨 위 제작이 시설 레벨로 막혔으면 재료만 1번 만들 만큼(부품 2개) 준비
+  const pB = buildPlan({ read: { ...rdG, craft: { ...rdG.craft, [GOAL]: [{ ...top, reason: 'insufficient_facility_level' }] } }, settings: STG, need: [], now });
+  eq(pB.lines.filter((l) => l.step === STEP.target).map((l) => [l.key, l.count]), [['craft:' + PART, 2]], '재료 1번 몫만');
+  ok(pB.notes.some((x) => x.startsWith(GOAL + ': ') && x.includes('재료만 1번 만들 만큼')), '이유');
+  ok(!buildPlan({ read: { ...rdG, bag: { ...rdG.bag, [PART]: 2 }, craft: { ...rdG.craft, [GOAL]: [{ ...top, reason: 'insufficient_facility_level' }] } }, settings: STG, need: [], now }).lines.some((l) => l.step === STEP.target), '1번 몫이 있으면 더 안 만듦');
+  // 바) 목표가 레벨업보다 먼저(같은 제작 줄끼리 순서), 레벨업은 제작 스킬 6개만
+  const ARMg = { name: '사슬 갑옷 장갑S', variant: null, ok: true, reason: '', makes: 1, inputs: [{ name: '가죽', qty: 1 }] };
+  const STL = { ...STG, laborLevel: [{ skill: '중갑 제작', how: '제작', name: '사슬 갑옷 장갑S', variant: null, count: 1 }, { skill: '나무 베기', how: '채집', name: '통나무', variant: null, count: 1 }] };
+  const rdL2 = { ...rdG2, skills: [{ name: '나무 베기', level: 3, ratio: 0.1 }, { name: '중갑 제작', level: 10, ratio: 0.1 }], craft: { ...rdG2.craft, '사슬 갑옷 장갑S': [ARMg] }, bag: { ...rdG2.bag, 가죽: 10 } };
+  const pL = buildPlan({ read: rdL2, settings: STL, need: [], now, gatherable: [{ name: '통나무', toolOk: true }] });
+  eq(pL.lines.filter((l) => l.kind === 'craft').map((l) => l.name), [GOAL, '사슬 갑옷 장갑S'], '목표 → 레벨업');
+  ok(!pL.lines.some((l) => l.key === 'gather:통나무' && l.levelUp), '채집 스킬(나무 베기) 레벨업은 안 함');
+  // 사) 교환 부족분은 목표·레벨업 다음. 주간 교환 몫(weekly)은 주간 마감 24시간 전부터
+  const W = [{ name: '통나무', need: 30, weekly: 25 }];
+  const gl = [{ name: '통나무', toolOk: true }];
+  const pW = buildPlan({ read: { ...rdG2, bag: { ...rdG2.bag, 통나무: 5 } }, settings: STG, need: W, now, gatherable: gl });
+  ok(!pW.lines.some((l) => l.key === 'gather:통나무'), '일일 몫(5)은 있고 주간 몫은 아직');
+  ok(pW.notes.includes('통나무: 주간 교환 몫은 마감 24시간 전부터 구해요'));
+  const sun = Date.UTC(2026, 11, 20, 3); // 일 12:00 KST, 마감(월 06:00)까지 18시간
+  ok(buildPlan({ read: { ...rdG2, at: sun, bag: { ...rdG2.bag, 통나무: 5 } }, settings: STG, need: W, now: sun, gatherable: gl }).lines.some((l) => l.key === 'gather:통나무' && l.step === STEP.trade), '마감 24시간 안이면 주간 몫도');
+  ok(buildPlan({ read: { ...rdG2, bag: { ...rdG2.bag, 통나무: 5 } }, settings: STG, need: W, mode: '준비', now, gatherable: gl }).lines.some((l) => l.key === 'gather:통나무'), '교환 준비는 다');
+  ok(buildPlan({ read: { ...rdG2, bag: { ...rdG2.bag, 통나무: 0 } }, settings: STG, need: W, now, gatherable: gl }).lines.some((l) => l.key === 'gather:통나무'), '일일 몫이 모자라면 캠');
+  // 아) 목표 재료 가공: 시설에 먼저(비워 둔 칸도 씀), 정렬도 레벨업 재료 가공보다 앞
+  const SHA = { alter: { '산성 용액': { inputs: [{ name: '독초', qty: 5 }], makes: 1, src: '확인', fac: '약품 가공 시설', sec: 60 } }, fac: { '약품 가공 시설': { slots: 7, src: '가득' } } };
+  const rdA = { ...rdG2, bag: { ...rdG2.bag, '산성 용액': 0, 독초: 100 } };
+  const pA = buildPlan({ read: rdA, settings: STG, need: [], now, shop: SHA, gatherable: [{ name: '독초', toolOk: true }] });
+  const acid = pA.lines.filter((l) => l.key === 'alter:산성 용액');
+  ok(acid.length >= 1 && acid.every((l) => l.step === STEP.target && l.text.includes('목표 재료: ' + GOAL)), '목표 재료 가공 넣기');
+  eq(pA.goalFacs, ['약품 가공 시설'], '목표 재료 시설');
+  // 목표 재료 시설엔 낮에 긴 후반 재료 가공을 안 넣음(문구도 목표 재료 시설)
+  const SHL = { alter: { ...SHA.alter, '긴 약': { inputs: [{ name: '독초', qty: 1 }], makes: 1, src: '확인', fac: '약품 가공 시설', sec: 9000 } }, fac: SHA.fac };
+  const pLL = buildPlan({ read: { ...rdA, alter: [...rdA.alter, { name: '긴 약', ok: true, makes: 1, reason: '', missing: [] }] }, settings: { ...STG, laborLate: [{ name: '긴 약', target: 3 }] }, need: [], now, shop: SHL, gatherable: [{ name: '독초', toolOk: true }] });
+  ok(!pLL.lines.some((l) => l.key === 'alter:긴 약'), '긴 가공은 목표 재료 시설에 안 넣음');
+  ok(pLL.notes.includes('긴 약: 긴 가공이라 낮엔 목표 재료 시설(약품 가공 시설)에 안 넣어요'));
+  // 자) 재료 채집: 독초가 모자라면 캠(목표 재료), 시설이 가득이면 ⑦ 빈자리로 다음 TARGET_AHEAD번 몫을 캠
+  const rdC = { ...rdA, bag: { ...rdA.bag, 독초: 0 } };
+  const pC = buildPlan({ read: rdC, settings: STG, need: [], now, shop: SHA, gatherable: [{ name: '독초', toolOk: true }] });
+  const herb = pC.lines.find((l) => l.key === 'gather:독초');
+  ok(herb && herb.step === STEP.target && !herb.fill, '목표 재료 채집');
+  const busy = Array.from({ length: 7 }, () => ({ name: '다른 약', facility: '약품 가공 시설', done: false, state: 'InProgress', left: 3000 }));
+  // 독초가 1번 몫(5)은 있어 본 계획은 캘 게 없음 → ⑦이 다음 2번 몫(10 − 5)을 캠
+  const pF = buildPlan({ read: { ...rdC, works: busy, bag: { ...rdC.bag, '산성 용액': 0, 독초: 5 } }, settings: { ...STG, laborTargets: [{ name: GOAL, keep: 30 }] }, need: [], now, shop: SHA, gatherable: [{ name: '독초', toolOk: true }] });
+  const fill = pF.lines.find((l) => l.key === 'gather:독초');
+  ok(fill && fill.fill, '시설이 가득이면 ⑦ 빈자리로 목표 재료 채집');
+  ok(fill && fill.target >= 5, '다음 2번 몫(독초 5 × 2) − 가방 5 + 여유');
+  ok(pF.notes.includes('산성 용액: 가공 자리 없음(약품 가공 시설 7칸)'), '본 계획은 자리가 없어 못 넣음');
+  // 차) 끝난 목표 재료 가공은 방문 시각 전이어도 받음
+  const SHV = { ...SHA, fac: { '약품 가공 시설': { slots: 7, src: '가득', lv: now - 60_000 } } };
+  const doneW = [{ name: '산성 용액', facility: '약품 가공 시설', done: true, state: 'Completed', left: 0 }, { name: '산성 용액', facility: '약품 가공 시설', done: false, state: 'InProgress', left: 3000 }];
+  const pV = buildPlan({ read: { ...rdA, works: doneW }, settings: STG, need: [], now, shop: SHV });
+  const col = pV.lines.find((l) => l.kind === 'collect');
+  ok(col && col.name === '약품 가공 시설', '목표 재료 받기');
+  // 카) 연금술 부스러기를 쓰는 목표인데 5000개 아래면 알림용 scrapLow(교환용 몫은 먼저 남김)
+  const topS = C(GOAL, null, true, [{ name: '연금술 부스러기', qty: 10 }]);
+  const STS = { ...STG, laborRecipes: [...RC, { name: '연금술 부스러기', how: '직접', makes: 1, variant: null, inputs: [] }] };
+  const pS = buildPlan({ read: { ...rdG, craft: { [GOAL]: [topS] }, bag: { ...rdG.bag, '연금술 부스러기': 120 } }, settings: STS, need: [{ name: '연금술 부스러기', need: 100 }], now });
+  eq(pS.scrapLow, 120, '5000 아래');
+  eq(SCRAP_LOW, 5000);
+  eq(pS.lines.find((l) => l.key === 'craft:' + GOAL).count, 2, '교환용 100개를 남기고 20개로 2번');
+  eq(buildPlan({ read: { ...rdG, craft: { [GOAL]: [topS] }, bag: { ...rdG.bag, '연금술 부스러기': 6000 } }, settings: STS, need: [], now }).scrapLow, null);
+  // 타) 밤(야근)·교환 준비엔 목표 안 함
+  ok(!buildPlan({ read: rdG, settings: STG, need: [], now, mode: '준비' }).lines.some((l) => l.step === STEP.target));
+}
+
+// ---------- 33번: 같은 이름 요리·제작은 variant로(커넥터가 variant 없으면 ambiguous_recipe로 거절) ----------
+{
+  const P = (variant, ok, inputs) => ({ name: '부품', variant, ok, reason: ok ? '' : 'not_enough_ingredient', makes: 1, inputs });
+  const rdV = { ...rd2, skills: [], missions: [], works: [], completed: [], uses: {}, alter: [], craft: { 부품: [P(0, true, [{ name: '감자', qty: 1 }]), P(1, true, [{ name: '양파', qty: 1 }])] }, bag: { ...rd2.bag, 감자: 50, 양파: 50 } };
+  const STV = { ...ST, laborBase: [], laborLate: [], laborRecipes: [...ST.laborRecipes, { name: '부품', how: '제작', makes: 1, variant: null, inputs: [] }] };
+  const l = buildPlan({ read: rdV, settings: STV, need: [{ name: '부품', need: 3 }], now: 1000 }).lines.find((x) => x.key === 'craft:부품');
+  eq(JSON.parse(dec(l.cmd)).variant, 0, '같은 이름이면 늘 variant를 붙임(되는 것 중 첫째)');
+  const l1 = buildPlan({ read: { ...rdV, craft: { 부품: [P(0, false, [{ name: '감자', qty: 1 }]), P(1, true, [{ name: '양파', qty: 1 }])] }, bag: { ...rdV.bag, 감자: 0 } }, settings: STV, need: [{ name: '부품', need: 3 }], now: 1000 }).lines.find((x) => x.key === 'craft:부품');
+  eq(JSON.parse(dec(l1.cmd)).variant, 1, '되는 레시피로');
+}
+
+// ---------- 34번: 멈춤이 안 먹으면 다시 보내기, 늘 넘치는 채집은 어림을 줄임 ----------
+{
+  eq([STOP_LEAD_S, STOP_RETRY_MAX, GATHER_SLACK_NEG], [5, 2, 0.6]);
+  ok(stopAgain({ still: true, busy: true, popup: false, tries: 0 }), '20초 뒤에도 채집 호출이 안 끝났고 멈출 행동 있음 → 다시');
+  ok(!stopAgain({ still: true, busy: false, tries: 0 }), '멈출 행동 없음');
+  ok(!stopAgain({ still: true, busy: null, tries: 0 }), '못 읽음');
+  ok(!stopAgain({ still: false, busy: true, tries: 0 }), '호출이 끝났으면');
+  ok(!stopAgain({ still: true, busy: true, popup: true, tries: 0 }), '팝업 표시가 있으면 안 보냄');
+  ok(stopAgain({ still: true, busy: true, tries: 1 }) && !stopAgain({ still: true, busy: true, tries: 2 }), '최대 2번');
+  // 12-18 진정초(이동 109초, 개당 3초): 목표 30개에 46·46·38개 → 여유가 0 아래로 줄고 이동의 60%에서 멈춤
+  let r = { per: 3, travel: 109, n: 3, t: 1 };
+  r = learnGatherRate(r, 46, 270, { cut: 'target', target: 30 });
+  eq([r.per, r.slack], [3.2, -51], '개당 3 × 0.6 + 3.5 × 0.4 = 3.2초, 여유 −(46 − 30) × 3.2초');
+  r = learnGatherRate(r, 46, 230, { cut: 'target', target: 30 });
+  eq(r.slack, -65, '한도: 이동 109초의 60%');
+  eq(gatherDueAt(0, 30, r), Math.round((109 - 65 + 30 * r.per - 5) * 1000), '어림 = 이동 + 여유(음수) + 목표 × 개당 − 5초');
+  eq(gatherDueAt(0, 1, { per: 1, travel: 10, slack: -6 }), 10_000, '시작에서 최소 10초');
+  eq(learnGatherRate({ per: 3, travel: 109, slack: -40, n: 3, t: 1 }, 10, 200, { cut: 'target', target: 30 }).slack, 20, '모자라면 다시 늘림(−40 + 20 × 3)');
+}
+
+// ---------- 35번: 켜지 않은 자동 낚시 멈춤 — 낚시 중 기억 ----------
+{
+  eq(fishingAfter('농어', [{ kind: 'stop', ok: false, error: 'invalid_state' }]), null, '이미 멈춰 있었으면 지움');
+  eq(fishingAfter('농어', [{ kind: 'stop', ok: true }]), null, '멈춤 성공');
+  eq(fishingAfter('농어', [{ kind: 'stop', ok: false, error: 'timeout' }]), '농어', '못 알아본 실패는 그대로(다음 묶음에 다시 멈춤)');
+  eq(fishingAfter('농어', [{ kind: 'collect', ok: true }]), null, '다른 행동이 성공하면 낚시는 끊김');
+  eq(fishingAfter('농어', [{ kind: 'gather', ok: false, error: 'queue_full' }]), '농어', '실패한 행동은 안 셈');
+  eq(fishingAfter(null, [{ kind: 'collect', ok: true }, { kind: 'fish', name: '송어', ok: true }]), '송어', '낚시 성공이면 그 낚시');
+  eq(fishingAfter('농어', [{ kind: 'stop', ok: true }, { kind: 'fish', name: '송어', ok: false, error: 'tool_broken' }]), null);
+  eq(fishingAfter('농어', []), '농어', '아무것도 안 했으면 그대로');
 }
 
 console.log(`실행기 테스트: 확인 ${n}개 모두 통과`);

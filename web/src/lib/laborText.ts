@@ -2,9 +2,10 @@
 // - 제작표:   야채볶음 | 요리 | 감자 8, 양파 3        (한 번에 여러 개면 끝에 "| 3개씩", 같은 이름 레시피가 여럿이면 이름#번호)
 // - 기본 재료: 통나무 20~40                          (최대를 안 쓰면 최소의 2배)
 // - 후반 재료: 특급 목재 20
+// - 목표:     최상급 치명타 비약 15                   (이름 유지 수, 0이면 안 만듦)
 // - 레벨업 표: 요리 | 요리 | 야채볶음 | 2             (스킬 | 방법 | 대상 | 횟수)
 // - 사다 주세요 상점표: 셀러리 | 던바튼 식료품점 | 120   (이름 | 상점 | 가격(골드), 모르는 칸은 비움)
-import { LABOR_HOWS, type BuyShop, type LaborBase, type LaborHow, type LaborLate, type LaborLevel, type LaborRecipe } from './types';
+import { LABOR_HOWS, type BuyShop, type LaborBase, type LaborHow, type LaborLate, type LaborLevel, type LaborRecipe, type LaborTarget } from './types';
 
 type Parsed<T> = { list: T[]; error: string | null };
 
@@ -115,6 +116,25 @@ export function parseLate(text: string): Parsed<LaborLate> {
     list.push({ name: q.name, target: q.qty });
   }
   if (list.length > 60) return { list, error: '후반 재료는 60줄까지만 돼요.' };
+  return { list, error: null };
+}
+
+export function targetsToText(list: LaborTarget[]): string {
+  return list.map((t) => `${t.name} ${t.keep}`).join('\n');
+}
+
+export function parseTargets(text: string): Parsed<LaborTarget> {
+  const list: LaborTarget[] = [];
+  const seen = new Set<string>();
+  for (const { n, l } of lines(text)) {
+    const at = `목표 ${n}번째 줄`;
+    const q = nameQty(l);
+    if (!q || !nameOk(q.name) || q.qty > 100000) return { list, error: `${at}: '최상급 치명타 비약 15'(이름 유지 수)처럼 써 주세요.` };
+    if (seen.has(q.name)) return { list, error: `${at}: ${q.name}이(가) 두 번 있어요.` };
+    seen.add(q.name);
+    list.push({ name: q.name, keep: q.qty });
+  }
+  if (list.length > 10) return { list, error: '목표는 10줄까지만 돼요.' };
   return { list, error: null };
 }
 

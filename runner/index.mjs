@@ -33,9 +33,10 @@ import {
   parseRead, planReadCommands, planText, readTargets, recipeLookupCommands, recipesFromLookup, retryFirst, snapshotOf, bagOfCall, ITEMS_CMD,
   actionCleared, gainedOf, messageOf, usageOf, toolNameOf, stoppedBy, gatherDueAt, learnGatherRate, NIGHT_WAKE, blockFor, withBagReads,
   ACTIVITY_CMD, activityStoppable, stopOutcome, fallBlock, STEP, restReason, rawOf, fishWaitUntil,
+  stopAgain, fishingAfter, targetsOf, STOP_RETRY_MS, SCRAP_NAME, SCRAP_LOW,
 } from './lib/plan.mjs';
 import { nightLeft, workChange } from './lib/work.mjs';
-import { cleanShop, emptyShop, fillShop, learnDiff, learnFull, learnRead, markLevelFacs, pickAlter, shopFromRows, shopRows } from './lib/workshop.mjs';
+import { cleanShop, emptyShop, fillShop, learnDiff, learnFull, learnRead, markLevelFacs, nameAlter, shopFromRows, shopRows } from './lib/workshop.mjs';
 
 const ONCE = process.argv.includes('--once');
 const RUNNER_ID = 'r' + randomUUID().replace(/-/g, '').slice(0, 15);
@@ -414,10 +415,11 @@ let lastStop = { at: 0, out: '' };
 
 const POPUP_PROBE_MS = 20_000; // 멈춤을 보낸 뒤 이만큼 지나도 채집 호출이 안 끝나면 지금 행동을 한 번 읽어 남김(28번 가)
 /**
- * 팝업 중 커넥터 답 모으기(28번 가): 실행기가 멈춘 채집 호출이 POPUP_PROBE_MS 뒤에도 안 끝났으면
- * get_activity를 한 번 읽어 그대로 기록한다(보통은 몇 초 안에 끝남. 팝업이면 1~3분 더 걸렸음). 감지·처리는 아직 안 함.
+ * 멈춤 확인(28번 가·34번): 실행기가 멈춘 채집 호출이 POPUP_PROBE_MS 뒤에도 안 끝났으면 get_activity를 한 번 읽어 그대로 기록한다
+ * (보통은 몇 초 안에 끝남. 팝업이면 1~3분 더 걸렸음). '멈출 행동 있음'이고 팝업 표시가 없으면 멈춤이 안 먹은 것이라
+ * stop_action을 다시 보내고 STOP_RETRY_MS 뒤 또 본다(최대 STOP_RETRY_MAX번, 12-18 진정초는 멈춤이 안 먹어 80개를 더 캠).
  */
-function probeAfterStop(line, inf, stopAt) {
+function probeAfterStop(line, inf, stopAt, tries = 0) {
   const job = current;
   setTimeout(async () => {
     try {
@@ -426,11 +428,17 @@ function probeAfterStop(line, inf, stopAt) {
       const c = a.calls.find((x) => x.command === ACTIVITY_CMD);
       const busy = activityStoppable(c);
       const still = !!current && current === job && current.handle.inflight() === inf;
-      log(`  팝업 기록(28번): ${line.name} 멈춤 보낸 뒤 ${Math.round((Date.now() - stopAt) / 1000)}초째 채집 호출이 ${still ? '안 끝남' : '방금 끝남'} → get_activity: ${busy === true ? '멈출 행동 있음' : busy === false ? '멈출 행동 없음' : '못 읽음'}${c && isPopup(c.stdout) ? ' · 팝업 표시 있음' : ''} · ${rawOf(c)}`);
+      const popup = !!(c && isPopup(c.stdout));
+      log(`  팝업 기록(28번): ${line.name} 멈춤 보낸 뒤 ${Math.round((Date.now() - stopAt) / 1000)}초째 채집 호출이 ${still ? '안 끝남' : '방금 끝남'} → get_activity: ${busy === true ? '멈출 행동 있음' : busy === false ? '멈출 행동 없음' : '못 읽음'}${popup ? ' · 팝업 표시 있음' : ''} · ${rawOf(c)}`);
+      if (stopAgain({ still, busy, popup, tries })) {
+        const at = Date.now();
+        await runStopAction(`${line.name}: 멈춤이 안 먹어 다시 보내요(${tries + 2}번째)`);
+        probeAfterStop(line, inf, at, tries + 1);
+      }
     } catch (e) {
       log('  팝업 기록(28번) 실패: ' + e.message);
     }
-  }, Math.max(0, stopAt + POPUP_PROBE_MS - Date.now()));
+  }, Math.max(0, stopAt + (tries ? STOP_RETRY_MS : POPUP_PROBE_MS) - Date.now()));
 }
 /** 퇴근 신호로 보낸 stop_action(퇴근 결과에 씀, 두 번 보내지 않게) */
 let stopAsked = null;
@@ -1054,7 +1062,7 @@ async function readGame(settings, need, cmdId, kind) {
 async function ensureRecipes(settings, need, read, cmdId, kind) {
   const recipes = Array.isArray(settings.laborRecipes) ? settings.laborRecipes.slice() : [];
   const have = new Set(recipes.map((r) => r && r.name));
-  let names = need.map((r) => r.name);
+  let names = [...need.map((r) => r.name), ...targetsOf(settings).map((t) => t.name)]; // 목표(계속 만들 것)도 사슬을 배움
   for (const r of recipes) for (const i of (r && r.inputs) || []) names.push(i.name);
   // 레벨업 재료인데 구하는 방법을 몰랐던 것(지난 계획): 캘 수도 만들 수도 없으면 '직접' → 사다 주세요
   const lvNames = new Set((state.levelUnknown || []).filter((n) => typeof n === 'string' && n));
@@ -1304,6 +1312,10 @@ async function laborBatch(settings, gameRunning) {
   for (const l of run.filter((x) => x.kind === 'fish' && x.cutAt)) log(`  ${l.text}: 가공 시설 방문(${hhmm(l.cutAt)})에 맞춰 멈춰요`);
   if (plan.notes.length) log('  참고: ' + plan.notes.slice(0, 6).join(' / '));
   if (plan.levelWhy && plan.levelWhy.length) log('  레벨업 못 한 스킬: ' + plan.levelWhy.join(' / '));
+  if (plan.scrapLow != null) {
+    log(`  ${SCRAP_NAME} ${plan.scrapLow}개: 목표 재료인데 ${SCRAP_LOW}개 아래예요(교환용 몫은 먼저 남겨요)`);
+    notify({ title: `${SCRAP_NAME} 부족`, body: `목표 재료 ${SCRAP_NAME}가 ${plan.scrapLow}개예요(${SCRAP_LOW}개 아래). 교환용 몫은 먼저 남겨요.`, key: 'scrap-low', repeatMs: 24 * 3_600_000 });
+  }
   const rest = plan.lines.filter((l) => !run.includes(l));
   let idx = 0;
   const showLine = () => {
@@ -1344,9 +1356,7 @@ async function laborBatch(settings, gameRunning) {
           cutSent.push(stopAt);
           cutStopAt.set(l.key, stopAt);
           runStopAction(visit ? `가공 시설 방문 시각(${hhmm(l.cutAt)}): 채집 멈춤` : `${l.name} 목표 ${l.target}개: 채집 멈춤`)
-            .then((out) => {
-              if (out !== 'error') probeAfterStop(l, inf, stopAt);
-            })
+            .then(() => probeAfterStop(l, inf, stopAt)) // 결과를 못 알아봤어도 20초 뒤 확인(34번)
             .catch((e) => log('채집 멈춤 실패: ' + e.message));
         }
       }
@@ -1401,9 +1411,15 @@ async function laborBatch(settings, gameRunning) {
   const fullAlters = new Set(); // 가득 참(queue_full)으로 못 넣은 가공 이름 → 그 시설 칸 수를 배움
   const matched = matchCalls(run, r.calls);
   const lineCalls = new Set(matched.map((m) => m.call).filter(Boolean)); // 줄로 쓴 호출(다음 묶음 읽기에서 뺌)
+  const results = []; // 줄마다 결과(자동 낚시 기억, 35번)
   for (const { line, call, tries } of matched) {
     if (!call || line.kind === 'read') continue;
     const c = classifyCall(call);
+    results.push({ kind: line.kind, name: line.name, ok: c.outcome === 'ok', error: c.code || '' });
+    if (line.kind === 'stop' && c.code === 'invalid_state') {
+      log('  자동 낚시 멈춤: 이미 멈춰 있었어요'); // 실패 아님(35번: 낚시가 먼저 끝났거나 다른 행동으로 끊김)
+      continue;
+    }
     if (line === verifyLine && c.outcome === 'ok') verifyCall = call;
     if (line.kind === 'collect') {
       // 받기에 실패한 이름은 COLLECT_RETRY_MS 동안 다른 이름으로(12-16 금속 시설 헛걸음 원인 찾기)
@@ -1560,13 +1576,12 @@ async function laborBatch(settings, gameRunning) {
       if (labor.toolBroken[line.name] || Object.values(state.tools || {}).some((v) => v.items.includes(line.name))) toolFixed(line.name, '채집 성공');
     }
     if (line.levelUp) labor.levelLog = [...labor.levelLog, line.key].slice(-6); // 같은 레벨업 제작 연달아 막기용
-    if (line.kind === 'stop') labor.fishing = null;
     if (line.kind === 'fish') {
-      labor.fishing = line.name;
       // 다음 가공 시설 방문 시각(cutAt)이 먼저 오면 그때까지만 기다림 → 그 묶음이 낚시를 멈추고 들름
       labor.waitUntil = fishWaitUntil(Date.now(), settings.laborFishMin || 10, line.cutAt, VISIT_WAKE_MS);
     }
   }
+  labor.fishing = fishingAfter(labor.fishing, results); // 멈춤 성공·이미 멈춤·다른 행동 성공이면 지움, 낚시 성공이면 그 낚시
   saveState();
   labor.gatherLog = [...labor.gatherLog, gathered].slice(-5);
   // 실행 끝에 읽은 상태: 다 읽었으면 작업분을 바로 기록하고 다음 묶음에 씀
@@ -1578,8 +1593,8 @@ async function laborBatch(settings, gameRunning) {
   const bagAfter = k >= 0 ? bagAt(k + 1) : null;
   if (verifyCall && !(bagBefore && bagAfter)) log(`  가공 재료 확인 못 함: ${verifyLine.name} 넣기 바로 앞뒤 가방 읽기가 없어요 → 다음 묶음에 다시`);
   if (verifyCall && bagBefore && bagAfter) {
-    // 만드는 수: 계획이 고른 것(같은 이름이면 pickAlter와 같은 것)
-    const a = pickAlter((read.alter || []).filter((x) => x.name === verifyLine.name), state.shop);
+    // 만드는 수: 이름으로 넣으면 들어가는 것(같은 이름이면 목록 첫 번째, 33번)
+    const a = nameAlter((read.alter || []).filter((x) => x.name === verifyLine.name));
     const makes = verifyLine.makes || (a ? a.makes : 0);
     const ch = learnDiff(state.shop, verifyLine.name, bagBefore, bagAfter, { cats: { ...read.cats, ...(nr.cats || {}) }, makes, same: verifyLine.same || '' });
     if (ch) {

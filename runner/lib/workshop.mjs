@@ -130,6 +130,13 @@ export function pickAlter(entries, shop = null) {
     .map((a, i) => ({ a, i }))
     .sort((x, y) => alterRank(x.a) - alterRank(y.a) || known(x.a) - known(y.a) || shortOf(x.a) - shortOf(y.a) || x.i - y.i)[0].a;
 }
+/**
+ * 같은 이름 가공 여럿 중 '이름으로 넣으면 들어가는 것' = 목록 첫 번째(33번, 12-18). 가방 차이로 확인한 재료가 모두
+ * 첫 번째와 같았다(강철괴·실크·은합금괴·최상급 목재·운철괴). 최상급 가죽은 두 번째가 되는데 첫 번째가 들어가 7번 재료 부족.
+ */
+export function nameAlter(entries) {
+  return (entries || []).find(Boolean) || null;
+}
 /** 같은 이름 가공들의 모양(만드는 수만: 넣을 수 있는지는 가방에 따라 바뀜). 1개면 '' */
 export function sameSig(entries) {
   const l = (entries || []).filter(Boolean);
@@ -182,7 +189,7 @@ function changes() {
 }
 
 /**
- * 읽은 게임 상태로 배우기(shop을 고침): 가공 목록의 모자란 재료(같은 이름이 여럿이면 계획과 같은 순서로 고른 것, pickAlter),
+ * 읽은 게임 상태로 배우기(shop을 고침): 가공 목록의 모자란 재료(같은 이름이 여럿이면 이름으로 넣으면 들어가는 첫 번째, nameAlter),
  * 같은 이름 가공의 모양(shop.alter[이름].same: { sig, n, list, at, went? }, 모양이 바뀔 때만),
  * 가공 현황의 시설·가공 시간, 시설 작업 수가 알던 칸 수보다 많으면 칸 수를 늘림. 바뀐 줄 [{ kind, name }]을 돌려준다.
  */
@@ -202,7 +209,7 @@ export function learnRead(shop, read, now = Date.now()) {
       delete cur0.same; // 같은 이름이 하나로 돌아옴
       ch.add('가공 재료', name);
     }
-    const a = pickAlter(group, shop);
+    const a = nameAlter(group); // 이름으로 넣으면 들어가는 것(33번)
     if (a.ok || a.reason !== 'not_enough_ingredient') continue;
     const miss = (a.missing || []).filter((m) => m && m.req > 0).map((m) => ({ name: m.name, qty: m.req }));
     if (!miss.length) continue;

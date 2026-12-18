@@ -220,7 +220,7 @@ export function Storehouse({
         <div className="border-b border-[#1F2229] px-4 py-2.5 flex items-baseline justify-between gap-3 text-[13px]">
           <span className="font-semibold text-[#F87171]">가방 정리 필요</span>
           <span className="text-[12.5px] text-[#8A8F98] tabular-nums text-right">
-            가방 {bagPct}% · {bagLimit}%부터 레벨업 채집을 쉬어요
+            가방 {bagPct}% · {bagLimit}%부터 목표·레벨업 재료 채집을 쉬어요
           </span>
         </div>
       )}

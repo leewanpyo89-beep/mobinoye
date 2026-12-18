@@ -157,7 +157,8 @@ function runnerSync_(b) {
   var prep = null;
   if ((command && (command.kind === '점호' || command.kind === '노동' || command.kind === '준비' || command.kind === '야근' || command.kind === '자유')) || holding.length) {
     var p = currentPrep_(null, now);
-    prep = { names: p.names, need: p.rows.map(function (r) { return { name: r.name, need: r.need }; }), week: p.week };
+    // need의 weekly: 그중 매주 항목 몫(실행기는 주간 마감 24시간 전부터만 이 몫을 구함)
+    prep = { names: p.names, need: p.rows.map(function (r) { var w = p.weekly && p.weekly[r.name]; return w ? { name: r.name, need: r.need, weekly: w } : { name: r.name, need: r.need }; }), week: p.week };
   }
   // 쓰기는 여기서 한 번에
   dirty.forEach(function (row) { writeRow_(t, row); });
