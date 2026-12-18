@@ -23,7 +23,7 @@ import {
   parseRead, planReadCommands, planText, readTargets, recipeLookupCommands, recipesFromLookup, retryFirst, skillOrder, snapshotOf,
   actionCleared, gainedOf, levelFirst, messageOf, usageOf, buyList, keepBuy, refreshBuyBag, BUY_KEEP_MS, isFood, bagOfCall, ITEMS_CMD, STEP, toolNameOf, stoppedBy, gatherTarget, gatherDueAt, LATE_FILL_GATHER, restReason, rawOf, learnGatherRate, weekEndsAt, nextKstAt,
   FAC_BLOCK_MS, blockFor, withBagReads, stopOutcome, activityStoppable, ACTIVITY_CMD, GOLD_CMD, goldOfCall,
-  fallBlock, FALL_REST_MS, FALL_DAY_MAX, GATHER_SLACK_MAX,
+  fallBlock, FALL_REST_MS, FALL_DAY_MAX, GATHER_SLACK_MAX, fishWaitUntil, MIN_GATHER_MS,
 } from '../runner/lib/plan.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -428,9 +428,14 @@ eq(JSON.parse(dec(bar.cmd)), { displayName: '철괴(철 광석)' });
 // 강철괴의 모자란 재료 '철 괴'는 가방의 '철괴'로 셈(3 − 1 = 2개 부족 → 철괴 가공)
 const pI3 = buildPlan({ read: { ...rdI, alter: [IRON[0], { ...IRON[1], ok: true, reason: '', missing: [] }, IRON[2]] }, settings: ST, need: [{ name: '강철괴', need: 1 }], gatherable: gI, now: 1000 });
 eq(pI3.lines.filter((l) => l.key === 'alter:철괴(철 광석)' && l.step === 3).length, 1, "철괴(철 광석) 재료는 기본값(확인 전)이라 1번");
-const SHI = { alter: { '철괴(철 광석)': { inputs: [{ name: '철 광석', qty: 10 }], makes: 1, src: '확인', fac: '금속 가공 시설' } }, fac: {} };
+const SHI = { alter: { '철괴(철 광석)': { inputs: [{ name: '철 광석', qty: 10 }], makes: 1, src: '확인', fac: '금속 가공 시설', sec: 30 } }, fac: {} };
 const pI4 = buildPlan({ read: { ...rdI, alter: [IRON[0], { ...IRON[1], ok: true, reason: '', missing: [] }, IRON[2]] }, settings: ST, need: [{ name: '강철괴', need: 1 }], gatherable: gI, now: 1000, shop: SHI });
 eq(pI4.lines.filter((l) => l.key === 'alter:철괴(철 광석)' && l.step === 3).length, 2, "'철 괴' 2개 부족 → 철괴(철 광석) 2번(확인된 재료)");
+// 가공 시간을 모르면 긴 것으로 봄(12-18): 레벨업 재료 시설(금속, 숏소드 사슬)엔 낮에 교환 가공을 안 넣음
+const SHI0 = { alter: { '철괴(철 광석)': { ...SHI.alter['철괴(철 광석)'], sec: 0 } }, fac: {} };
+const pI5 = buildPlan({ read: { ...rdI, alter: [IRON[0], { ...IRON[1], ok: true, reason: '', missing: [] }, IRON[2]] }, settings: ST, need: [{ name: '강철괴', need: 1 }], gatherable: gI, now: 1000, shop: SHI0 });
+eq(pI5.lines.filter((l) => l.key === 'alter:철괴(철 광석)' && l.step === 3).length, 0, '시간 모르는 교환 가공은 레벨업 재료 시설에 안 넣음');
+ok(pI5.notes.includes('철괴(철 광석): 가공 시간을 몰라 긴 가공으로 보고 낮엔 레벨업 재료 시설(금속 가공 시설)에 안 넣어요'), '이유');
 
 // 설정을 비우면 예전처럼 레벨 낮은 순(요리 먼저)
 eq(buildPlan({ read: { ...rdL, bag: bagOk }, settings: { ...ST, laborLevelFirst: '' }, need: [], now: 1000 }).lines.find((l) => l.levelUp).key, 'craft:야채볶음');
@@ -867,7 +872,17 @@ eq(buildPlan({ read: rd4, settings: ST4, need: [], now: 1000 }).lines.filter((l)
   eq(buildPlan({ read: rdLt, settings: STL, need: [], now: 1000 + 25 * 3600_000, shop: SHL }).lines.filter((l) => l.kind === 'alter').length, 5, '레벨업 시설 표시가 하루 지나면 넣음');
   eq(levelFacsOf(SHL, 2000), ['옷감 가공 시설']);
   const noFac = { ...SHL, alter: { '상급 옷감+': { ...SHL.alter['상급 옷감+'], fac: '' } } };
-  eq(buildPlan({ read: rdLt, settings: STL, need: [], now: 2000, shop: noFac }).lines.filter((l) => l.kind === 'alter').length, 1, '시설을 모르면 1번 넣어 보고 시설을 배움');
+  const pNoFac = buildPlan({ read: rdLt, settings: STL, need: [], now: 2000, shop: noFac });
+  eq(pNoFac.lines.filter((l) => l.kind === 'alter').length, 0, '시설을 모르면 레벨업 재료 시설일 수 있어 낮엔 안 넣음(12-18 12:51 최상급 실크가 옷감 시설을 16:26까지 막음)');
+  ok(pNoFac.notes.includes('상급 옷감+: 가공 시설을 몰라(레벨업 재료 시설일 수 있음) 낮엔 안 넣어요'), '이유');
+  const noFacNoLv = { ...noFac, fac: {} };
+  eq(buildPlan({ read: rdLt, settings: STL, need: [], now: 2000, shop: noFacNoLv }).lines.filter((l) => l.kind === 'alter').length, 1, '레벨업 재료 시설이 없으면 1번 넣어 보고 시설을 배움');
+  // 가공 시간을 모르면(어림값도) 긴 것으로 봄: 같은 시설·등급에 짧은 가공(5분)이 있어 어림이 짧아도 안 넣음
+  const estShop = { alter: { '상급 옷감+': { ...SHL.alter['상급 옷감+'], sec: 0 }, '상급 실크+': { inputs: [], makes: 1, src: '확인', fac: '옷감 가공 시설', sec: 300 } }, fac: SHL.fac };
+  eq(estimateSec(estShop, '상급 옷감+') > 0, true, '어림값은 있음');
+  const pEst = buildPlan({ read: rdLt, settings: STL, need: [], now: 2000, shop: estShop });
+  eq(pEst.lines.filter((l) => l.kind === 'alter').length, 0, '어림값이 짧아도 시간을 모르면 긴 가공');
+  ok(pEst.notes.includes('상급 옷감+: 가공 시간을 몰라 긴 가공으로 보고 낮엔 레벨업 재료 시설(옷감 가공 시설)에 안 넣어요'));
   const shM = emptyShop();
   eq([markLevelFacs(shM, ['금속 가공 시설'], 5), markLevelFacs(shM, ['금속 가공 시설'], 6), shM.fac['금속 가공 시설'].lv], [true, false, 5], '1시간 안엔 다시 안 적음');
   learnFull(shM, '금속 가공 시설', 8, 7);
@@ -897,6 +912,21 @@ eq(buildPlan({ read: rd4, settings: ST4, need: [], now: 1000 }).lines.filter((l)
   eq(keysOf(execLines([AL, G('a')], { now: T, nextAt: T + 2 * M })), ['alter:x'], '3분 안이면 채집 안 함');
   eq(keysOf(execLines([AL, C('c')], { now: T, nextAt: T + 6 * M, spare: G('lv') })), ['alter:x', 'craft:c', 'gather:lv@6'], '채집 줄이 없으면 짧은 레벨업 채집');
   eq(keysOf(execLines([AL, C('c')], { now: T, nextAt: null, spare: G('lv') })), ['alter:x', 'craft:c'], '방문이 없으면 그대로');
+  // 자동 낚시(12-18 12:52·13:03): 방문 시각에 맞춰 기다리고, 방문이 3분 안이면 안 켬(낚시 멈춤만 하고 방문)
+  const F = { kind: 'fish', key: 'gather:농어', name: '농어', text: '농어 자동 낚시' };
+  const STP = { kind: 'stop', key: 'stop' };
+  eq(keysOf(execLines([AL, F], { now: T, nextAt: T + 30 * M })), ['alter:x', 'gather:농어@30'], '방문이 멀어도 낚시는 방문 시각까지');
+  eq(keysOf(execLines([AL, F], { now: T, nextAt: T + 7 * M })), ['alter:x', 'gather:농어@7'], '7분 뒤 방문: 그때까지만 낚시');
+  eq(keysOf(execLines([AL, F], { now: T, nextAt: T + 2.5 * M })), ['alter:x'], '12:52처럼 방문 2분 반 전이면 낚시 안 켬');
+  eq(keysOf(execLines([STP, F], { now: T, nextAt: T + 40_000 })), ['stop'], '13:03처럼 방문 40초 전: 낚시 멈춤만(다시 안 켬)');
+  eq(keysOf(execLines([AL, G('a'), F], { now: T, nextAt: T + 12 * M })), ['alter:x', 'gather:a'], '방문 전 채집을 하면 낚시는 안 켬');
+  eq(keysOf(execLines([AL, C('c'), F], { now: T, nextAt: T + 4 * M })), ['alter:x', 'craft:c'], '제작 뒤 남은 시간(2분 반)이 짧으면 낚시 안 켬');
+  eq(keysOf(execLines([AL, F], { now: T, nextAt: null })), ['alter:x', 'gather:농어'], '방문이 없으면 설정한 시간만큼');
+  eq(MIN_GATHER_MS, 3 * M);
+  eq(fishWaitUntil(T, 10, null), T + 10 * M, '방문 없으면 낚시 시간 10분');
+  eq(fishWaitUntil(T, 10, T + 4 * M), T + 4 * M + 5000, '방문이 먼저면 방문 시각 + 5초');
+  eq(fishWaitUntil(T, 10, T + 30 * M), T + 10 * M, '방문이 낚시 시간보다 늦으면 낚시 시간');
+  eq(fishWaitUntil(T, 0, null), T + 10 * M, '설정이 없으면 10분');
 
   // 가공 재료 확인용 가방 읽기
   eq(bagOfCall({ exitCode: 0, stdout: JSON.stringify([{ DisplayName: '철괴', Count: 3, Location: 'Inventory' }]) }), sumItems([{ DisplayName: '철괴', Count: 3, Location: 'Inventory' }]).bag);
@@ -1152,12 +1182,15 @@ eq(toastForResult({ id: 'N1', kind: '야근' }, '완료', '완료: 야근 걸었
   const SH7o = { ...SH7, alter: { ...SH7.alter, 강철괴: { ...SH7.alter.강철괴, fac: '다른 시설' } } };
   eq(buildPlan({ read: rd7, settings: S7, need: [], now, shop: SH7o }).lines.filter((l) => l.kind === 'alter').map((l) => l.name), ['강철괴', '합금강괴']);
 
-  // 실크(시간 모름 → 기본 등급이라 짧음): 낮에 레벨업 재료 시설(옷감)에 넣음
+  // 실크(시간 모름, 같은 등급 어림 5분): 12-18부터 시간을 모르면 어림이 짧아도 긴 것으로 봐서 낮엔 레벨업 재료 시설(옷감)에 안 넣음
   const SHS = { alter: { ...shE.alter, '상급 옷감': { sec: 3000, fac: '옷감 가공 시설' }, 실크: { inputs: [{ name: '양털', qty: 5 }], makes: 1, src: '확인', fac: '옷감 가공 시설' } }, fac: { '옷감 가공 시설': { lv: now - 1000 } } };
   const rdS7 = { ...rd2, skills: [], missions: [], completed: [], works: [], uses: {}, at: now, alter: [{ name: '실크', ok: true, makes: 1, reason: '', missing: [] }], bag: { ...rd2.bag, 양털: 100, 실크: 0 } };
   const pS7 = buildPlan({ read: rdS7, settings: { ...ST, laborLate: [{ name: '실크', target: 2 }] }, need: [], now, shop: SHS });
-  eq(pS7.lines.filter((l) => l.kind === 'alter').length, 2, '어림 5분이면 짧은 가공이라 레벨업 시설에도 넣음');
-  eq(pS7.lines.find((l) => l.kind === 'alter').sec, 300);
+  eq(pS7.lines.filter((l) => l.kind === 'alter').length, 0, '어림 5분이어도 시간을 모르면 레벨업 시설엔 안 넣음');
+  ok(pS7.notes.includes('실크: 가공 시간을 몰라 긴 가공으로 보고 낮엔 레벨업 재료 시설(옷감 가공 시설)에 안 넣어요'));
+  // 실제로 배운 시간(5분)이면 넣음
+  const SHS5 = { ...SHS, alter: { ...SHS.alter, 실크: { ...SHS.alter.실크, sec: 300 } } };
+  eq(buildPlan({ read: rdS7, settings: { ...ST, laborLate: [{ name: '실크', target: 2 }] }, need: [], now, shop: SHS5 }).lines.filter((l) => l.kind === 'alter').length, 2, '배운 시간 5분이면 넣음');
 }
 
 // ---------- 18번: 먼저 할 스킬이 가공 자리로 막히면 그 사슬 맨 아래 채집 재료부터(다른 스킬 레벨업은 그다음) ----------
@@ -1658,7 +1691,7 @@ eq(isFood('특제 기력 보충 라임 주스', { '특제 기력 보충 라임 �
   ok(pB.levelFacs.includes(MF), '막힌 레벨업 재료의 시설도 레벨업 재료 시설');
   ok(!pB.lines.some((l) => l.kind === 'alter' && /^철괴/.test(l.name)), '철괴는 막혀서 안 넣음');
   ok((pB.blocks || []).some((b) => /^alter:철괴/.test(b.key)) || pB.notes.some((x) => /^철괴.*막혀서 쉬는 중$/.test(x)), '철괴는 막힘으로 남음');
-  ok(pB.notes.some((x) => x.startsWith('은합금괴: 긴 가공') && x.includes(MF)), '이유 남김');
+  ok(pB.notes.includes(`은합금괴: 가공 시간을 몰라 긴 가공으로 보고 낮엔 레벨업 재료 시설(${MF})에 안 넣어요`), '이유 남김(어림 50분이어도 시간 모름)');
   // 레벨업 재료 가공 자체가 막혀서(쉬는 중) 사슬에 다른 금속 가공이 없을 때도 금속 시설은 레벨업 재료 시설(시간을 아는 긴 은합금괴도 안 넣음)
   const SD = { ...SB, laborLevel: [{ skill: '중갑 제작', how: '가공', name: '철괴', variant: null, count: 1 }] };
   const rdD = { ...rdB, alter: rdB.alter.filter((x) => x.name !== '철괴'), craft: {} };

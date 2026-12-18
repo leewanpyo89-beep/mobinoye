@@ -833,12 +833,21 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
    */
   const lateTooLong = (k) => {
     const lf = new Set([...levelFacs, ...planLevelFacs, ...probeFacs]);
-    if (!k.fac || !lf.has(k.fac)) return false;
-    return !(k.sec > 0 && k.sec * 1000 <= unitMs);
+    if (!lf.size) return false;
+    // 시설을 모르면 레벨업 재료 시설일 수 있다고 본다(12-18 12:51 최상급 실크: 시설을 배우려고 1번 넣었더니
+    // 옷감 가공 시설이었고, 시간도 몰라서 그 시설을 16:26까지 막음). 레벨업 재료 시설이 없을 때만 넣어 보고 배운다.
+    if (k.fac && !lf.has(k.fac)) return false;
+    // 가공 시간을 모르면(같은 등급으로 어림한 값도) 긴 것으로 본다
+    return !(k.sec > 0 && !k.est && k.sec * 1000 <= unitMs);
   };
-  /** 낮에 레벨업 재료 시설에 안 넣을 긴 교환 가공(시간을 아는 것만, 모르면 넣음). 주간 마감 24시간 안이면 넣음 */
+  /** 낮에 안 넣는 이유: 시설·시간을 몰라서면 그 이유, 알면 null(부르는 쪽 문구) */
+  const unsureLong = (name, k) =>
+    !k.fac ? `${name}: 가공 시설을 몰라(레벨업 재료 시설일 수 있음) 낮엔 안 넣어요`
+      : !(k.sec > 0) || k.est ? `${name}: 가공 시간을 몰라 긴 가공으로 보고 낮엔 레벨업 재료 시설(${k.fac})에 안 넣어요`
+        : null;
+  /** 낮에 레벨업 재료 시설에 안 넣을 긴 교환 가공(시간·시설을 모르면 긴 것으로 봄). 주간 마감 24시간 안이면 넣음 */
   const weekUrgent = weekEndsAt(now) - now < WEEK_URGENT_MS;
-  const tradeTooLong = (k) => !prepOnly && !night && !weekUrgent && k.sec > 0 && lateTooLong(k);
+  const tradeTooLong = (k) => !prepOnly && !night && !weekUrgent && lateTooLong(k);
   const inUsed = new Map(); // 시설에서 곧 받을 양 중 이번 목록에서 셈에 넣은 양
   /** 가공품 name이 시설에서 q개 들어오는 셈으로 치고, 그만큼 뺀 나머지를 돌려준다 */
   const takeIncoming = (n, q) => {
@@ -1098,7 +1107,7 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
       if (step === STEP.level && k.fac) planLevelFacs.add(k.fac);
       if (night) return nightAlter(name, a, k, rest, tag, depth);
       if (step === STEP.late && !prepOnly && lateTooLong(k)) {
-        notes.push(`${name}: 긴 가공이라 낮엔 레벨업 재료 시설(${k.fac || '시설 모름'})에 안 넣어요`);
+        notes.push(unsureLong(name, k) || `${name}: 긴 가공이라 낮엔 레벨업 재료 시설(${k.fac})에 안 넣어요`);
         return false;
       }
       const want = Math.ceil(rest / (a.makes || k.makes || 1));
@@ -1117,7 +1126,7 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
         return any;
       };
       if (step === STEP.trade && tradeTooLong(k)) {
-        notes.push(`${name}: 긴 가공(${Math.round(k.sec / 60)}분)이라 낮엔 레벨업 재료 시설(${k.fac})에 안 넣고 야근 때 넣어요`);
+        notes.push(unsureLong(name, k) || `${name}: 긴 가공(${Math.round(k.sec / 60)}분)이라 낮엔 레벨업 재료 시설(${k.fac})에 안 넣고 야근 때 넣어요`);
         // 밤에 넣을 재료는 낮에 모아 둔다(모자란 몫만 구하고, 있는 몫은 다른 일에 안 씀)
         const any = getInputs(want);
         for (const i of inputs) use(i.name, Math.min(avail(i.name), i.qty * want));
@@ -1512,7 +1521,8 @@ export function execLines(lines, { maxLong = LONG_SLOTS, now = Date.now(), nextA
     }
     quick.push(l);
   }
-  if (!tight) return [...quick, ...longs];
+  // 자동 낚시도 방문 시각 전에 끝나게(실행기가 그때까지만 기다렸다가 다음 묶음에서 멈추고 들름)
+  if (!tight) return [...quick, ...longs.map((l) => (l.kind === 'fish' && nextAt ? { ...l, cutAt: nextAt } : l))];
   // 방문이 가까우면: 요리·제작(짧음)을 먼저 하고, 채집은 맨 뒤에서 방문 시각에 멈춤
   if (!longs.some((x) => x.kind === 'gather' || x.kind === 'fish') && spare && longs.length < maxLong) longs.push(spare);
   const crafts = [];
@@ -1525,9 +1535,20 @@ export function execLines(lines, { maxLong = LONG_SLOTS, now = Date.now(), nextA
   const tail = [];
   const g = longs.find((x) => x.kind === 'gather');
   if (g && left >= MIN_GATHER_MS) tail.push(left < GATHER_MAX_MS + 30_000 ? { ...g, cutAt: nextAt } : g);
+  // 자동 낚시는 시작만 하고 방문 시각까지 기다림(다음 묶음에서 멈추고 들름). 채집이 방문 시각까지 하거나
+  // 남은 시간이 MIN_GATHER_MS보다 짧으면 안 켬(12-18 12:52 방문 3분 전에 켜서 10분 기다림, 13:03 방문 시각에 또 켬)
   const f = longs.find((x) => x.kind === 'fish');
-  if (f) tail.push(f); // 자동 낚시는 시작만 함(다음 묶음에서 멈춤)
+  if (f && !tail.length && left >= MIN_GATHER_MS) tail.push({ ...f, cutAt: nextAt });
   return [...quick, ...crafts, ...tail];
+}
+
+/**
+ * 자동 낚시를 켠 뒤 다음 묶음까지 기다릴 때: 설정한 낚시 시간(분), 다음 가공 시설 방문 시각(cutAt)이 먼저면
+ * 그 시각 + wakeMs(그때 다 끝나 있게)까지만. 그 묶음이 낚시를 멈추고 시설에 들른다.
+ */
+export function fishWaitUntil(now, fishMin, cutAt = null, wakeMs = 5000) {
+  const end = now + Math.max(1, Number(fishMin) || 10) * 60_000;
+  return cutAt ? Math.min(end, cutAt + wakeMs) : end;
 }
 
 /**

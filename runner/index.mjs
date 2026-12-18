@@ -32,7 +32,7 @@ import {
   DEFAULT_LEVEL, isFood, blockText, buildPlan, buyList, classifyCall, defaultBase, defaultLate, execLines, keepBuy, matchCalls, refreshBuyBag,
   parseRead, planReadCommands, planText, readTargets, recipeLookupCommands, recipesFromLookup, retryFirst, snapshotOf, bagOfCall, ITEMS_CMD,
   actionCleared, gainedOf, messageOf, usageOf, toolNameOf, stoppedBy, gatherDueAt, learnGatherRate, NIGHT_WAKE, blockFor, withBagReads,
-  ACTIVITY_CMD, activityStoppable, stopOutcome, fallBlock, STEP, restReason, rawOf,
+  ACTIVITY_CMD, activityStoppable, stopOutcome, fallBlock, STEP, restReason, rawOf, fishWaitUntil,
 } from './lib/plan.mjs';
 import { nightLeft, workChange } from './lib/work.mjs';
 import { cleanShop, emptyShop, fillShop, learnDiff, learnFull, learnRead, markLevelFacs, pickAlter, shopFromRows, shopRows } from './lib/workshop.mjs';
@@ -1301,6 +1301,7 @@ async function laborBatch(settings, gameRunning) {
     const parts = [l.target ? `목표 ${l.target}개` : '', l.cutAt ? `가공 시설 방문(${hhmm(l.cutAt)})` : ''].filter(Boolean);
     log(`  ${l.text}: ${parts.join(' 또는 ')}에 맞춰 멈춰요`);
   }
+  for (const l of run.filter((x) => x.kind === 'fish' && x.cutAt)) log(`  ${l.text}: 가공 시설 방문(${hhmm(l.cutAt)})에 맞춰 멈춰요`);
   if (plan.notes.length) log('  참고: ' + plan.notes.slice(0, 6).join(' / '));
   if (plan.levelWhy && plan.levelWhy.length) log('  레벨업 못 한 스킬: ' + plan.levelWhy.join(' / '));
   const rest = plan.lines.filter((l) => !run.includes(l));
@@ -1562,7 +1563,8 @@ async function laborBatch(settings, gameRunning) {
     if (line.kind === 'stop') labor.fishing = null;
     if (line.kind === 'fish') {
       labor.fishing = line.name;
-      labor.waitUntil = Date.now() + (settings.laborFishMin || 10) * MIN;
+      // 다음 가공 시설 방문 시각(cutAt)이 먼저 오면 그때까지만 기다림 → 그 묶음이 낚시를 멈추고 들름
+      labor.waitUntil = fishWaitUntil(Date.now(), settings.laborFishMin || 10, line.cutAt, VISIT_WAKE_MS);
     }
   }
   saveState();
