@@ -1,7 +1,7 @@
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { useCollapse } from '../hooks/useCollapse';
 import { KEYS } from '../lib/storage';
-import { whenLabel } from '../lib/status';
+import { facNow, whenLabel } from '../lib/status';
 import { kstHHMM } from '../lib/period';
 import type { BuyRow, BuyShop, Dashboard, WorkshopRow } from '../lib/types';
 
@@ -69,9 +69,10 @@ function BuyList({ rows, shops, onBuy }: { rows: BuyRow[]; shops: BuyShop[]; onB
 /** 가공 시설 한 줄: '4/7칸 · 실크 가공 중 · 다 끝남 14:20 · 다음 방문 12:05' (글자로만) */
 function workshopText(r: WorkshopRow, now: number): string {
   if (r.total === 0) return `비어 있음 · ${r.slots}칸`;
+  const f = facNow(r.fac, r, true, now);
   const parts = [`${r.total}/${r.slots}칸`];
-  if (r.done > 0) parts.push(`받을 것 ${r.done}`);
-  if (r.busy) parts.push(`${r.busy} 가공 중`);
+  if (f.done > 0) parts.push(`받을 것 ${f.done}`);
+  if (f.name) parts.push(`${f.name} 가공 중`);
   if (r.end != null) parts.push(`다 끝남 ${kstHHMM(r.end)}`);
   if (r.visitAt != null) parts.push(r.visitAt <= now ? '지금 들름' : `다음 방문 ${kstHHMM(r.visitAt)}`);
   return parts.join(' · ');

@@ -120,13 +120,14 @@ const pc: PcState = {
   bought: ['생강'],
   workshop: [
     { fac: '옷감 가공 시설', slots: 7, total: 4, done: 1, busy: '실크', end: t0 + 5 * MIN, visitAt: t0 + 12 * MIN,
-      queue: [{ name: '실크', end: t0 + 1.2 * MIN }, { name: '실크', end: t0 + 2.7 * MIN }, { name: '옷감', end: t0 + 5 * MIN }] },
+      queue: [{ name: '실크', end: t0 + 0.4 * MIN, sec: 90 }, { name: '실크', end: t0 + 1.9 * MIN, sec: 90 }, { name: '옷감', end: t0 + 5 * MIN, sec: 186 }] },
     { fac: '금속 가공 시설', slots: 8, total: 2, done: 0, busy: '철괴(철 광석)', end: t0 + 1 * MIN, visitAt: t0 + 12 * MIN,
-      queue: [{ name: '철괴(철 광석)', end: t0 + 0.5 * MIN }, { name: '철괴(철 광석)', end: t0 + 1 * MIN }] },
+      queue: [{ name: '철괴(철 광석)', end: t0 + 0.15 * MIN, sec: 30 }, { name: '철괴(철 광석)', end: t0 + 0.3 * MIN, sec: 30 }] },
     { fac: '목재 가공 시설', slots: 7, total: 0, done: 0, busy: '', end: null, visitAt: null, queue: [] },
     { fac: '가죽 가공 시설', slots: 7, total: 5, done: 3, busy: '상급 가죽', end: t0 + 79 * MIN, visitAt: t0 + 29 * MIN,
-      queue: [{ name: '상급 가죽', end: t0 + 29 * MIN }, { name: '상급 가죽', end: t0 + 79 * MIN }] },
+      queue: [{ name: '상급 가죽', end: t0 + 29 * MIN, sec: 3000 }, { name: '상급 가죽', end: t0 + 79 * MIN, sec: 3000 }] },
   ],
+  workshopAt: t0 - 1.4 * MIN,
   stock: {
     at: t0 - 2 * MIN,
     bagPct: 41,

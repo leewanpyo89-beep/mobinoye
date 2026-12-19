@@ -96,6 +96,8 @@ export interface PcState {
   bought: string[];
   /** 가공 시설(공방) 상태 (노동이 계산) */
   workshop: WorkshopRow[];
+  /** 시설 상태를 게임에서 마지막으로 확인한 시각(ms: 읽기·넣기·받기, 예전 실행기면 null) */
+  workshopAt?: number | null;
   /** 실행기의 실제 노동 상태 (노동이 꺼져 있거나 예전 실행기면 null) */
   labor?: LaborLive | null;
   /** 가공템 개수·오늘 늘어난 수·가방 % (첫 화면, 아직 못 읽었거나 예전 실행기면 null) */
@@ -138,8 +140,8 @@ export interface WorkshopRow {
   end: number | null;
   /** 노동이 다음에 들르는 시각(노동 중일 때만) */
   visitAt: number | null;
-  /** 가공 순서대로 이름과 끝나는 시각(ms). 예전 실행기는 안 보냄 */
-  queue?: { name: string; end: number }[];
+  /** 가공 순서대로 이름과 끝나는 시각(ms), sec = 그 1건의 가공 시간(초, 모르면 없음). 예전 실행기는 안 보냄 */
+  queue?: { name: string; end: number; sec?: number }[];
 }
 
 /** 사다 주세요 한 줄: 이번 주 남은 교환에 필요한 양 − 가방 = 살 개수 (0이면 가방에 있음) */

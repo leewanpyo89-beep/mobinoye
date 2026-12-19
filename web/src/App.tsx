@@ -376,7 +376,7 @@ function MainApp({
                 onRemote={() => open('remote')}
                 onCommand={(kind, text) => command(kind, text, '버튼', QUEUED_TEXT)}
               />
-              <Workbench data={data} now={now} />
+              <Workbench data={data} />
               {showTasks && <TaskSection data={data} now={now} cycle="매일" onOp={onOp} />}
               {showTasks && <TaskSection
                 data={data}

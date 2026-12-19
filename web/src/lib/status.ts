@@ -10,6 +10,7 @@ import {
   type Dashboard,
   type Item,
   type PcState,
+  type WorkshopRow,
 } from './types';
 
 /** 실행기 응답이 이보다 오래되면 결근 */
@@ -214,6 +215,12 @@ export interface FacLive {
   waiting: number;
   /** 다 끝나서 받을 것 */
   done: number;
+  /** 칸 수(모르면 0) */
+  slots: number;
+  /** 지금 만드는 것이 얼마나 됐는지 0~1 (가공 시간을 모르면 null) */
+  ratio: number | null;
+  /** 걸어 둔 것이 다 끝나는 시각(ms) */
+  allEnd: number | null;
   /** 시설 상태를 읽은 적이 있는지 */
   known: boolean;
 }
@@ -224,31 +231,49 @@ export const shortMake = (name: string): string => name.replace(/\(.+\)$/, '') |
 /** 시설마다 지금 만드는 것·남은 시간·대기 개수. 읽은 뒤 지난 시간만큼은 끝나는 시각으로 앞당겨 셈 */
 export function facLive(d: Dashboard, now: number): FacLive[] {
   const rows = d.pc.workshop;
-  return HOME_FACS.map((fac) => {
-    const r = rows.find((x) => x.fac === fac);
-    const none = { fac, name: '', end: null, waiting: 0, done: 0, known: rows.length > 0 };
-    if (!r) return none;
-    if (!r.queue) {
-      // 예전 실행기: 지금 만드는 것과 다 끝나는 시각만 앎
-      const left = Math.max(0, r.total - r.done);
-      return { ...none, name: left ? shortMake(r.busy) : '', end: left === 1 ? r.end : null, waiting: Math.max(0, left - 1), done: r.done };
-    }
-    const left = r.queue.filter((q) => q.end > now);
-    return {
-      ...none,
-      name: left.length ? shortMake(left[0].name) : '',
-      end: left.length ? left[0].end : null,
-      waiting: Math.max(0, left.length - 1),
-      done: r.done + (r.queue.length - left.length),
-    };
-  });
+  return HOME_FACS.map((fac) => facNow(fac, rows.find((x) => x.fac === fac), rows.length > 0, now));
 }
 
-/** 남은 시간: '1분 미만', '12분', '1시간 5분' */
-export function leftLabel(ms: number): string {
-  const min = Math.ceil(ms / 60_000);
-  if (ms < 60_000) return '1분 미만';
-  return min < 60 ? `${min}분` : `${Math.floor(min / 60)}시간${min % 60 ? ` ${min % 60}분` : ''}`;
+/** 시설 한 줄의 지금 상태(받은 뒤 지난 시간은 화면이 셈). known: 시설 상태를 받은 적이 있는지 */
+export function facNow(fac: string, r: WorkshopRow | undefined, known: boolean, now: number): FacLive {
+  const none = { fac, name: '', end: null, waiting: 0, done: 0, slots: r?.slots ?? 0, ratio: null, allEnd: null, known };
+  if (!r) return none;
+  if (!r.queue) {
+    // 예전 실행기: 지금 만드는 것과 다 끝나는 시각만 앎
+    const left = Math.max(0, r.total - r.done);
+    return { ...none, name: left ? shortMake(r.busy) : '', end: left === 1 ? r.end : null, waiting: Math.max(0, left - 1), done: r.done };
+  }
+  const left = r.queue.filter((q) => q.end > now);
+  const passed = r.queue.length - left.length;
+  // 시간을 아직 모르는 것(처음 넣어 본 가공): 개수만 앎
+  const blind = Math.max(0, r.total - r.done - r.queue.length);
+  const cur = left[0];
+  // 시작 시각 = 앞의 것이 끝난 때, 맨 앞이면 가공 시간으로 거꾸로 셈
+  const sec = cur?.sec ?? 0;
+  const from = cur && sec > 0 ? cur.end - sec * 1000 : passed > 0 ? r.queue[passed - 1].end : null;
+  return {
+    ...none,
+    name: cur ? shortMake(cur.name) : blind ? shortMake(r.busy) : '',
+    end: cur ? cur.end : null,
+    waiting: Math.max(0, left.length + blind - 1),
+    done: r.done + passed,
+    ratio: cur && from !== null && cur.end > from ? Math.min(1, Math.max(0, (now - from) / (cur.end - from))) : null,
+    allEnd: left.length && !blind ? left[left.length - 1].end : null,
+  };
+}
+
+/** 1초마다 줄어드는 남은 시간: '45초', '3분 05초', '1시간 5분' */
+export function countdown(ms: number): string {
+  const s = Math.max(0, Math.ceil(ms / 1000));
+  if (s < 60) return `${s}초`;
+  if (s < 3600) return `${Math.floor(s / 60)}분 ${String(s % 60).padStart(2, '0')}초`;
+  return `${Math.floor(s / 3600)}시간 ${Math.floor((s % 3600) / 60)}분`;
+}
+
+/** 얼마나 지났는지: '방금', '3분 전', '2시간 전' */
+export function agoLabel(ms: number): string {
+  const min = Math.floor(Math.max(0, ms) / 60_000);
+  return min < 1 ? '방금' : min < 60 ? `${min}분 전` : min < 1440 ? `${Math.floor(min / 60)}시간 전` : `${Math.floor(min / 1440)}일 전`;
 }
 
 /** 가방 %(노동·점호가 읽은 것, 없으면 마지막 점호의 무게) */

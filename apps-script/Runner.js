@@ -42,7 +42,8 @@ function runnerStatusFields_(b, now) {
   // 사다 주세요(채집·가공·제작으로 못 구하는 교환 재료, 이번 주 필요 수와 가방). 보낸 때만 바꾼다.
   if (Array.isArray(st.buy)) out['사다주세요'] = JSON.stringify(cleanBuyRows_(st.buy));
   // 가공 시설(공방) 줄: 노동이 계산한 시설별 상태. 보낸 때만 바꾼다.
-  if (Array.isArray(st.workshop)) out['공방'] = JSON.stringify(cleanWorkshopRows_(st.workshop));
+  var ws = workshopFields_(st);
+  for (var wk in ws) if (hasOwn_(ws, wk)) out[wk] = ws[wk];
   // 가공템 개수·오늘 늘어난 수·가방 %(앱 첫 화면). 보낸 때만 바꾼다.
   if (hasOwn_(st, 'stock')) {
     var stock = cleanStock_(st.stock);
@@ -175,6 +176,7 @@ function runnerSync_(b) {
 /**
  * runnerProgress: 진행 중인 지시의 진행도 (예 '경갑 12/30').
  * 노동은 상태가 바뀔 때(묶음 시작·줄마다·쉼·팝업 대기) labor·planNow·planNext도 같이 보낸다(보낸 것만 바꿈).
+ * workshop·workshopAt: 가공을 넣거나 받은 바로 뒤의 시설 상태(묶음이 끝나기를 안 기다림).
  */
 function runnerProgress_(b) {
   var id = idArg_(b.id, 'id');
@@ -184,6 +186,8 @@ function runnerProgress_(b) {
   if (hasOwn_(b, 'labor')) fields['노동상태'] = laborStateText_(b.labor);
   if (typeof b.planNow === 'string') fields['지금할일'] = runnerLine_(b.planNow, 60);
   if (typeof b.planNext === 'string') fields['다음할일'] = runnerLine_(b.planNext, 60);
+  var ws = workshopFields_(b);
+  for (var wk in ws) if (hasOwn_(ws, wk)) fields[wk] = ws[wk];
   var commitPc = stagePcFields_(fields); // 읽기 먼저
   var r = t.sheet ? findCommandRow_(t, id) : null;
   if (r && get_(t, r, '상태').trim() === '진행') {

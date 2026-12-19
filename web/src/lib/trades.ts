@@ -20,6 +20,7 @@ export function normalizeDashboard(d: Dashboard): Dashboard {
     buy: Array.isArray(d.pc?.buy) ? d.pc.buy.map((r) => ({ ...r, for: Array.isArray(r.for) ? r.for : [] })) : [],
     bought: Array.isArray(d.pc?.bought) ? d.pc.bought : [],
     workshop: Array.isArray(d.pc?.workshop) ? d.pc.workshop : [],
+    workshopAt: typeof d.pc?.workshopAt === 'number' ? d.pc.workshopAt : null,
     stock: d.pc?.stock && Array.isArray(d.pc.stock.items) ? { ...d.pc.stock, notes: Array.isArray(d.pc.stock.notes) ? d.pc.stock.notes : [] } : null,
   };
   const arr = <T,>(v: T[] | undefined): T[] => (Array.isArray(v) ? v : []);

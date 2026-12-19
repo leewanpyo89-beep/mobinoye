@@ -3,7 +3,7 @@
 
 var PC_KEYS_ = ['마지막보고', '게임실행', '커넥터상태', '현재작업id', '진행도', '마지막점호',
   '마지막점호성공', '감독관확인까지분', '실행기시작', '실행기id', '마지막오류', '직접요리', '지금할일', '다음할일', '막힌일',
-  '사다주세요', '샀어요', '공방', '노동상태', '가공템'];
+  '사다주세요', '샀어요', '공방', '공방시각', '노동상태', '가공템'];
 var BUY_ROWS_MAX_ = 20;
 var WORKSHOP_FAC_MAX_ = 12;
 var WORKSHOP_QUEUE_MAX_ = 12;
@@ -53,6 +53,7 @@ function readPc_(now) {
     buy: cleanBuyRows_(jsonOr_(pcText_(m, '사다주세요'), [])),
     bought: boughtThisWeek_(pcText_(m, '샀어요'), wk),
     workshop: cleanWorkshopRows_(jsonOr_(pcText_(m, '공방'), [])),
+    workshopAt: workshopAt_(numOr_(pcText_(m, '공방시각'), null)),
     labor: cleanLaborState_(jsonOr_(pcText_(m, '노동상태'), null)),
     stock: cleanStock_(jsonOr_(pcText_(m, '가공템'), null))
   };
@@ -90,7 +91,7 @@ function cleanStock_(v) {
 
 /**
  * 가공 시설 줄 정리(실행기가 보낸 것·시트에서 읽은 것 모두): 시설마다 칸 수·작업 수·끝난 수·가공 중인 것·다 끝나는 시각·다음 방문.
- * 시각은 ms(없으면 null). queue: 가공 순서대로 [{ name, end }](앱이 지금 만드는 것·남은 시간·대기 개수를 셈). 틀린 줄은 버린다.
+ * 시각은 ms(없으면 null). queue: 가공 순서대로 [{ name, end, sec? }](앱이 지금 만드는 것·남은 시간·진행 막대·대기 개수를 셈, sec = 1건 가공 시간). 틀린 줄은 버린다.
  */
 function cleanWorkshopRows_(list) {
   if (!Array.isArray(list)) return [];
@@ -113,11 +114,34 @@ function cleanWorkshopRows_(list) {
     for (var j = 0; j < q.length && queue.length < WORKSHOP_QUEUE_MAX_; j++) {
       var qn = isPlainObject_(q[j]) ? line(q[j].name) : '';
       var qe = isPlainObject_(q[j]) ? at(q[j].end) : null;
-      if (qn && qe !== null) queue.push({ name: qn, end: qe });
+      if (!qn || qe === null) continue;
+      var qs = typeof q[j].sec === 'number' && isFinite(q[j].sec) && q[j].sec > 0 && q[j].sec <= 604800 ? Math.round(q[j].sec) : 0;
+      queue.push(qs ? { name: qn, end: qe, sec: qs } : { name: qn, end: qe });
     }
     out.push({ fac: fac, slots: slots, total: total, done: Math.min(done, total), busy: line(r.busy), end: at(r.end), visitAt: at(r.visitAt), queue: queue });
   }
   return out;
+}
+
+/** 시설 상태를 게임에서 마지막으로 확인한 시각(ms). 틀리면 null */
+function workshopAt_(v) {
+  return typeof v === 'number' && isFinite(v) && v > 0 && v < 1e14 ? Math.round(v) : null;
+}
+
+var WORKSHOP_OLD_MS_ = 10 * 60 * 1000;
+
+/**
+ * 실행기가 보낸 시설 줄(runnerSync의 status, runnerProgress) → PC상태 '공방'·'공방시각'. 보낸 때만.
+ * 늦게 도착한 예전 상태는 버린다(저장된 것보다 앞선 시각. 10분 넘게 차이 나면 PC 시계가 바뀐 것으로 보고 받음).
+ */
+function workshopFields_(st) {
+  if (!Array.isArray(st.workshop)) return {};
+  var at = workshopAt_(st.workshopAt);
+  if (at !== null) {
+    var had = workshopAt_(numOr_(pcText_(readPcMap_(), '공방시각'), null));
+    if (had !== null && had > at && had - at < WORKSHOP_OLD_MS_) return {};
+  }
+  return { '공방': JSON.stringify(cleanWorkshopRows_(st.workshop)), '공방시각': at === null ? '' : String(at) };
 }
 
 function jsonOr_(text, def) {

@@ -440,7 +440,7 @@ test('setup: 탭 9개·머리글·처음 항목 9개, 두 번 실행해도 그�
   eq(first.renamedFirstSheet, true);
   eq(first.itemsSeeded, 9);
   eq(first.settingsAdded, 37);
-  eq(first.pcKeysAdded, 20);
+  eq(first.pcKeysAdded, 21);
   eq(first.tokenSet, true);
   const names = s.state.ss.getSheets().map((x) => x.getName());
   eq(names, ['항목', '체크', 'PC상태', '명령', '재료', '기준값', '설정', '메모', '공방표']);
@@ -470,7 +470,7 @@ test('setup: 탭 9개·머리글·처음 항목 9개, 두 번 실행해도 그�
   ok(s.rows('설정').every((r) => r['설명']), '설정 설명');
   eq(s.rows('설정').find((r) => r['키'] === 'popupLimitMin')['값'], '60');
   eq(s.rows('PC상태').map((r) => r['키']), ['마지막보고', '게임실행', '커넥터상태', '현재작업id', '진행도', '마지막점호',
-    '마지막점호성공', '감독관확인까지분', '실행기시작', '실행기id', '마지막오류', '직접요리', '지금할일', '다음할일', '막힌일', '사다주세요', '샀어요', '공방', '노동상태', '가공템']);
+    '마지막점호성공', '감독관확인까지분', '실행기시작', '실행기id', '마지막오류', '직접요리', '지금할일', '다음할일', '막힌일', '사다주세요', '샀어요', '공방', '공방시각', '노동상태', '가공템']);
   eq(s.rows('설정').find((r) => r['키'] === 'laborRecipes')['값'], '[]', '목록 설정은 JSON 글자');
 
   // 두 번째 실행
@@ -479,7 +479,7 @@ test('setup: 탭 9개·머리글·처음 항목 9개, 두 번 실행해도 그�
   eq(s.state.ss.getSheets().length, 9);
   eq(s.rows('항목').length, 9);
   eq(s.rows('설정').length, 37);
-  eq(s.rows('PC상태').length, 20);
+  eq(s.rows('PC상태').length, 21);
   eq(s.headers('항목').length, 12);
 
   // 로그: 토큰은 '설정됨'만, 값은 절대 안 나옴
@@ -529,7 +529,7 @@ test('dashboard: 모양과 기본값', () => {
   eq(d.commands, []);
   eq(d.materials, null);
   eq(d.pc, { lastReport: null, gameRunning: null, connector: '알 수 없음', currentCmdId: '', progress: '', lastRollCall: null,
-    lastRollCallOk: null, popupMinutes: null, runnerStart: null, lastError: '', manualCook: [], planNow: '', planNext: '', blocked: [], buy: [], bought: [], workshop: [], labor: null, stock: null });
+    lastRollCallOk: null, popupMinutes: null, runnerStart: null, lastError: '', manualCook: [], planNow: '', planNext: '', blocked: [], buy: [], bought: [], workshop: [], workshopAt: null, labor: null, stock: null });
   eq(d.settings, {
     remoteName: 'Chrome 원격 데스크톱', remoteUrl: 'https://remotedesktop.google.com/access', rollCallAlertHour: 22,
     popupLimitMin: 60, tracyHideLimit: 10, tracyHideLogs: 1, tracyFineLimit: 10, tracyFineLogs: 10, malcolmQty: 30,
@@ -582,7 +582,7 @@ test('dashboard: 현재 기간 체크만, PC상태·재료 읽기', () => {
   const d2 = good(s.api('dashboard'));
   eq(d2.pc, { lastReport: kst('2026-12-15T11:59:30'), gameRunning: true, connector: '로그아웃', currentCmdId: '',
     progress: '경갑 제작 12/30', lastRollCall: null, lastRollCallOk: kst('2026-12-15T11:00:00'), popupMinutes: 12,
-    runnerStart: null, lastError: '팝업 확인 필요', manualCook: [], planNow: '', planNext: '', blocked: [], buy: [], bought: [], workshop: [], labor: null, stock: null });
+    runnerStart: null, lastError: '팝업 확인 필요', manualCook: [], planNow: '', planNext: '', blocked: [], buy: [], bought: [], workshop: [], workshopAt: null, labor: null, stock: null });
   eq(d2.materials, { at: kst('2026-12-15T11:30:00'), dayKey: 'D2026-12-15', logs: 120, hide: 7, fineHide: 3, fineHidePlus: 1,
     gold: 123456, bagWeight: 850, bagMax: 1000, alteringDone: 2, bagItems: null });
   s.writeDirect('PC상태', pcRow('게임실행'), { '값': 'FALSE' });
@@ -1920,8 +1920,23 @@ test('prep: 필요 / 가방 / 부족, 항목별 준비됨·부족, 골드, 남�
   eq(good(s.api('dashboard')).pc.workshop.length, 2, '안 보내면 그대로');
   sync(s, false, { workshop: Array.from({ length: 20 }, (_, i) => ({ fac: '시설 ' + i, slots: 7, total: 0, done: 0 })) });
   eq(good(s.api('dashboard')).pc.workshop.length, 12, '최대 12줄');
-  sync(s, false, { workshop: [] });
-  eq(good(s.api('dashboard')).pc.workshop, []);
+  // 진행 막대용 sec(초)와 마지막 확인 시각. 묶음 중에는 runnerProgress로도 옴
+  const Q = (end, sec) => [{ fac: '옷감 가공 시설', slots: 7, total: 1, done: 0, busy: '옷감', end, visitAt: null, queue: [{ name: '옷감', end, sec }] }];
+  const pcW = () => { const p = good(s.api('dashboard')).pc; return [p.workshop[0].queue[0], p.workshopAt]; };
+  sync(s, false, { workshop: Q(T, 90.4), workshopAt: T });
+  eq(pcW(), [{ name: '옷감', end: T, sec: 90 }, T]);
+  good(s.api('runnerProgress', { id: 'cmd-labor-9', progress: '옷감 가공 넣기', workshop: Q(T + 5000, -1), workshopAt: T + 5000 }));
+  eq(pcW(), [{ name: '옷감', end: T + 5000 }, T + 5000], '틀린 sec는 뺌');
+  sync(s, false, { workshop: Q(T, 90), workshopAt: T });
+  eq(pcW(), [{ name: '옷감', end: T + 5000 }, T + 5000], '늦게 도착한 예전 상태는 버림');
+  sync(s, false, { workshop: Q(T + 7000, 90), workshopAt: T + 5000 });
+  eq(pcW(), [{ name: '옷감', end: T + 7000, sec: 90 }, T + 5000], '같은 시각이면 받음(다음 방문만 바뀐 것)');
+  sync(s, false, { workshop: Q(T, 90), workshopAt: T - 3_600_000 });
+  eq(pcW()[1], T - 3_600_000, '한 시간 앞이면 PC 시계가 바뀐 것으로 보고 받음');
+  good(s.api('runnerProgress', { id: 'cmd-labor-9', progress: '낚시' }));
+  eq(pcW()[1], T - 3_600_000, '안 보내면 그대로');
+  sync(s, false, { workshop: [], workshopAt: 'x' });
+  eq([good(s.api('dashboard')).pc.workshop, good(s.api('dashboard')).pc.workshopAt], [[], null]);
 });
 
 test('runnerSync: 점호·노동·교환 준비에 준비물을 주고, 퇴근은 대기 중 교환 준비를 취소', () => {
