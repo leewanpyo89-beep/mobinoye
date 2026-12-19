@@ -35,8 +35,9 @@ import {
   ACTIVITY_CMD, activityStoppable, stopOutcome, fallBlock, STEP, restReason, rawOf, fishWaitUntil,
   stopAgain, fishingAfter, targetsOf, STOP_RETRY_MS, SCRAP_NAME, SCRAP_LOW,
   CONSUMABLE_REASON, consumableFromMessage, consumableOf, nextKstAt,
+  targetChain,
 } from './lib/plan.mjs';
-import { NIGHT_RAW_BATCH_MAX, RAW_PRODUCTS, buildRawPlan, rawKey, rawMode, stockMade, stockNext, stockView, tally } from './lib/rawplan.mjs';
+import { NIGHT_RAW_BATCH_MAX, RAW_PRODUCTS, buildRawPlan, buildSparePlan, learnBig, rawKey, rawMode, stockMade, stockNext, stockView, tally } from './lib/rawplan.mjs';
 import { nightLeft, workChange } from './lib/work.mjs';
 import { cleanShop, emptyShop, facilityTimes, fillShop, learnDiff, learnFull, learnRead, markLevelFacs, nameAlter, shopFromRows, shopRows, workshopRows } from './lib/workshop.mjs';
 
@@ -110,8 +111,8 @@ function blockedNow() {
   const now = Date.now();
   if (!state.blocked || typeof state.blocked !== 'object') state.blocked = {};
   for (const [k, v] of Object.entries(state.blocked)) if (!v || !(v.until > now)) delete state.blocked[k];
-  // 아랫단계 노동이면 그 줄(원재료·아랫단계 가공)만: 예전 방식에서 막힌 일은 지금과 상관없음
-  const mine = rawMode(lastSettings) ? rawKey : () => true;
+  // 아랫단계 노동이면 그 줄(원재료·아랫단계 가공)과 남는 시간에 하는 목표 사슬만: 예전 방식에서 막힌 일은 지금과 상관없음
+  const mine = rawMode(lastSettings) ? (k) => rawKey(k, lastSettings) : () => true;
   const timed = Object.entries(state.blocked)
     .filter(([k]) => mine(k))
     .map(([, v]) => v)
@@ -936,8 +937,10 @@ function toolsFromList(list) {
 
 /** 사다 주세요: 가방 전체를 읽었을 때 이번 주 남은 교환 기준으로 다시 센다 */
 function updateBuy(read, settings) {
-  if (rawMode(settings)) return setBuy([]); // 아랫단계 노동은 교환·목표 재료를 안 세고 도구 줄만
-  const week = prepWeek();
+  // 아랫단계 노동: 교환·레벨업 재료는 안 세고 도구 + 남는 시간에 하는 목표(요리·약품)에 드는 소모품만
+  const raw = rawMode(settings);
+  if (raw) read = { ...read, skills: [] };
+  const week = raw ? [] : prepWeek();
   if (!week || !read || !read.ok) return;
   const stuck = Object.values(state.blocked || {}).filter((b) => b && b.use && b.until > Date.now()).map((b) => ({ name: b.name, qty: b.qty || 0, why: b.why || '' }));
   setBuy(buyList({
@@ -1038,6 +1041,7 @@ function nightPopupWait(cmdId, plan) {
   const put = Object.entries(labor.nightPut || {}).map(([n, k]) => `${n} ${k}건`);
   labor.nightLeft = plan ? nightLeft(plan, labor.batchPut || {}) : labor.nightLeft || null;
   labor.nightWait = true;
+  labor.nightAt = 0; // 기다린 시간은 채우는 시간(NIGHT_FILL_MAX_MS)에 안 셈
   labor.nightFrom = labor.batch;
   labor.screenTries = 0;
   labor.nextRead = null;
@@ -1070,8 +1074,8 @@ function readList(settings, need) {
   const now = Date.now();
   const fresh = (c) => c && now - c.at < RECIPE_CACHE_MS;
   const withGather = !state.gatherList || now - state.gatherList.at > (Object.keys(state.tools || {}).length ? TOOL_LIST_MS : GATHER_LIST_MS);
-  // 아랫단계 노동: 제작 레시피·교환 재료 사용처·미션은 안 읽음(미션 자동 체크는 1시간 점호가 함)
-  if (rawMode(settings)) return planReadCommands({ withGather, withMissions: false });
+  // 아랫단계 노동: 남는 시간에 하는 목표(요리·약품)의 레시피만. 교환 재료 사용처·미션은 안 읽음(미션 자동 체크는 1시간 점호가 함)
+  if (rawMode(settings)) return planReadCommands({ withGather, withMissions: false, craftNames: targetChain(settings).filter((n) => !fresh((state.craftCache || {})[n])) });
   const { craftNames, useNames } = readTargets(settings, need, state.skills, prepWeek());
   return planReadCommands({
     withGather,
@@ -1139,7 +1143,7 @@ async function readGame(settings, need, cmdId, kind) {
  * 처음 한 번은 기본 재료·후반 재료·레벨업 표 기본값도 넣는다. 고친 설정을 돌려준다.
  */
 async function ensureRecipes(settings, need, read, cmdId, kind) {
-  if (rawMode(settings)) return settings; // 아랫단계 노동은 제작표를 안 씀(커넥터로 찾지도 않음)
+  if (rawMode(settings)) need = []; // 아랫단계 노동: 남는 시간에 하는 목표의 제작표만(교환 준비물은 안 찾음)
   const recipes = Array.isArray(settings.laborRecipes) ? settings.laborRecipes.slice() : [];
   const have = new Set(recipes.map((r) => r && r.name));
   let names = [...need.map((r) => r.name), ...targetsOf(settings).map((t) => t.name)]; // 목표(계속 만들 것)도 사슬을 배움
@@ -1214,11 +1218,21 @@ function makePlan(read, settings, need, mode) {
   blockedNow();
   for (const [k, v] of Object.entries(state.blocked)) blockedMap[k] = v;
   const gatherable = read.gather || (state.gatherList && state.gatherList.items) || null;
-  // 노동 방식(설정 laborPlan): 아랫단계 = 원재료 캐기 + 첫 단계 가공만(lib/rawplan.mjs), 전체 = 예전 방식
-  const plan = rawMode(settings) ? buildRawPlan({
-    read, settings, mode, blocked: blockedMap, now: Date.now(), gatherable, shop: state.shop, collectAvoid: collectAvoid(),
-    gatherLog: labor ? labor.gatherLog : [], fishing: labor ? labor.fishing : null, batch: labor ? labor.batch - (mode === '야근' ? labor.nightFrom || 0 : 0) : 0,
-  }) : buildPlan({
+  // 노동 방식(설정 laborPlan): 아랫단계 = 시설 4곳을 첫 단계 가공으로 늘 채움 + 남는 시간에 목표(lib/rawplan.mjs), 전체 = 예전 방식
+  const now = Date.now();
+  const common = {
+    read, settings, blocked: blockedMap, now, gatherable, shop: state.shop, collectAvoid: collectAvoid(),
+    gatherLog: labor ? labor.gatherLog : [], fishing: labor ? labor.fishing : null,
+  };
+  const makeRaw = () => {
+    const pm = mode === '야근' ? null : popupMinutes(settings); // 예상 시각이 지났는데 안 떴거나 모르면 평소대로
+    const raw = buildRawPlan({
+      ...common, mode, batch: labor ? labor.batch - (mode === '야근' ? labor.nightFrom || 0 : 0) : 0, rates: state.gatherRate,
+      popupAt: pm > 0 ? now + pm * MIN : null, nightMs: labor && labor.nightAt ? now - labor.nightAt : 0,
+    });
+    return raw.free ? buildSparePlan(raw, common) : raw;
+  };
+  const plan = rawMode(settings) ? makeRaw() : buildPlan({
     read, settings, need, week: prepWeek(), mode, blocked: blockedMap, now: Date.now(),
     gatherLog: labor ? labor.gatherLog : [], fishing: labor ? labor.fishing : null, levelLog: labor ? labor.levelLog || [] : [],
     gatherable, shop: state.shop,
@@ -1340,7 +1354,7 @@ async function laborBatch(settings, gameRunning) {
   // 가공 재료 확인: 확인 전 재료로 넣는 가공은 한 묶음에 하나만, 그 줄 바로 앞뒤로 가방을 읽어 차이로 재료를 확인한다
   // (받기·낚시 멈춤 뒤에: 받으면 가방이 늘어서). 다른 확인 줄은 다음 묶음에.
   const firstVerify = plan.lines.find((l) => l.verify) || null;
-  let run = execLines(plan.lines.filter((l) => !l.verify || l === firstVerify), { now: Date.now(), nextAt: plan.noCut ? null : nextAt, spare: plan.spare });
+  let run = execLines(plan.lines.filter((l) => !l.verify || l === firstVerify), { now: Date.now(), nextAt: plan.noCut ? null : nextAt, spare: plan.spare, ...(plan.noCut ? { maxLong: plan.lines.length } : {}) });
   const verifyLine = run.includes(firstVerify) ? firstVerify : null;
   if (verifyLine) {
     run = run.filter((l) => l !== verifyLine);
@@ -1350,10 +1364,6 @@ async function laborBatch(settings, gameRunning) {
   }
   // 채집 작업분 = 채집 바로 앞뒤 가방 차이(같은 자리에서 같이 나오는 것까지, 20번). 이어진 채집은 사이 읽기 하나를 같이 씀
   run = withBagReads(run, ITEMS_CMD);
-  // 야근(아랫단계): 시설 자리가 없어 못 넣은 원재료가 남았으면 자리가 빌 때까지 기다렸다가 마저 넣음
-  if (!run.length && night && plan.nightWaitAt && labor.batch - (labor.nightFrom || 0) < NIGHT_RAW_BATCH_MAX) {
-    return restLabor(cmdId, `야근: 시설 자리가 나면(${hhmm(plan.nightWaitAt)}) 남은 원재료를 마저 넣어요`, Math.max(30_000, plan.nightWaitAt - Date.now() + VISIT_WAKE_MS), `${hhmm(plan.nightWaitAt)}에 남은 원재료를 마저 넣어요(야근)`);
-  }
   if (!run.length && night) return endNight(plan);
   if (!run.length) {
     const bl = blockedNow();
@@ -1388,9 +1398,10 @@ async function laborBatch(settings, gameRunning) {
   const gReads = run.filter((l) => l.kind === 'read' && String(l.key).startsWith('read:items:g')).length;
   const goldReads = run.filter((l) => l.kind === 'read' && String(l.key).startsWith('read:gold:g')).length;
   log(`${mode === '준비' ? '교환 준비' : night ? '야근' : '노동'} 묶음 ${n}: ${tally(run.filter((l) => !/^read:(items|gold):g/.test(String(l.key))).map((l) => l.text)).join(' / ')}${gReads ? ` (채집 앞뒤 가방 읽기 ${gReads}번${goldReads ? ` · 골드 ${goldReads}번` : ''})` : ''}`);
+  if (plan.raw) log(`  시설 칸(넣은 뒤): ${fillText(plan.fill)}${plan.spareTime ? ' · 남는 시간: 요리·약품' : plan.prep ? ' · 팝업 전이라 칸을 가득 채워요' : ''}`);
   if (plan.raw) log('  쌓인 것: ' + plan.stockLines.map((x) => `${x.product} ${x.have}${x.coming ? `(+${x.coming})` : ''} · 원재료 ${x.rawBag}`).join(' / '));
-  if (night) log(plan.raw ? '  야근: 남은 원재료를 아랫단계 가공으로 다 넣어요(캐지 않음)' : `  야근: 시설마다 기상 ${hhmm(plan.wakeAt)}까지 끝나는 긴 가공만`);
-  else if (visit.group.length) {
+  if (night) log(plan.raw ? `  야근: 시설 4곳을 아랫단계 가공으로 가득 채워요${plan.nightDone ? '(이번에 넣으면 끝)' : ''}` : `  야근: 시설마다 기상 ${hhmm(plan.wakeAt)}까지 끝나는 긴 가공만`);
+  else if (visit.group.length && !plan.noCut) {
     log(visit.due
       ? `  가공 시설 들름: ${visit.group.join(', ')}${visit.next ? ` · 다음 방문 ${hhmm(visit.next)}` : ''}`
       : `  가공 시설 다음 방문: ${hhmm(visit.at)} (${visit.group.join(', ')})`);
@@ -1501,6 +1512,7 @@ async function laborBatch(settings, gameRunning) {
   const gathered = [];
   let again = false; // 넘어진 채집을 다음 묶음에서 다시 함(아무것도 못 한 묶음으로 안 셈)
   let verifyCall = null; // 들어간 확인용 가공
+  let lastGather = ''; // 바로 앞에 한 채집(같은 자리에서 이어 캔 것은 이동이 없어 개당 시간을 안 배움)
   let toolRecheck = false; // 도구 고장: 다음 묶음 전에 채집 목록부터 새로 읽음
   const lackSeen = new Set(); // 이번 묶음에서 재료 부족으로 센 줄(같은 줄 여러 번은 한 번만)
   const fullAlters = new Set(); // 가득 참(queue_full)으로 못 넣은 가공 이름 → 그 시설 칸 수를 배움
@@ -1560,8 +1572,10 @@ async function laborBatch(settings, gameRunning) {
     if (line.kind === 'gather') {
       const why = cutWhy.get(line.key) || '';
       const cut = !stopped ? null : stopped === 'cut' && cutDone.has(line.key) ? (why.startsWith('목표') ? 'target' : 'visit') : 'other';
-      learnGather(line.name, c, call, cut, line.target || 0);
+      if (lastGather === line.name) log(`  ${line.name} 이어서 캠: ${gainedOf(call) || 0}개 ${Math.round((call.endedAt - call.startedAt) / 1000)}초`);
+      else learnGather(line.name, c, call, cut, line.target || 0);
     }
+    lastGather = line.kind === 'gather' ? line.name : line.kind === 'read' ? lastGather : '';
     if (stopped) {
       // 가공 시설 방문 시각·목표 개수·퇴근으로 멈춘 줄: 캔 만큼 한 일로 셈, 못 캤어도 막지 않음(12-16 17:52 퇴근 뒤 진정초 30분 막힘)
       const got = gainedOf(call);
@@ -1716,6 +1730,10 @@ async function laborBatch(settings, gameRunning) {
       const e = state.shop.alter[verifyLine.name];
       log(`  가공 재료 확인: ${verifyLine.name} = ${e.inputs.map((i) => `${i.name} ${i.qty}`).join(' + ')} → ${e.makes}개(가방 차이)`);
       if (verifyLine.same && e.same) log(`  같은 이름 가공 ${verifyLine.name}: 이름으로 넣으니 ${e.same.went} 레시피가 들어갔어요(${e.same.list || '같은 이름 여럿'})`);
+      if (verifyLine.bigTry) {
+        const went = learnBig(state.shop, verifyLine, Math.max(0, ...e.inputs.map((i) => i.qty)));
+        log(`  큰 묶음 시험(${verifyLine.name} ${verifyLine.bigTry.makes}개짜리): ${went === 'yes' ? '이름으로 넣으니 큰 묶음이 들어가요 → 앞으로 큰 묶음으로' : '이름으로 넣으면 작은 묶음이 들어가요(커넥터로는 못 고름)'}`);
+      }
     } else {
       log(`  가공 재료 확인 못 함: ${verifyLine.name}(가방에서 줄어든 게 없음) → 1시간 뒤 다시`);
     }
@@ -1776,7 +1794,7 @@ async function laborBatch(settings, gameRunning) {
   }
   labor.noCalls = 0;
   // 야근: 한 일이 없거나 묶음을 NIGHT_BATCH_MAX번 했으면 끝(남은 확인용 가공은 다음 묶음에서)
-  if (night && (!done.length || labor.batch - (labor.nightFrom || 0) >= (plan.raw ? NIGHT_RAW_BATCH_MAX : NIGHT_BATCH_MAX))) return endNight(plan);
+  if (night && (!done.length || (plan.nightDone && !plan.lines.some((l) => l.verify && l !== verifyLine)) || labor.batch - (labor.nightFrom || 0) >= (plan.raw ? NIGHT_RAW_BATCH_MAX : NIGHT_BATCH_MAX))) return endNight(plan);
   if (done.length || again) {
     labor.idle = 0;
     labor.idleLines = {};
@@ -1809,6 +1827,11 @@ function newLabor(cmd, mode, extra = {}) {
   };
 }
 
+/** 아랫단계 시설 4곳의 찬 칸과 다 끝나는 시각: '목재 8/8(18:20까지) · 금속 3/8(18:40까지)' */
+function fillText(fill) {
+  return (fill || []).map((f) => `${f.fac.replace(/ 가공 시설$/, '')} ${Math.min(f.used, f.slots)}/${f.slots}${f.end ? `(${hhmm(f.end)}까지)` : ''}`).join(' · ');
+}
+
 /** 야근 끝: 넣은 긴 가공을 결과에 남긴다(밤엔 점호만) */
 async function endNight(plan) {
   const put = Object.entries(labor.nightPut || {}).map(([n, k]) => `${n} ${k}건`);
@@ -1816,9 +1839,10 @@ async function endNight(plan) {
   const why = put.length ? '' : (plan && plan.notes.length ? ' · ' + plan.notes.slice(0, 3).join(' / ') : '');
   live.currentCmdId = '';
   if (rawMode(lastSettings)) {
+    const until = plan && plan.fill ? ` · 시설 칸: ${fillText(plan.fill)}` : '';
     return endLabor('완료', put.length
-      ? `완료: 야근 끝(남은 원재료를 다 넣었어요): ${put.join(', ')}`
-      : `완료: 야근으로 넣을 원재료가 없어요${why}`);
+      ? `완료: 야근 걸었어요(시설을 아랫단계로 채움): ${put.join(', ')}${until}`
+      : `완료: 야근으로 더 넣을 게 없어요${until}${why}`);
   }
   return endLabor('완료', put.length
     ? `완료: 야근 걸었어요(기상 ${wake}까지 끝나는 긴 가공): ${put.join(', ')}`
@@ -1896,9 +1920,9 @@ async function execute(cmd, settings, memos, gameRunning) {
       await sendResult(cmd.id, '실패', pre);
       return;
     }
-    labor = newLabor(cmd, '야근', { fishing, nightEnd: nextKstAt(Date.now(), NIGHT_WAKE) });
+    labor = newLabor(cmd, '야근', { fishing, nightEnd: nextKstAt(Date.now(), NIGHT_WAKE), nightAt: Date.now() });
     log(rawMode(settings)
-      ? '야근 걸기: 받기 → 남은 원재료를 아랫단계 가공으로 다 넣기(채집·제작은 안 함, 밤엔 점호만)'
+      ? '야근 걸기: 받기 → 원재료를 캐서 시설 4곳을 아랫단계 가공으로 가득 채우기(다 채우면 끝, 밤엔 점호만)'
       : `야근 걸기: 받기 → 시설마다 기상 ${NIGHT_WAKE}까지 끝나는 긴 가공(채집·제작은 안 함, 밤엔 점호만)`);
     return;
   }

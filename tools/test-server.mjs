@@ -537,7 +537,7 @@ test('dashboard: 모양과 기본값', () => {
     nameFineHide: '상급 생가죽', nameFineHidePlus: '상급 생가죽+', modelRollCall: 'haiku', modelCollect: 'haiku',
     modelLabor: 'haiku', modelChat: 'sonnet', laborPlan: '아랫단계', homeTasks: '숨김', homeStore: '숨김', laborBlockHours: 3, laborLevelKeep: 20, laborBagMax: 85, laborLevelGather: 30, laborUnitMin: 20, laborFishMin: 10, laborLevelFirst: '중갑 제작, 경갑 제작',
     laborRecipes: [], laborBase: [], laborLate: [], laborLevel: [],
-    laborTargets: [{ name: '최상급 치명타 비약', keep: 15 }, { name: '상급 산성 마법 유탄', keep: 15 }, { name: '파이크퍼치 필레 리소토', keep: 5 }],
+    laborTargets: [{ name: '최상급 치명타 비약', keep: 15 }, { name: '상급 산성 마법 유탄', keep: 0 }, { name: '파이크퍼치 필레 리소토', keep: 5 }],
     buyShops: [],
   });
 });

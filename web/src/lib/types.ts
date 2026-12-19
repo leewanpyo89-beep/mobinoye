@@ -210,7 +210,7 @@ export interface Settings {
   modelCollect: string;
   modelLabor: string;
   modelChat: string;
-  /** 노동 방식: 아랫단계 = 원재료 캐기 + 첫 단계 가공만, 전체 = 목표·레벨업·미션·교환 준비·제작까지 */
+  /** 노동 방식: 아랫단계 = 시설 4곳을 첫 단계 가공으로 늘 채움 + 남는 시간에 목표(요리·약품), 전체 = 목표·레벨업·미션·교환 준비·제작까지 */
   laborPlan: '아랫단계' | '전체';
   /** 첫 화면: 일일미션·숙제·교환 할 일 칸 */
   homeTasks: '숨김' | '보임';

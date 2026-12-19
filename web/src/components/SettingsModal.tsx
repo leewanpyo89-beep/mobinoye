@@ -488,19 +488,19 @@ export function SettingsModal({
             <Choice
               label="노동 방식"
               options={[
-                { value: '아랫단계', text: '아랫단계만' },
+                { value: '아랫단계', text: '아랫단계' },
                 { value: '전체', text: '전체' },
               ]}
               value={plan}
               onChange={setPlan}
-              hint="아랫단계만: 원재료를 캐서 목재·철괴·실크·옷감으로, 가방의 생가죽은 가죽으로. 제작·교환 준비·레벨업은 안 해요. 다음 묶음부터 바뀌어요."
+              hint="아랫단계: 목재·금속·옷감·가죽 시설을 첫 단계 가공으로 늘 채워요. 더 넣을 게 없는 남는 시간에만 아래 목표를 만들어요. 교환 준비·레벨업은 안 해요. 다음 묶음부터 바뀌어요."
             />
             {plan === '전체' && (
-            <>
             <p className="text-[12.5px] text-[#5C616B]">
               할 일은 실행기가 이 기준으로 정해요. 순서: 가공 시설 받기 → 목표(재료 가공 → 아래 단계부터 제작) → 제작 스킬 6개 레벨업 → 남는 여력에 미션·교환
               부족분(주간 교환은 마감 24시간 전부터)·기본 재료·후반 재료. 채집 스킬 레벨업은 안 해요.
             </p>
+            )}
             <ListField
               id="st-ltarget"
               label="목표 (계속 만들 것)"
@@ -508,8 +508,10 @@ export function SettingsModal({
               value={targetText}
               onChange={setTargetText}
               rows={3}
-              placeholder={'최상급 치명타 비약 15\n상급 산성 마법 유탄 15\n파이크퍼치 필레 리소토 5'}
+              placeholder={'최상급 치명타 비약 15\n상급 산성 마법 유탄 0\n파이크퍼치 필레 리소토 5'}
             />
+            {plan === '전체' && (
+            <>
             <ListField
               id="st-lrec"
               label="교환 물품 제작표"
@@ -577,7 +579,7 @@ export function SettingsModal({
               <NumField id="st-lum" label="노동 한 단위" suffix="분" value={nums.laborUnitMin} onChange={setNum('laborUnitMin')} />
               {plan === '전체' && <NumField id="st-llk" label="레벨업 결과물 최대" suffix="개" value={nums.laborLevelKeep} onChange={setNum('laborLevelKeep')} />}
               <NumField id="st-lbm" label="가방 정리 기준" suffix="%" value={nums.laborBagMax} onChange={setNum('laborBagMax')} />
-              {plan === '전체' && <NumField id="st-lfm" label="자동 낚시 시간" suffix="분" value={nums.laborFishMin} onChange={setNum('laborFishMin')} />}
+              <NumField id="st-lfm" label="자동 낚시 시간" suffix="분" value={nums.laborFishMin} onChange={setNum('laborFishMin')} />
             </div>
           </Section>
 

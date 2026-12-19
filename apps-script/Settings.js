@@ -32,7 +32,7 @@ function settingDefs_() {
     { key: 'modelCollect', type: 'model', def: 'haiku', max: 64, label: '수거 모델', desc: '실행기 모델: 수거' },
     { key: 'modelLabor', type: 'model', def: 'haiku', max: 64, label: '노동 모델', desc: '실행기 모델: 노동(할 일 목록 실행만)' },
     { key: 'modelChat', type: 'model', def: 'sonnet', max: 64, label: '명령창 모델', desc: '실행기 모델: 명령창' },
-    { key: 'laborPlan', type: 'choice', options: ['아랫단계', '전체'], def: '아랫단계', label: '노동 방식', desc: "노동: '아랫단계'면 원재료 캐기와 첫 단계 가공(목재·철괴·실크·옷감·가죽)만, '전체'면 목표·레벨업·미션·교환 준비·제작까지" },
+    { key: 'laborPlan', type: 'choice', options: ['아랫단계', '전체'], def: '아랫단계', label: '노동 방식', desc: "노동: '아랫단계'면 목재·금속·옷감·가죽 시설을 첫 단계 가공으로 늘 채우고 남는 시간에만 목표(요리·약품), '전체'면 목표·레벨업·미션·교환 준비·제작까지" },
     { key: 'homeTasks', type: 'choice', options: ['숨김', '보임'], def: '숨김', label: '첫 화면 할 일 칸', desc: '첫 화면: 일일미션·숙제·교환 할 일 칸 (숨김/보임)' },
     { key: 'homeStore', type: 'choice', options: ['숨김', '보임'], def: '숨김', label: '첫 화면 곳간·공방 칸', desc: '첫 화면: 교환 준비물·사다 주세요·가공 시설 표 칸 (숨김/보임)' },
     { key: 'laborBlockHours', type: 'int', def: 3, min: 1, max: 48, label: '막힌 일 쉬는 시간(시간)', desc: '노동: 레벨·시설·도구·레시피로 막힌 일을 쉬는 시간' },
@@ -46,7 +46,7 @@ function settingDefs_() {
     { key: 'laborBase', type: 'json', def: [], max: 40, label: '기본 재료 보유량', desc: '노동: 기본 재료 최소·최대 보유량 (JSON)' },
     { key: 'laborLate', type: 'json', def: [], max: 60, label: '후반 재료 목표', desc: '노동: 후반 재료(가공품) 목표 수량 (JSON)' },
     { key: 'laborLevel', type: 'json', def: [], max: 40, label: '레벨업 표', desc: '노동: 생활 스킬별 레벨업 작업 (JSON)' },
-    { key: 'laborTargets', type: 'json', def: [{ name: '최상급 치명타 비약', keep: 15 }, { name: '상급 산성 마법 유탄', keep: 15 }, { name: '파이크퍼치 필레 리소토', keep: 5 }], max: 10, label: '목표(계속 만들 것)', desc: '노동: 계속 만들 목표 물품과 가방에 둘 개수(유지 수, 0이면 안 만듦) (JSON)' },
+    { key: 'laborTargets', type: 'json', def: [{ name: '최상급 치명타 비약', keep: 15 }, { name: '상급 산성 마법 유탄', keep: 0 }, { name: '파이크퍼치 필레 리소토', keep: 5 }], max: 10, label: '목표(계속 만들 것)', desc: '노동: 계속 만들 목표 물품과 가방에 둘 개수(유지 수, 0이면 안 만듦) (JSON)' },
     { key: 'buyShops', type: 'json', def: [], max: 40, label: '사다 주세요 상점표', desc: '사다 주세요: 재료별 상점·가격(골드) (JSON)' }
   ];
 }

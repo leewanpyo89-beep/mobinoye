@@ -28,6 +28,8 @@ export const LEVEL_FAC_MS = 24 * 3600_000;
 export const hm = (ms) => new Date(ms + 9 * 3600_000).toISOString().slice(11, 16);
 /** 가방 차이로 확인을 못 했으면(줄어든 게 없음) 이만큼 뒤에 다시 */
 export const VERIFY_RETRY_MS = 60 * 60_000;
+/** '가득 참'으로 확인한 칸 수를 믿는 시간: 지나면 1칸 더 넣어 봐서 다시 확인(시설 레벨을 올리면 칸이 늘어남, 12-19) */
+export const SLOT_SURE_MS = 24 * 3_600_000;
 
 /**
  * 가공 재료 기본값(12-16 가공 목록의 '모자란 재료'로 앎). 그때 모자란 재료만 보고 적은 값이라
@@ -249,6 +251,23 @@ export function learnRead(shop, read, now = Date.now()) {
       ch.add('시설 칸', f);
     }
   }
+  // 칸 수는 가공 목록에서 바로 읽음(12-19): '자리 없음(queue_full)'인 가공이 있는 시설은 지금 작업 수 = 칸 수,
+  // 넣을 수 있다고 나오는 시설은 적어도 작업 수 + 1칸(안 받은 것도 칸을 차지함)
+  const full = new Set();
+  const open = new Set();
+  for (const a of (read && read.alter) || []) {
+    const f = a && shop.alter[a.name] && shop.alter[a.name].fac;
+    if (!f || !count[f]) continue;
+    if (a.reason === 'queue_full') full.add(f);
+    else if (a.ok) open.add(f);
+  }
+  for (const f of full) if (!open.has(f) && learnFull(shop, f, count[f], now)) ch.add('시설 칸', f);
+  for (const f of open) {
+    const cur = shop.fac[f] || {};
+    if (full.has(f) || count[f] + 1 <= (cur.slots || DEFAULT_SLOTS)) continue;
+    shop.fac[f] = { ...cur, slots: count[f] + 1, src: '본 것', at: now };
+    ch.add('시설 칸', f);
+  }
   return ch.list;
 }
 
@@ -291,7 +310,10 @@ export function learnFull(shop, facility, count, now = Date.now()) {
   ensure(shop);
   if (!facility || !(count > 0)) return null;
   const cur = shop.fac[facility] || {};
-  if (cur.slots === count && cur.src === '가득') return null;
+  if (cur.slots === count && cur.src === '가득') {
+    cur.at = now; // 다시 확인한 때(SLOT_SURE_MS 동안 믿음)
+    return null;
+  }
   shop.fac[facility] = { ...cur, slots: count, src: '가득', at: now };
   return { kind: '시설 칸', name: facility };
 }
@@ -453,7 +475,7 @@ export function facilityTimes(works, shop, { base = Date.now(), now = base, unit
     else visitAt = done > 0 || pending >= 2 ? lastStart : t;
     const window = long && visitAt === lastStart;
     out.set(fac, {
-      fac, slots, sure: known.src === '가득', total: ws.length, done, pending, free: Math.max(0, slots - ws.length),
+      fac, slots, sure: known.src === '가득' && !(known.at > 0 && now - known.at > SLOT_SURE_MS), total: ws.length, done, pending, free: Math.max(0, slots - ws.length),
       busy: (prog[0] || wait[0] || {}).name || '', end: t, lastStart, long, visitAt, queue,
       latest: visitAt == null ? null : window ? t - 60_000 : Math.max(visitAt, now) + GROUP_MS,
     });

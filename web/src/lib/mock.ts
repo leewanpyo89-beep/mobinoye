@@ -239,7 +239,7 @@ let settings: Settings = {
     { skill: '요리', how: '요리', name: '야채볶음', variant: null, count: 2 },
     { skill: '목공', how: '제작', name: '라이트 크로스보우S', variant: null, count: 3 },
   ],
-  laborTargets: [{ name: '최상급 치명타 비약', keep: 15 }, { name: '상급 산성 마법 유탄', keep: 15 }, { name: '파이크퍼치 필레 리소토', keep: 5 }],
+  laborTargets: [{ name: '최상급 치명타 비약', keep: 15 }, { name: '상급 산성 마법 유탄', keep: 0 }, { name: '파이크퍼치 필레 리소토', keep: 5 }],
   buyShops: [{ name: '셀러리', shop: '던바튼 식료품점', price: 120 }, { name: '식용유', shop: '', price: 300 }],
 };
 
