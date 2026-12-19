@@ -3,9 +3,11 @@
 
 var PC_KEYS_ = ['마지막보고', '게임실행', '커넥터상태', '현재작업id', '진행도', '마지막점호',
   '마지막점호성공', '감독관확인까지분', '실행기시작', '실행기id', '마지막오류', '직접요리', '지금할일', '다음할일', '막힌일',
-  '사다주세요', '샀어요', '공방', '노동상태'];
+  '사다주세요', '샀어요', '공방', '노동상태', '가공템'];
 var BUY_ROWS_MAX_ = 20;
 var WORKSHOP_FAC_MAX_ = 12;
+var WORKSHOP_QUEUE_MAX_ = 12;
+var STOCK_ITEMS_MAX_ = 8;
 var BOUGHT_MAX_ = 40;
 var CONNECTORS_ = ['정상', '팝업', '끊김', '로그아웃', '알 수 없음'];
 var LABOR_MODES_ = ['노동', '준비', '야근'];
@@ -51,7 +53,8 @@ function readPc_(now) {
     buy: cleanBuyRows_(jsonOr_(pcText_(m, '사다주세요'), [])),
     bought: boughtThisWeek_(pcText_(m, '샀어요'), wk),
     workshop: cleanWorkshopRows_(jsonOr_(pcText_(m, '공방'), [])),
-    labor: cleanLaborState_(jsonOr_(pcText_(m, '노동상태'), null))
+    labor: cleanLaborState_(jsonOr_(pcText_(m, '노동상태'), null)),
+    stock: cleanStock_(jsonOr_(pcText_(m, '가공템'), null))
   };
 }
 
@@ -67,8 +70,27 @@ function cleanLaborState_(v) {
 }
 
 /**
+ * 가공템 개수 정리(실행기가 보낸 것·시트에서 읽은 것 모두): { at(ms), bagPct(0~999|null), items: [{ name, qty, today }], notes: [60자] }.
+ * today: 오늘(06:00부터) 늘어난 수, notes: 못 캐는 원재료 안내. 시각이나 목록이 없으면 null.
+ */
+function cleanStock_(v) {
+  if (!isPlainObject_(v) || !Array.isArray(v.items) || !(typeof v.at === 'number' && isFinite(v.at) && v.at > 0 && v.at < 1e14)) return null;
+  var int = function (x) { return typeof x === 'number' && isFinite(x) ? Math.max(0, Math.min(10000000, Math.round(x))) : 0; };
+  var line = function (x, n) { return typeof x === 'string' ? x.replace(/[\u0000-\u001F\u007F]/g, ' ').trim().slice(0, n) : ''; };
+  var items = [];
+  for (var i = 0; i < v.items.length && items.length < STOCK_ITEMS_MAX_; i++) {
+    var r = v.items[i];
+    var name = isPlainObject_(r) ? line(r.name, 40) : '';
+    if (name) items.push({ name: name, qty: int(r.qty), today: int(r.today) });
+  }
+  var notes = (Array.isArray(v.notes) ? v.notes : []).map(function (x) { return line(x, 60); }).filter(Boolean).slice(0, 3);
+  var pct = typeof v.bagPct === 'number' && isFinite(v.bagPct) ? Math.max(0, Math.min(999, Math.round(v.bagPct))) : null;
+  return { at: Math.round(v.at), bagPct: pct, items: items, notes: notes };
+}
+
+/**
  * 가공 시설 줄 정리(실행기가 보낸 것·시트에서 읽은 것 모두): 시설마다 칸 수·작업 수·끝난 수·가공 중인 것·다 끝나는 시각·다음 방문.
- * 시각은 ms(없으면 null). 틀린 줄은 버린다.
+ * 시각은 ms(없으면 null). queue: 가공 순서대로 [{ name, end }](앱이 지금 만드는 것·남은 시간·대기 개수를 셈). 틀린 줄은 버린다.
  */
 function cleanWorkshopRows_(list) {
   if (!Array.isArray(list)) return [];
@@ -86,7 +108,14 @@ function cleanWorkshopRows_(list) {
     var done = cnt(r.done);
     if (!fac || slots === null || total === null || done === null || hasOwn_(seen, fac)) continue;
     seen[fac] = true;
-    out.push({ fac: fac, slots: slots, total: total, done: Math.min(done, total), busy: line(r.busy), end: at(r.end), visitAt: at(r.visitAt) });
+    var queue = [];
+    var q = Array.isArray(r.queue) ? r.queue : [];
+    for (var j = 0; j < q.length && queue.length < WORKSHOP_QUEUE_MAX_; j++) {
+      var qn = isPlainObject_(q[j]) ? line(q[j].name) : '';
+      var qe = isPlainObject_(q[j]) ? at(q[j].end) : null;
+      if (qn && qe !== null) queue.push({ name: qn, end: qe });
+    }
+    out.push({ fac: fac, slots: slots, total: total, done: Math.min(done, total), busy: line(r.busy), end: at(r.end), visitAt: at(r.visitAt), queue: queue });
   }
   return out;
 }

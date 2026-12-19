@@ -1,5 +1,5 @@
 import { ExternalLink, Loader2, Moon, PackageCheck, Play, RefreshCw, Square, X } from 'lucide-react';
-import { cmdLabel, isAbsent, lastResult, liveLine, pcStatus, TONE_BG, waitingCommands, whenLabel, type Tone } from '../lib/status';
+import { bagPctOf, cmdLabel, isAbsent, lastResult, liveLine, pcStatus, TONE_BG, waitingCommands, whenLabel, type Tone } from '../lib/status';
 import type { CmdKind, Command, Dashboard } from '../lib/types';
 
 /** 아래 버튼 한 칸: 아이콘 위·이름 아래, 높이 48px. on = 켜짐(흰색), stop = 다 꺼짐(퇴근 빨강) */
@@ -59,6 +59,13 @@ export function PcPanel({
   // 디자인 '숙제 확인'의 읽는 중 표시: 점호가 진행 중이면 아이콘이 초록으로 돈다
   const rollOn = data.commands.some((c) => c.kind === '점호' && c.status === '진행');
 
+  // 첫 화면에서 할 일·곳간 칸을 숨겼으면 그 버튼(점호·교환)과 원격도 빼고 노동 버튼만(원격은 헤더 아이콘)
+  const showTasks = data.settings.homeTasks === '보임';
+  const showStore = data.settings.homeStore === '보임';
+  const simple = !showTasks && !showStore;
+  const bagPct = bagPctOf(data);
+  const bagFull = bagPct != null && bagPct >= data.settings.laborBagMax;
+
   // 상태 줄 하나: 실행기의 실제 상태(닫기 없음). 다른 일을 하는 동안 들어온 지시는 오른쪽에 '대기 N건'
   const live = liveLine(data, now);
   const waiting = waitingCommands(data).length;
@@ -100,6 +107,24 @@ export function PcPanel({
         </div>
       </div>
 
+      {/* 가방 %: 기준(laborBagMax) 이상이면 빨간 안내 */}
+      <div className="space-y-1.5">
+        <div className="flex items-center gap-3 text-[12.5px] tabular-nums">
+          <span className={bagFull ? 'text-[#EF4444] font-medium' : 'text-[#8A8F98]'}>가방 {bagPct == null ? '–' : `${bagPct}%`}</span>
+          <div className="flex-1 h-1 bg-[#1C1E24] rounded-full overflow-hidden">
+            <div className={`h-full ${bagFull ? 'bg-[#EF4444]' : 'bg-[#8A8F98]'}`} style={{ width: `${Math.min(100, bagPct ?? 0)}%` }} />
+          </div>
+        </div>
+        {bagFull && (
+          <p className="text-[12.5px] text-[#EF4444] break-words [word-break:keep-all]">가방이 찼어요. 창고로 옮기거나 정리해 주세요. 그때까지 원재료는 안 캐요.</p>
+        )}
+        {(pc.stock?.notes ?? []).map((n) => (
+          <p key={n} className="text-[12.5px] text-[#F59E0B] break-words">
+            {n}
+          </p>
+        ))}
+      </div>
+
       {pc.blocked.length > 0 && (
         <div className="text-[12.5px] text-[#F59E0B] space-y-0.5">
           {pc.blocked.map((b) => (
@@ -127,34 +152,40 @@ export function PcPanel({
         </div>
       )}
 
-      {/* 버튼 한 줄: 원격·점호·노동·교환·야근·퇴근 (결근이어도 누를 수 있음: 대기열에 남음) */}
-      <div className="grid grid-cols-6 gap-1.5 pt-1">
+      {/* 버튼 한 줄: 원격·점호·노동·교환·야근·퇴근 (결근이어도 누를 수 있음: 대기열에 남음). 첫 화면을 줄였으면 노동·야근·퇴근 3칸 */}
+      <div className={`grid gap-1.5 pt-1 ${simple ? 'grid-cols-3' : showTasks && showStore ? 'grid-cols-6' : 'grid-cols-5'}`}>
+        {!simple && (
         <button type="button" onClick={onRemote} className={btnCls('off')} aria-label="원격 화면 열기" title="원격 화면 열기">
           <ExternalLink className="w-4 h-4 text-[#8A8F98]" />
           <span>원격</span>
         </button>
+        )}
+        {showTasks && (
         <button type="button" onClick={() => onCommand('점호', '점호')} className={btnCls('off')} aria-label={rollOn ? '점호 중' : '점호'} title="점호">
           <RefreshCw className={`w-4 h-4 ${rollOn ? 'animate-spin text-[#34D399]' : 'text-[#8A8F98]'}`} />
           <span>점호</span>
         </button>
+        )}
         <button type="button" onClick={() => onCommand('노동', '노동 시작')} className={btnCls(laborOn ? 'on' : 'off')} aria-label="노동 시작" aria-pressed={laborOn} title="노동 시작">
           <Play className="w-3.5 h-3.5 fill-current" />
-          <span>노동</span>
+          <span>{simple ? (laborOn ? '노동 중' : '노동 켜기') : '노동'}</span>
         </button>
         {/* 교환 준비만: 이번 기간에 남은 교환에 필요한 재료·요리 부족분을 채움 */}
+        {showStore && (
         <button type="button" onClick={() => onCommand('준비', '교환 준비')} className={btnCls(prepOn ? 'on' : 'off')} aria-label="교환 준비" aria-pressed={prepOn} title="교환 준비">
           <PackageCheck className="w-4 h-4" />
           <span>교환</span>
         </button>
-        {/* 야근 걸기: 하던 노동을 멈추고 받기 → 시설마다 기상 08:00까지 끝나는 긴 가공(밤엔 점호만) */}
+        )}
+        {/* 야근 걸기: 하던 노동을 멈추고 받기 → 남은 원재료를 다 가공에 넣기(노동 방식이 전체면 기상 08:00까지 끝나는 긴 가공) */}
         <button type="button" onClick={() => onCommand('야근', '야근 걸기')} className={btnCls(nightOn ? 'on' : 'off')} aria-label={nightOn ? '야근 거는 중' : '야근 걸기'} aria-pressed={nightOn} title="야근 걸기">
           <Moon className="w-4 h-4" />
           <span>야근</span>
         </button>
         {/* 디자인 '멈추기'와 같은 짝 표시: 다 꺼져 있으면 빨강 '꺼짐' 스타일 */}
-        <button type="button" onClick={() => onCommand('퇴근', '퇴근')} className={btnCls(!laborOn && !prepOn && !nightOn ? 'stop' : 'off')} aria-label="퇴근" title="퇴근">
+        <button type="button" onClick={() => onCommand('퇴근', '퇴근')} className={btnCls(!laborOn && !prepOn && !nightOn ? 'stop' : 'off')} aria-label={simple ? '노동 끄기' : '퇴근'} title={simple ? '노동 끄기(퇴근)' : '퇴근'}>
           <Square className="w-3.5 h-3.5 fill-current" />
-          <span>퇴근</span>
+          <span>{simple ? '노동 끄기' : '퇴근'}</span>
         </button>
       </div>
     </section>

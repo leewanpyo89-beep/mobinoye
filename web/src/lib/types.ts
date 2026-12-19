@@ -98,6 +98,19 @@ export interface PcState {
   workshop: WorkshopRow[];
   /** 실행기의 실제 노동 상태 (노동이 꺼져 있거나 예전 실행기면 null) */
   labor?: LaborLive | null;
+  /** 가공템 개수·오늘 늘어난 수·가방 % (첫 화면, 아직 못 읽었거나 예전 실행기면 null) */
+  stock?: StockState | null;
+}
+
+/** 첫 화면 '가공템 개수' */
+export interface StockState {
+  /** 읽은 시각(ms) */
+  at: number;
+  bagPct: number | null;
+  /** qty: 가방+창고 개수, today: 오늘(06:00부터) 늘어난 수 */
+  items: { name: string; qty: number; today: number }[];
+  /** 도구가 없어서 못 캐는 원재료 안내 */
+  notes: string[];
 }
 
 /** 실행기가 알려 준 노동 상태: 실행(묶음을 도는 중) / 쉼(다음 시설 방문 등을 기다림) / 팝업(감독관 팝업 대기) */
@@ -125,6 +138,8 @@ export interface WorkshopRow {
   end: number | null;
   /** 노동이 다음에 들르는 시각(노동 중일 때만) */
   visitAt: number | null;
+  /** 가공 순서대로 이름과 끝나는 시각(ms). 예전 실행기는 안 보냄 */
+  queue?: { name: string; end: number }[];
 }
 
 /** 사다 주세요 한 줄: 이번 주 남은 교환에 필요한 양 − 가방 = 살 개수 (0이면 가방에 있음) */
@@ -195,6 +210,12 @@ export interface Settings {
   modelCollect: string;
   modelLabor: string;
   modelChat: string;
+  /** 노동 방식: 아랫단계 = 원재료 캐기 + 첫 단계 가공만, 전체 = 목표·레벨업·미션·교환 준비·제작까지 */
+  laborPlan: '아랫단계' | '전체';
+  /** 첫 화면: 일일미션·숙제·교환 할 일 칸 */
+  homeTasks: '숨김' | '보임';
+  /** 첫 화면: 곳간·공방(교환 준비물·사다 주세요) 칸 */
+  homeStore: '숨김' | '보임';
   /** 노동: 막힌 일을 쉬는 시간(시간) */
   laborBlockHours: number;
   /** 노동: 레벨업으로 만든 것이 가방에 이보다 많으면(이번 주 교환에 쓸 양은 빼고) 그 레시피는 쉼 */

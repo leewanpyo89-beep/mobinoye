@@ -43,6 +43,11 @@ function runnerStatusFields_(b, now) {
   if (Array.isArray(st.buy)) out['사다주세요'] = JSON.stringify(cleanBuyRows_(st.buy));
   // 가공 시설(공방) 줄: 노동이 계산한 시설별 상태. 보낸 때만 바꾼다.
   if (Array.isArray(st.workshop)) out['공방'] = JSON.stringify(cleanWorkshopRows_(st.workshop));
+  // 가공템 개수·오늘 늘어난 수·가방 %(앱 첫 화면). 보낸 때만 바꾼다.
+  if (hasOwn_(st, 'stock')) {
+    var stock = cleanStock_(st.stock);
+    if (stock) out['가공템'] = JSON.stringify(stock);
+  }
   // 노동 상태(실행·쉼·팝업, 노동이 꺼져 있으면 null). 보낸 때만 바꾼다.
   if (hasOwn_(st, 'labor')) out['노동상태'] = laborStateText_(st.labor);
   return out;

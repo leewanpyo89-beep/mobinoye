@@ -19,10 +19,15 @@ export function normalizeDashboard(d: Dashboard): Dashboard {
     blocked: Array.isArray(d.pc?.blocked) ? d.pc.blocked : [],
     buy: Array.isArray(d.pc?.buy) ? d.pc.buy.map((r) => ({ ...r, for: Array.isArray(r.for) ? r.for : [] })) : [],
     bought: Array.isArray(d.pc?.bought) ? d.pc.bought : [],
+    workshop: Array.isArray(d.pc?.workshop) ? d.pc.workshop : [],
+    stock: d.pc?.stock && Array.isArray(d.pc.stock.items) ? { ...d.pc.stock, notes: Array.isArray(d.pc.stock.notes) ? d.pc.stock.notes : [] } : null,
   };
   const arr = <T,>(v: T[] | undefined): T[] => (Array.isArray(v) ? v : []);
   const settings = {
     ...d.settings,
+    laborPlan: d.settings?.laborPlan === '전체' ? ('전체' as const) : ('아랫단계' as const),
+    homeTasks: d.settings?.homeTasks === '보임' ? ('보임' as const) : ('숨김' as const),
+    homeStore: d.settings?.homeStore === '보임' ? ('보임' as const) : ('숨김' as const),
     laborBlockHours: Number.isFinite(d.settings?.laborBlockHours) ? d.settings.laborBlockHours : 3,
     laborLevelKeep: Number.isFinite(d.settings?.laborLevelKeep) ? d.settings.laborLevelKeep : 20,
     laborBagMax: Number.isFinite(d.settings?.laborBagMax) ? d.settings.laborBagMax : 85,

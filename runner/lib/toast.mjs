@@ -77,7 +77,7 @@ export function toastForConnector(prev, next, night = false) {
 export function toastForTool(tool, item) {
   return {
     title: `${tool} 필요`,
-    body: `${item} 채집 도구가 없거나 고장났어요. 가방에 새 도구를 넣어 주세요(앱 '사다 주세요'에도 올렸어요).`,
+    body: `${item} 채집 도구가 없거나 고장났어요. 가방에 새 도구를 넣어 주세요(앱에도 적었어요).`,
     key: 'tool-' + tool,
     repeatMs: 6 * 3_600_000,
   };
@@ -106,12 +106,14 @@ export function toastForAlterBlock(name, fac, same) {
 }
 
 /** 가방이 차서 레벨업 채집을 쉼: 6시간에 한 번. 그 때문에 할 일이 없어 쉬는 동안(resting)은 1시간마다(27번 나) */
-export function toastForBag(pct, resting = false) {
+export function toastForBag(pct, resting = false, raw = false) {
   return {
     title: '가방 정리 필요',
     body: resting
       ? `가방 ${pct}%라 채집을 못 해서 할 일 없이 쉬고 있어요. 가방을 정리해 주세요.`
-      : `가방 ${pct}%: 레벨업·기본 재료 채집을 쉬고 교환 부족분만 캐요. 가방을 정리해 주세요.`,
+      : raw
+        ? `가방 ${pct}%: 원재료 캐기를 쉬고 가방에 있는 것만 가공해요. 창고로 옮기거나 정리해 주세요.`
+        : `가방 ${pct}%: 레벨업·기본 재료 채집을 쉬고 교환 부족분만 캐요. 가방을 정리해 주세요.`,
     key: 'bag-full',
     repeatMs: (resting ? 1 : 6) * 3_600_000,
   };

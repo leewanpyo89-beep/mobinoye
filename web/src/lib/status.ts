@@ -199,6 +199,66 @@ export function whenLabel(ms: number | null | undefined, now: number): string {
   return sameDay ? kstHHMM(ms) : `${a.month}/${a.date} ${kstHHMM(ms)}`;
 }
 
+// ---------- 첫 화면: 지금 가공 중·가방 ----------
+
+/** 첫 화면에 보일 가공 시설 4곳 */
+export const HOME_FACS = ['목재 가공 시설', '금속 가공 시설', '옷감 가공 시설', '가죽 가공 시설'];
+
+export interface FacLive {
+  fac: string;
+  /** 지금 만드는 것 ('' = 없음) */
+  name: string;
+  /** 지금 만드는 것이 끝나는 시각(ms) */
+  end: number | null;
+  /** 그 뒤에 기다리는 개수 */
+  waiting: number;
+  /** 다 끝나서 받을 것 */
+  done: number;
+  /** 시설 상태를 읽은 적이 있는지 */
+  known: boolean;
+}
+
+/** 가공 이름에서 레시피 구분 괄호를 뺌: '철괴(철 광석)' → '철괴' */
+export const shortMake = (name: string): string => name.replace(/\(.+\)$/, '') || name;
+
+/** 시설마다 지금 만드는 것·남은 시간·대기 개수. 읽은 뒤 지난 시간만큼은 끝나는 시각으로 앞당겨 셈 */
+export function facLive(d: Dashboard, now: number): FacLive[] {
+  const rows = d.pc.workshop;
+  return HOME_FACS.map((fac) => {
+    const r = rows.find((x) => x.fac === fac);
+    const none = { fac, name: '', end: null, waiting: 0, done: 0, known: rows.length > 0 };
+    if (!r) return none;
+    if (!r.queue) {
+      // 예전 실행기: 지금 만드는 것과 다 끝나는 시각만 앎
+      const left = Math.max(0, r.total - r.done);
+      return { ...none, name: left ? shortMake(r.busy) : '', end: left === 1 ? r.end : null, waiting: Math.max(0, left - 1), done: r.done };
+    }
+    const left = r.queue.filter((q) => q.end > now);
+    return {
+      ...none,
+      name: left.length ? shortMake(left[0].name) : '',
+      end: left.length ? left[0].end : null,
+      waiting: Math.max(0, left.length - 1),
+      done: r.done + (r.queue.length - left.length),
+    };
+  });
+}
+
+/** 남은 시간: '1분 미만', '12분', '1시간 5분' */
+export function leftLabel(ms: number): string {
+  const min = Math.ceil(ms / 60_000);
+  if (ms < 60_000) return '1분 미만';
+  return min < 60 ? `${min}분` : `${Math.floor(min / 60)}시간${min % 60 ? ` ${min % 60}분` : ''}`;
+}
+
+/** 가방 %(노동·점호가 읽은 것, 없으면 마지막 점호의 무게) */
+export function bagPctOf(d: Dashboard): number | null {
+  const p = d.pc.stock?.bagPct;
+  if (typeof p === 'number') return p;
+  const m = d.materials;
+  return m && m.bagWeight != null && m.bagMax ? Math.round((m.bagWeight / m.bagMax) * 100) : null;
+}
+
 // ---------- 할 일 ----------
 
 /** 화면이 보고 있는 기간이 이미 지났는지 (초기화 뒤 아직 새로 못 받았을 때) */
@@ -284,6 +344,8 @@ export function pickBanner(d: Dashboard, now: number, doneDismissedKey: string |
   if (isAbsent(pc, now)) return 'absent';
   if (pc.connector === '로그아웃') return 'logout';
   if (pc.connector === '팝업') return 'popup';
+  // 할 일 칸을 숨겼으면 할 일 배너(미점호·다 했어요)도 안 띄움
+  if (d.settings.homeTasks !== '보임') return null;
 
   const daily = openItemsOf(d, '매일', now);
   const allDone = daily.length > 0 && daily.every((i) => isDone(d, i, now));

@@ -132,7 +132,8 @@ function laborAlready_(t, kind, now) {
   if (last === null || now - last > RUNNER_ALIVE_MS_) return null;
   if (on === '야근') return { text: '야근을 거는 중이에요. 끝난 뒤에 다시 눌러 주세요.', wake: false };
   if (on === '준비') return { text: '이미 교환 준비 중이에요. 쉬는 중이면 지금 바로 다시 봐요.', wake: true };
-  return { text: '이미 노동 중이에요. 노동이 교환 준비도 같이 해요. 쉬는 중이면 지금 바로 다시 봐요.', wake: true };
+  var all = readSettings_().laborPlan === '전체'; // 아랫단계 노동은 교환 준비를 안 함
+  return { text: '이미 노동 중이에요. ' + (all ? '노동이 교환 준비도 같이 해요. ' : '') + '쉬는 중이면 지금 바로 다시 봐요.', wake: true };
 }
 
 /** commandCancel: 대기일 때만 취소. 아니면 그대로 돌려준다. */

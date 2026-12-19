@@ -101,16 +101,16 @@ const pc: PcState = {
   gameRunning: true,
   connector: '정상',
   currentCmdId: 'mock-c3',
-  progress: '경갑 제작 12/30',
+  progress: '철 광석 채집 (철괴용)',
   lastRollCall: t0 - 25 * MIN,
   lastRollCallOk: t0 - 25 * MIN,
   popupMinutes: 38,
   runnerStart: t0 - 180 * MIN,
   lastError: '',
   manualCook: ['호박 수프'],
-  planNow: '야채볶음 2개 요리',
-  planNext: '통나무 채집',
-  blocked: ['호박 수프 (요리 레벨 부족)', '특급 목재 (시설 레벨 부족)'],
+  planNow: '철 광석 채집 (철괴용)',
+  planNext: '거미줄 채집 (실크용)',
+  blocked: [],
   buy: [
     { name: '셀러리', need: 6, bag: 2, buy: 4, for: ['가든 샐러드'] },
     { name: '식용유', need: 6, bag: 0, buy: 6, for: ['가든 샐러드'] },
@@ -119,10 +119,26 @@ const pc: PcState = {
   ],
   bought: ['생강'],
   workshop: [
-    { fac: '옷감 가공 시설', slots: 7, total: 4, done: 1, busy: '실크', end: t0 + 95 * MIN, visitAt: t0 + 12 * MIN },
-    { fac: '금속 가공 시설', slots: 8, total: 2, done: 0, busy: '강철괴', end: t0 + 6 * MIN, visitAt: t0 + 12 * MIN },
-    { fac: '목재 가공 시설', slots: 7, total: 0, done: 0, busy: '', end: null, visitAt: null },
+    { fac: '옷감 가공 시설', slots: 7, total: 4, done: 1, busy: '실크', end: t0 + 5 * MIN, visitAt: t0 + 12 * MIN,
+      queue: [{ name: '실크', end: t0 + 1.2 * MIN }, { name: '실크', end: t0 + 2.7 * MIN }, { name: '옷감', end: t0 + 5 * MIN }] },
+    { fac: '금속 가공 시설', slots: 8, total: 2, done: 0, busy: '철괴(철 광석)', end: t0 + 1 * MIN, visitAt: t0 + 12 * MIN,
+      queue: [{ name: '철괴(철 광석)', end: t0 + 0.5 * MIN }, { name: '철괴(철 광석)', end: t0 + 1 * MIN }] },
+    { fac: '목재 가공 시설', slots: 7, total: 0, done: 0, busy: '', end: null, visitAt: null, queue: [] },
+    { fac: '가죽 가공 시설', slots: 7, total: 5, done: 3, busy: '상급 가죽', end: t0 + 79 * MIN, visitAt: t0 + 29 * MIN,
+      queue: [{ name: '상급 가죽', end: t0 + 29 * MIN }, { name: '상급 가죽', end: t0 + 79 * MIN }] },
   ],
+  stock: {
+    at: t0 - 2 * MIN,
+    bagPct: 41,
+    items: [
+      { name: '목재', qty: 47, today: 21 },
+      { name: '철괴', qty: 1027, today: 118 },
+      { name: '실크', qty: 16, today: 4 },
+      { name: '옷감', qty: 124, today: 0 },
+      { name: '가죽', qty: 2, today: 0 },
+    ],
+    notes: [],
+  },
   labor: { mode: '노동', state: '실행', until: null, why: '' },
 };
 
@@ -201,6 +217,9 @@ let settings: Settings = {
   modelCollect: '',
   modelLabor: '',
   modelChat: '',
+  laborPlan: '아랫단계',
+  homeTasks: '숨김',
+  homeStore: '숨김',
   laborBlockHours: 3,
   laborLevelKeep: 20,
   laborBagMax: 85,
@@ -402,6 +421,10 @@ function devScenario(text: string): boolean {
       return true;
     case '테스트:정상':
       Object.assign(pc, { lastReport: now, connector: '정상', gameRunning: true });
+      return true;
+    case '테스트:가방':
+      if (pc.stock) Object.assign(pc.stock, { bagPct: 88, notes: ['거미줄: 도구가 없어서 못 캐요(채집용 낫 필요)'] });
+      Object.assign(pc, { lastReport: now });
       return true;
     case '테스트:야근팝업':
     case '테스트:재시작': {

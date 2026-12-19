@@ -438,9 +438,12 @@ export function facilityTimes(works, shop, { base = Date.now(), now = base, unit
     const wait = ws.filter((w) => !w.done && w.state !== 'InProgress');
     let t = base + (prog.length ? Math.max(...prog.map((w) => Math.max(0, w.left || 0))) : 0) * 1000;
     let lastStart = base;
+    // 가공 순서대로 끝나는 시각(앱 '지금 가공 중'이 지금 만드는 것·남은 시간·대기 개수를 셈)
+    const queue = prog.map((w) => ({ name: w.name, end: base + Math.max(0, w.left || 0) * 1000 }));
     for (const w of wait) {
       lastStart = t;
       t += Math.max(0, w.left || 0) * 1000;
+      queue.push({ name: w.name, end: t });
     }
     const pending = prog.length + wait.length;
     const long = t - base > unitMs;
@@ -451,7 +454,7 @@ export function facilityTimes(works, shop, { base = Date.now(), now = base, unit
     const window = long && visitAt === lastStart;
     out.set(fac, {
       fac, slots, sure: known.src === '가득', total: ws.length, done, pending, free: Math.max(0, slots - ws.length),
-      busy: (prog[0] || wait[0] || {}).name || '', end: t, lastStart, long, visitAt,
+      busy: (prog[0] || wait[0] || {}).name || '', end: t, lastStart, long, visitAt, queue,
       latest: visitAt == null ? null : window ? t - 60_000 : Math.max(visitAt, now) + GROUP_MS,
     });
   }
@@ -509,7 +512,7 @@ export function levelFacsOf(shop, now = Date.now()) {
 
 /**
  * 앱 공방 줄: 시설마다 '5/8칸 · 철괴 가공 중 · 다 끝남 18:40 · 다음 방문 18:34'의 재료
- * → [{ fac, slots, total, done, busy, end, visitAt }] (작업이 없는 시설도 칸 수를 알면 '비어 있음'으로)
+ * → [{ fac, slots, total, done, busy, end, visitAt, queue: [{ name, end }] }] (작업이 없는 시설도 칸 수를 알면 '비어 있음'으로)
  */
 export function workshopRows(facs, visit) {
   const out = [];
@@ -517,7 +520,7 @@ export function workshopRows(facs, visit) {
     const inGroup = visit && visit.group.includes(f.fac);
     out.push({
       fac: f.fac, slots: f.slots, total: f.total, done: f.done, busy: f.pending ? f.busy : '',
-      end: f.pending ? f.end : null, visitAt: f.visitAt == null ? null : inGroup ? visit.at : f.visitAt,
+      end: f.pending ? f.end : null, visitAt: f.visitAt == null ? null : inGroup ? visit.at : f.visitAt, queue: f.queue || [],
     });
   }
   return out.sort((a, b) => (a.fac < b.fac ? -1 : a.fac > b.fac ? 1 : 0));

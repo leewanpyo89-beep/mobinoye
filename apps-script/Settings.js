@@ -5,6 +5,7 @@
 
 /**
  * 설정 정의: 기본값·종류·범위·설명 (docs/API.md Settings와 같아야 한다)
+ * - type 'choice'는 options 중 하나(시트에 없거나 틀리면 기본값)
  * - label: 오류 안내에 쓰는 한국어 이름(화면 토스트에 그대로 나간다. 영어 키를 쓰지 않는다)
  * - desc: 설정 탭 '설명' 칸에 넣는 글
  */
@@ -31,6 +32,9 @@ function settingDefs_() {
     { key: 'modelCollect', type: 'model', def: 'haiku', max: 64, label: '수거 모델', desc: '실행기 모델: 수거' },
     { key: 'modelLabor', type: 'model', def: 'haiku', max: 64, label: '노동 모델', desc: '실행기 모델: 노동(할 일 목록 실행만)' },
     { key: 'modelChat', type: 'model', def: 'sonnet', max: 64, label: '명령창 모델', desc: '실행기 모델: 명령창' },
+    { key: 'laborPlan', type: 'choice', options: ['아랫단계', '전체'], def: '아랫단계', label: '노동 방식', desc: "노동: '아랫단계'면 원재료 캐기와 첫 단계 가공(목재·철괴·실크·옷감·가죽)만, '전체'면 목표·레벨업·미션·교환 준비·제작까지" },
+    { key: 'homeTasks', type: 'choice', options: ['숨김', '보임'], def: '숨김', label: '첫 화면 할 일 칸', desc: '첫 화면: 일일미션·숙제·교환 할 일 칸 (숨김/보임)' },
+    { key: 'homeStore', type: 'choice', options: ['숨김', '보임'], def: '숨김', label: '첫 화면 곳간·공방 칸', desc: '첫 화면: 교환 준비물·사다 주세요·가공 시설 표 칸 (숨김/보임)' },
     { key: 'laborBlockHours', type: 'int', def: 3, min: 1, max: 48, label: '막힌 일 쉬는 시간(시간)', desc: '노동: 레벨·시설·도구·레시피로 막힌 일을 쉬는 시간' },
     { key: 'laborLevelKeep', type: 'int', def: 20, min: 1, max: 999, label: '레벨업 결과물 최대(개)', desc: '노동: 레벨업으로 만든 것이 가방에 이보다 많으면(이번 주 교환에 쓸 양은 빼고) 그 레시피는 쉼' },
     { key: 'laborBagMax', type: 'int', def: 85, min: 50, max: 100, label: '가방 정리 기준(%)', desc: '노동: 가방이 이만큼 차면 레벨업·기본 재료 채집은 쉬고(교환 부족분만 캠) 앱·PC에 가방 정리 필요를 알려요' },
@@ -144,6 +148,10 @@ function coerceSetting_(d, v) {
     n = Math.round(n);
     if (n < d.min || n > d.max) throw badRequest_(label + ' 값은 ' + d.min + '~' + d.max + ' 사이여야 해요.');
     return n;
+  }
+  if (d.type === 'choice') {
+    if (d.options.indexOf(v) < 0) throw badRequest_(label + ' 값은 ' + d.options.join('/') + ' 중 하나예요.');
+    return v;
   }
   var s = textArg_(typeof v === 'number' ? String(v) : v, label, d.max, { required: true });
   if (d.type === 'url' && !isHttpsUrl_(s)) throw badRequest_(label + '는 https://로 시작해야 해요.');

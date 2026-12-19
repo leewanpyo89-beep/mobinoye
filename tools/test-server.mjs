@@ -439,8 +439,8 @@ test('setup: 탭 9개·머리글·처음 항목 9개, 두 번 실행해도 그�
   const first = s.setup();
   eq(first.renamedFirstSheet, true);
   eq(first.itemsSeeded, 9);
-  eq(first.settingsAdded, 34);
-  eq(first.pcKeysAdded, 19);
+  eq(first.settingsAdded, 37);
+  eq(first.pcKeysAdded, 20);
   eq(first.tokenSet, true);
   const names = s.state.ss.getSheets().map((x) => x.getName());
   eq(names, ['항목', '체크', 'PC상태', '명령', '재료', '기준값', '설정', '메모', '공방표']);
@@ -466,11 +466,11 @@ test('setup: 탭 9개·머리글·처음 항목 9개, 두 번 실행해도 그�
     'shop:connor_fineplus', '', 'mission:weekly', 'growth:abyss', 'growth:raid']);
   eq(items[5]['구분'], '직접');
   eq(new Set(items.map((r) => r.id)).size, 9);
-  eq(s.rows('설정').length, 34);
+  eq(s.rows('설정').length, 37);
   ok(s.rows('설정').every((r) => r['설명']), '설정 설명');
   eq(s.rows('설정').find((r) => r['키'] === 'popupLimitMin')['값'], '60');
   eq(s.rows('PC상태').map((r) => r['키']), ['마지막보고', '게임실행', '커넥터상태', '현재작업id', '진행도', '마지막점호',
-    '마지막점호성공', '감독관확인까지분', '실행기시작', '실행기id', '마지막오류', '직접요리', '지금할일', '다음할일', '막힌일', '사다주세요', '샀어요', '공방', '노동상태']);
+    '마지막점호성공', '감독관확인까지분', '실행기시작', '실행기id', '마지막오류', '직접요리', '지금할일', '다음할일', '막힌일', '사다주세요', '샀어요', '공방', '노동상태', '가공템']);
   eq(s.rows('설정').find((r) => r['키'] === 'laborRecipes')['값'], '[]', '목록 설정은 JSON 글자');
 
   // 두 번째 실행
@@ -478,8 +478,8 @@ test('setup: 탭 9개·머리글·처음 항목 9개, 두 번 실행해도 그�
   eq(second, { tabsCreated: [], renamedFirstSheet: false, itemsSeeded: 0, settingsAdded: 0, pcKeysAdded: 0, tokenSet: true });
   eq(s.state.ss.getSheets().length, 9);
   eq(s.rows('항목').length, 9);
-  eq(s.rows('설정').length, 34);
-  eq(s.rows('PC상태').length, 19);
+  eq(s.rows('설정').length, 37);
+  eq(s.rows('PC상태').length, 20);
   eq(s.headers('항목').length, 12);
 
   // 로그: 토큰은 '설정됨'만, 값은 절대 안 나옴
@@ -529,13 +529,13 @@ test('dashboard: 모양과 기본값', () => {
   eq(d.commands, []);
   eq(d.materials, null);
   eq(d.pc, { lastReport: null, gameRunning: null, connector: '알 수 없음', currentCmdId: '', progress: '', lastRollCall: null,
-    lastRollCallOk: null, popupMinutes: null, runnerStart: null, lastError: '', manualCook: [], planNow: '', planNext: '', blocked: [], buy: [], bought: [], workshop: [], labor: null });
+    lastRollCallOk: null, popupMinutes: null, runnerStart: null, lastError: '', manualCook: [], planNow: '', planNext: '', blocked: [], buy: [], bought: [], workshop: [], labor: null, stock: null });
   eq(d.settings, {
     remoteName: 'Chrome 원격 데스크톱', remoteUrl: 'https://remotedesktop.google.com/access', rollCallAlertHour: 22,
     popupLimitMin: 60, tracyHideLimit: 10, tracyHideLogs: 1, tracyFineLimit: 10, tracyFineLogs: 10, malcolmQty: 30,
     malcolmGold: 7500, connorQty: 30, connorGold: 18000, goldTolerance: 5000, nameLogs: '통나무', nameHide: '생가죽',
     nameFineHide: '상급 생가죽', nameFineHidePlus: '상급 생가죽+', modelRollCall: 'haiku', modelCollect: 'haiku',
-    modelLabor: 'haiku', modelChat: 'sonnet', laborBlockHours: 3, laborLevelKeep: 20, laborBagMax: 85, laborLevelGather: 30, laborUnitMin: 20, laborFishMin: 10, laborLevelFirst: '중갑 제작, 경갑 제작',
+    modelLabor: 'haiku', modelChat: 'sonnet', laborPlan: '아랫단계', homeTasks: '숨김', homeStore: '숨김', laborBlockHours: 3, laborLevelKeep: 20, laborBagMax: 85, laborLevelGather: 30, laborUnitMin: 20, laborFishMin: 10, laborLevelFirst: '중갑 제작, 경갑 제작',
     laborRecipes: [], laborBase: [], laborLate: [], laborLevel: [],
     laborTargets: [{ name: '최상급 치명타 비약', keep: 15 }, { name: '상급 산성 마법 유탄', keep: 15 }, { name: '파이크퍼치 필레 리소토', keep: 5 }],
     buyShops: [],
@@ -582,7 +582,7 @@ test('dashboard: 현재 기간 체크만, PC상태·재료 읽기', () => {
   const d2 = good(s.api('dashboard'));
   eq(d2.pc, { lastReport: kst('2026-12-15T11:59:30'), gameRunning: true, connector: '로그아웃', currentCmdId: '',
     progress: '경갑 제작 12/30', lastRollCall: null, lastRollCallOk: kst('2026-12-15T11:00:00'), popupMinutes: 12,
-    runnerStart: null, lastError: '팝업 확인 필요', manualCook: [], planNow: '', planNext: '', blocked: [], buy: [], bought: [], workshop: [], labor: null });
+    runnerStart: null, lastError: '팝업 확인 필요', manualCook: [], planNow: '', planNext: '', blocked: [], buy: [], bought: [], workshop: [], labor: null, stock: null });
   eq(d2.materials, { at: kst('2026-12-15T11:30:00'), dayKey: 'D2026-12-15', logs: 120, hide: 7, fineHide: 3, fineHidePlus: 1,
     gold: 123456, bagWeight: 850, bagMax: 1000, alteringDone: 2, bagItems: null });
   s.writeDirect('PC상태', pcRow('게임실행'), { '값': 'FALSE' });
@@ -932,9 +932,16 @@ test('settingsSave: 아는 키만, 숫자 변환, https만', () => {
   ok(!('hacker' in r));
   ok(!s.rows('설정').some((x) => x['키'] === 'hacker'), '모르는 키는 시트에도 안 씀');
   eq(s.rows('설정').find((x) => x['키'] === 'popupLimitMin')['값'], '40', '시트에는 글자로');
-  eq(s.rows('설정').length, 34);
+  eq(s.rows('설정').length, 37);
   eq(good(s.api('dashboard')).settings.popupLimitMin, 40);
   // 레벨업 먼저 할 스킬: 글자 그대로, 빈 글은 안 됨('없음'으로 끔)
+  // 고르는 설정(노동 방식·첫 화면 칸): 정해진 값만
+  eq(good(s.api('settingsSave', { settings: { laborPlan: '전체', homeTasks: '보임' } })).settings.laborPlan, '전체');
+  eq(good(s.api('dashboard')).settings.homeTasks, '보임');
+  const bad = s.api('settingsSave', { settings: { laborPlan: '윗단계' } });
+  eq(bad.error, 'bad_request');
+  ok(/노동 방식/.test(bad.message), bad.message);
+  eq(good(s.api('settingsSave', { settings: { laborPlan: '아랫단계', homeTasks: '숨김' } })).settings.laborPlan, '아랫단계');
   eq(good(s.api('settingsSave', { settings: { laborLevelFirst: '경갑 제작' } })).settings.laborLevelFirst, '경갑 제작');
   eq(good(s.api('settingsSave', { settings: { laborLevelFirst: '없음' } })).settings.laborLevelFirst, '없음');
   eq(s.api('settingsSave', { settings: { laborLevelFirst: '' } }).error, 'bad_request');
@@ -1487,7 +1494,7 @@ test('command: 노동이 켜져 있으면 [노동]·[교환]은 대기열에 안
   s.clock.now += 60_000;
   const c = addCmd(s, 'cmd-labor-2', '노동');
   eq(c.status, '완료');
-  eq(c.result, '이미 노동 중이에요. 노동이 교환 준비도 같이 해요. 쉬는 중이면 지금 바로 다시 봐요.');
+  eq(c.result, '이미 노동 중이에요. 쉬는 중이면 지금 바로 다시 봐요.');
   eq([c.startedAt, c.endedAt], [s.clock.now, s.clock.now]);
   const p = good(s.api('runnerPoll', {}));
   eq([p.waiting, p.wake], [false, true], '대기 표시 없이 깨우기만');
@@ -1546,6 +1553,19 @@ test('노동상태: runnerSync·runnerProgress가 보낸 실행·쉼·팝업을 
   eq(pcOf().labor.why.length, 60);
   sync(s, false, { labor: null });
   eq(pcOf().labor, null, '노동이 꺼지면 지움');
+});
+
+test('가공템: runnerSync가 보낸 개수·오늘 늘어난 수를 dashboard pc.stock으로(틀린 줄은 버리고, 안 보내면 그대로)', () => {
+  const s = ready();
+  eq(good(s.api('dashboard')).pc.stock, null);
+  const at = kst('2026-12-15T12:00:00');
+  sync(s, false, { stock: { at, bagPct: 41.4, items: [{ name: '목재', qty: 47, today: 12 }, { name: '', qty: 1 }, '철괴', { name: '철괴\n', qty: -3, today: 'x' }], notes: ['거미줄: 도구가 없어서 못 캐요', '', 3] } });
+  const want = { at, bagPct: 41, items: [{ name: '목재', qty: 47, today: 12 }, { name: '철괴', qty: 0, today: 0 }], notes: ['거미줄: 도구가 없어서 못 캐요'] };
+  eq(good(s.api('dashboard')).pc.stock, want);
+  sync(s, false, {});
+  eq(good(s.api('dashboard')).pc.stock, want, '안 보내면 그대로');
+  sync(s, false, { stock: '이상한 값' });
+  eq(good(s.api('dashboard')).pc.stock, want, '틀린 값이면 그대로');
 });
 
 test('runnerProgress / runnerEnqueueAuto', () => {
@@ -1887,14 +1907,14 @@ test('prep: 필요 / 가방 / 부족, 항목별 준비됨·부족, 골드, 남�
   // 공방(가공 시설 줄): 실행기가 계산한 시설별 상태 → PC상태 '공방', 틀린 줄은 버림
   const T = kst('2026-12-15T12:30:00');
   sync(s, false, { workshop: [
-    { fac: '옷감 가공 시설', slots: 7, total: 3, done: 1, busy: '상급 옷감', end: T, visitAt: T - 60_000 },
+    { fac: '옷감 가공 시설', slots: 7, total: 3, done: 1, busy: '상급 옷감', end: T, visitAt: T - 60_000, queue: [{ name: '상급 옷감', end: T - 1 }, { name: 3, end: T }, { name: '옷감', end: 'x' }, '실크', { name: '상급 옷감\n', end: T }] },
     { fac: '금속 가공 시설\n', slots: 8.4, total: 0, done: 5, busy: 3, end: 'x', visitAt: -1 },
     { fac: '', slots: 7, total: 0, done: 0 }, { fac: '목재 가공 시설', slots: 'a', total: 0, done: 0 }, '옷감', { fac: '옷감 가공 시설', slots: 1, total: 1, done: 1 },
   ] });
   d = good(s.api('dashboard'));
   eq(d.pc.workshop, [
-    { fac: '옷감 가공 시설', slots: 7, total: 3, done: 1, busy: '상급 옷감', end: T, visitAt: T - 60_000 },
-    { fac: '금속 가공 시설', slots: 8, total: 0, done: 0, busy: '', end: null, visitAt: null },
+    { fac: '옷감 가공 시설', slots: 7, total: 3, done: 1, busy: '상급 옷감', end: T, visitAt: T - 60_000, queue: [{ name: '상급 옷감', end: T - 1 }, { name: '상급 옷감', end: T }] },
+    { fac: '금속 가공 시설', slots: 8, total: 0, done: 0, busy: '', end: null, visitAt: null, queue: [] },
   ]);
   sync(s, false, {});
   eq(good(s.api('dashboard')).pc.workshop.length, 2, '안 보내면 그대로');

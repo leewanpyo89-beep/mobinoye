@@ -129,6 +129,43 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
+/** 둘 중 하나 고르기 */
+function Choice<T extends string>({ label, options, value, onChange, hint }: {
+  label: string;
+  options: { value: T; text: string }[];
+  value: T;
+  onChange: (v: T) => void;
+  hint?: string;
+}) {
+  return (
+    <div>
+      <div className="text-[12.5px] text-[#8A8F98] mb-1.5">{label}</div>
+      <div className="grid grid-cols-2 gap-1.5" role="radiogroup" aria-label={label}>
+        {options.map((o) => (
+          <button
+            key={o.value}
+            type="button"
+            role="radio"
+            aria-checked={value === o.value}
+            onClick={() => onChange(o.value)}
+            className={`min-h-[44px] px-2 rounded border text-[13.5px] font-medium transition-colors ${
+              value === o.value ? 'bg-[#EDEDEF] border-[#EDEDEF] text-[#0B0C0E]' : 'bg-[#1C1E24] border-[#2A2D35] text-[#8A8F98] hover:bg-[#242730]'
+            }`}
+          >
+            {o.text}
+          </button>
+        ))}
+      </div>
+      {hint && <p className="text-[12px] text-[#5C616B] mt-1">{hint}</p>}
+    </div>
+  );
+}
+
+const SHOW_OPTS: { value: '숨김' | '보임'; text: string }[] = [
+  { value: '숨김', text: '숨김' },
+  { value: '보임', text: '보임' },
+];
+
 /** Windows 알림 켜기: 결근·로그아웃·감독관 팝업·지시 실패를 이 기기 알림으로 */
 function NotifySetting() {
   const [perm, setPerm] = useState(() => notifyPermission());
@@ -277,6 +314,9 @@ export function SettingsModal({
   const [levelText, setLevelText] = useState(() => levelToText(settings.laborLevel));
   const [levelFirst, setLevelFirst] = useState(() => firstOf(settings.laborLevelFirst));
   const [shopText, setShopText] = useState(() => shopsToText(settings.buyShops));
+  const [plan, setPlan] = useState(settings.laborPlan);
+  const [tasks, setTasks] = useState(settings.homeTasks);
+  const [store, setStore] = useState(settings.homeStore);
   const [err, setErr] = useState('');
   const [saving, setSaving] = useState(false);
   const [confirmOff, setConfirmOff] = useState(false);
@@ -314,6 +354,9 @@ export function SettingsModal({
       }
       patch.remoteUrl = url;
     }
+    if (plan !== base.laborPlan) patch.laborPlan = plan;
+    if (tasks !== base.homeTasks) patch.homeTasks = tasks;
+    if (store !== base.homeStore) patch.homeStore = store;
     const lf = levelFirst.trim();
     if (lf !== firstOf(base.laborLevelFirst).trim()) patch.laborLevelFirst = lf || '없음';
     for (const k of NUM_KEYS) {
@@ -371,6 +414,17 @@ export function SettingsModal({
     <ModalFrame title="설정" onClose={onClose}>
       <form onSubmit={(e) => void submit(e)} className="flex-1 min-h-0 flex flex-col">
         <div className="flex-1 overflow-y-auto">
+          <Section title="첫 화면">
+            <Choice label="일일미션 · 숙제 · 교환 할 일" options={SHOW_OPTS} value={tasks} onChange={setTasks} />
+            <Choice
+              label="곳간 · 공방 (교환 준비물 · 사다 주세요)"
+              options={SHOW_OPTS}
+              value={store}
+              onChange={setStore}
+              hint="숨겨도 기록은 그대로 쌓여요. 점호도 1시간마다 계속해요."
+            />
+          </Section>
+
           <Section title="원격 화면">
             <div>
               <label htmlFor="st-rname" className="block text-[12.5px] text-[#8A8F98] mb-1.5">
@@ -431,6 +485,18 @@ export function SettingsModal({
           </Section>
 
           <Section title="노동 기준">
+            <Choice
+              label="노동 방식"
+              options={[
+                { value: '아랫단계', text: '아랫단계만' },
+                { value: '전체', text: '전체' },
+              ]}
+              value={plan}
+              onChange={setPlan}
+              hint="아랫단계만: 원재료를 캐서 목재·철괴·실크·옷감으로, 가방의 생가죽은 가죽으로. 제작·교환 준비·레벨업은 안 해요. 다음 묶음부터 바뀌어요."
+            />
+            {plan === '전체' && (
+            <>
             <p className="text-[12.5px] text-[#5C616B]">
               할 일은 실행기가 이 기준으로 정해요. 순서: 가공 시설 받기 → 목표(재료 가공 → 아래 단계부터 제작) → 제작 스킬 6개 레벨업 → 남는 여력에 미션·교환
               부족분(주간 교환은 마감 24시간 전부터)·기본 재료·후반 재료. 채집 스킬 레벨업은 안 해요.
@@ -504,12 +570,14 @@ export function SettingsModal({
               rows={3}
               placeholder={'셀러리 | 던바튼 식료품점 | 120\n식용유 | | 300'}
             />
+            </>
+            )}
             <div className="grid grid-cols-2 gap-3">
               <NumField id="st-lbh" label="막힌 일 쉬는 시간" suffix="시간" value={nums.laborBlockHours} onChange={setNum('laborBlockHours')} />
               <NumField id="st-lum" label="노동 한 단위" suffix="분" value={nums.laborUnitMin} onChange={setNum('laborUnitMin')} />
-              <NumField id="st-llk" label="레벨업 결과물 최대" suffix="개" value={nums.laborLevelKeep} onChange={setNum('laborLevelKeep')} />
+              {plan === '전체' && <NumField id="st-llk" label="레벨업 결과물 최대" suffix="개" value={nums.laborLevelKeep} onChange={setNum('laborLevelKeep')} />}
               <NumField id="st-lbm" label="가방 정리 기준" suffix="%" value={nums.laborBagMax} onChange={setNum('laborBagMax')} />
-              <NumField id="st-lfm" label="자동 낚시 시간" suffix="분" value={nums.laborFishMin} onChange={setNum('laborFishMin')} />
+              {plan === '전체' && <NumField id="st-lfm" label="자동 낚시 시간" suffix="분" value={nums.laborFishMin} onChange={setNum('laborFishMin')} />}
             </div>
           </Section>
 

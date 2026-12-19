@@ -12,6 +12,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { Storehouse } from './components/Storehouse';
 import { TaskSection } from './components/TaskSection';
 import { Toast } from './components/Toast';
+import { Workbench } from './components/Workbench';
 import { useActions } from './hooks/useActions';
 import { useDashboard, type AuthErrorCode } from './hooks/useDashboard';
 import { useBuyNotify, useDesktopNotify } from './hooks/useDesktopNotify';
@@ -291,7 +292,8 @@ function MainApp({
 
   // Windows 알림(앱이 열려 있고 다른 창을 볼 때)
   useDesktopNotify(data, data ? pickBanner(data, now, doneDismissed) : null);
-  useBuyNotify(data, toast.show);
+  // 사다 주세요 칸을 숨겼으면 그 알림도 안 띄움
+  useBuyNotify(data && data.settings.homeStore === '보임' ? data : null, toast.show);
 
   // ---------- 그리기 ----------
 
@@ -320,6 +322,10 @@ function MainApp({
   }
 
   const banner = pickBanner(data, now, doneDismissed);
+  // 첫 화면 칸(설정 homeTasks·homeStore). 둘 다 숨기면 노동·가공만 보이고 원격·명령창은 헤더 아이콘으로
+  const showTasks = data.settings.homeTasks === '보임';
+  const showStore = data.settings.homeStore === '보임';
+  const simple = !showTasks && !showStore;
 
   return (
     <>
@@ -341,7 +347,11 @@ function MainApp({
         ) : (
           <div className="flex flex-col h-full">
             <div className="flex-1 overflow-y-auto pb-4">
-              <Header onSettings={() => open('settings')} />
+              <Header
+                onSettings={() => open('settings')}
+                onRemote={simple ? () => open('remote') : undefined}
+                onClaude={simple ? () => open('claude') : undefined}
+              />
               <AlertBanner
                 kind={banner}
                 onRemote={() => open('remote')}
@@ -366,8 +376,9 @@ function MainApp({
                 onRemote={() => open('remote')}
                 onCommand={(kind, text) => command(kind, text, '버튼', QUEUED_TEXT)}
               />
-              <TaskSection data={data} now={now} cycle="매일" onOp={onOp} />
-              <TaskSection
+              <Workbench data={data} now={now} />
+              {showTasks && <TaskSection data={data} now={now} cycle="매일" onOp={onOp} />}
+              {showTasks && <TaskSection
                 data={data}
                 now={now}
                 cycle="매주"
@@ -384,15 +395,15 @@ function MainApp({
                     </button>
                   </div>
                 }
-              />
-              <Storehouse
+              />}
+              {showStore && <Storehouse
                 data={data}
                 now={now}
                 onCollect={() => command('수거', '가공품 수거', '버튼', QUEUED_TEXT)}
                 onBuy={(name, done) => void actions.buyCheck(name, done)}
-              />
+              />}
             </div>
-            <BottomBar onOpen={() => open('claude')} />
+            {!simple && <BottomBar onOpen={() => open('claude')} />}
           </div>
         )}
       </div>
