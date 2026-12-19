@@ -8,6 +8,7 @@ import {
   type Command,
   type Cycle,
   type Dashboard,
+  type HandPut,
   type Item,
   type PcState,
   type WorkshopRow,
@@ -269,6 +270,9 @@ export function countdown(ms: number): string {
   if (s < 3600) return `${Math.floor(s / 60)}분 ${String(s % 60).padStart(2, '0')}초`;
   return `${Math.floor(s / 3600)}시간 ${Math.floor((s % 3600) / 60)}분`;
 }
+
+/** 사람이 게임에서 넣을 큰 묶음: '목재 50개짜리 3개 넣어 주세요(통나무 충분)' */
+export const handText = (h: HandPut): string => `${h.name} ${h.makes}개짜리 ${h.n}개 넣어 주세요(${h.raw} 충분)`;
 
 /** 얼마나 지났는지: '방금', '3분 전', '2시간 전' */
 export function agoLabel(ms: number): string {

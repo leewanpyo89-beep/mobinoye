@@ -3,11 +3,12 @@
 
 var PC_KEYS_ = ['마지막보고', '게임실행', '커넥터상태', '현재작업id', '진행도', '마지막점호',
   '마지막점호성공', '감독관확인까지분', '실행기시작', '실행기id', '마지막오류', '직접요리', '지금할일', '다음할일', '막힌일',
-  '사다주세요', '샀어요', '공방', '공방시각', '노동상태', '가공템'];
+  '사다주세요', '샀어요', '공방', '공방시각', '노동상태', '가공템', '직접넣기'];
 var BUY_ROWS_MAX_ = 20;
 var WORKSHOP_FAC_MAX_ = 12;
 var WORKSHOP_QUEUE_MAX_ = 12;
 var STOCK_ITEMS_MAX_ = 8;
+var HAND_ROWS_MAX_ = 3;
 var BOUGHT_MAX_ = 40;
 var CONNECTORS_ = ['정상', '팝업', '끊김', '로그아웃', '알 수 없음'];
 var LABOR_MODES_ = ['노동', '준비', '야근'];
@@ -55,7 +56,8 @@ function readPc_(now) {
     workshop: cleanWorkshopRows_(jsonOr_(pcText_(m, '공방'), [])),
     workshopAt: workshopAt_(numOr_(pcText_(m, '공방시각'), null)),
     labor: cleanLaborState_(jsonOr_(pcText_(m, '노동상태'), null)),
-    stock: cleanStock_(jsonOr_(pcText_(m, '가공템'), null))
+    stock: cleanStock_(jsonOr_(pcText_(m, '가공템'), null)),
+    handPut: cleanHandPut_(jsonOr_(pcText_(m, '직접넣기'), []))
   };
 }
 
@@ -87,6 +89,27 @@ function cleanStock_(v) {
   var notes = (Array.isArray(v.notes) ? v.notes : []).map(function (x) { return line(x, 60); }).filter(Boolean).slice(0, 3);
   var pct = typeof v.bagPct === 'number' && isFinite(v.bagPct) ? Math.max(0, Math.min(999, Math.round(v.bagPct))) : null;
   return { at: Math.round(v.at), bagPct: pct, items: items, notes: notes };
+}
+
+/**
+ * 사람이 게임에서 넣을 큰 묶음 정리(실행기가 보낸 것·시트에서 읽은 것 모두): [{ name, makes, n, raw, have, free, due }].
+ * n: 지금 넣을 수 있는 건수(0이면 버림), free: 빈 칸, have: 가방의 원재료, due: 알릴 때. 틀린 줄은 버린다.
+ */
+function cleanHandPut_(list) {
+  if (!Array.isArray(list)) return [];
+  var int = function (x, max) { return typeof x === 'number' && isFinite(x) ? Math.max(0, Math.min(max, Math.round(x))) : 0; };
+  var line = function (x) { return typeof x === 'string' ? x.replace(/[\u0000-\u001F\u007F]/g, ' ').trim().slice(0, 40) : ''; };
+  var out = [];
+  for (var i = 0; i < list.length && out.length < HAND_ROWS_MAX_; i++) {
+    var r = list[i];
+    if (!isPlainObject_(r)) continue;
+    var name = line(r.name);
+    var raw = line(r.raw);
+    var n = int(r.n, 50);
+    if (!name || !raw || !n) continue;
+    out.push({ name: name, makes: int(r.makes, 1000), n: n, raw: raw, have: int(r.have, 1000000), free: int(r.free, 50), due: r.due === true });
+  }
+  return out;
 }
 
 /**

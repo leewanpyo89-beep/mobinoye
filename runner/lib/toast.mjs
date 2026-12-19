@@ -3,6 +3,7 @@
 // - 알림 글은 환경변수로 넘기고 XML 글자 노드로만 넣는다(스크립트·XML에 끼워 넣지 않음).
 // - 실패해도 실행기는 계속 돈다(기록만).
 import { spawn } from 'node:child_process';
+import { handText } from './rawplan.mjs';
 
 const PS = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
 /** Windows PowerShell의 앱 id (등록 없이 알림을 띄울 수 있음, 알림에 'Windows PowerShell'로 보임) */
@@ -116,6 +117,19 @@ export function toastForBag(pct, resting = false, raw = false) {
         : `가방 ${pct}%: 레벨업·기본 재료 채집을 쉬고 교환 부족분만 캐요. 가방을 정리해 주세요.`,
     key: 'bag-full',
     repeatMs: (resting ? 1 : 6) * 3_600_000,
+  };
+}
+
+/**
+ * 사람이 게임에서 넣을 큰 묶음(목재 50개짜리): 시설이 비거나 곧 빌 때. x: lib/rawplan.mjs handNow.
+ * 30분마다 다시, 야근·팝업 대기 중(once)에는 3시간에 한 번
+ */
+export function toastForHand(x, once = false) {
+  return {
+    title: `${x.name} ${x.makes}개짜리 넣기`,
+    body: `${handText(x)} · 빈 칸 ${x.free}개`,
+    key: 'hand-' + x.name,
+    repeatMs: once ? 3 * 3_600_000 : 30 * 60_000,
   };
 }
 

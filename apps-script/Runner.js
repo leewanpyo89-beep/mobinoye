@@ -49,6 +49,8 @@ function runnerStatusFields_(b, now) {
     var stock = cleanStock_(st.stock);
     if (stock) out['가공템'] = JSON.stringify(stock);
   }
+  // 사람이 게임에서 넣을 큰 묶음(목재 50개짜리, 없으면 빈 목록). 보낸 때만 바꾼다.
+  if (Array.isArray(st.handPut)) out['직접넣기'] = JSON.stringify(cleanHandPut_(st.handPut));
   // 노동 상태(실행·쉼·팝업, 노동이 꺼져 있으면 null). 보낸 때만 바꾼다.
   if (hasOwn_(st, 'labor')) out['노동상태'] = laborStateText_(st.labor);
   return out;

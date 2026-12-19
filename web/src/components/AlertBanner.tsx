@@ -1,6 +1,7 @@
-import { AlertTriangle, Check, Clock, ExternalLink, LogIn, WifiOff, X } from 'lucide-react';
+import { AlertTriangle, Check, Clock, ExternalLink, Hammer, LogIn, WifiOff, X } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
-import type { BannerKind } from '../lib/status';
+import { handText, type BannerKind } from '../lib/status';
+import type { HandPut } from '../lib/types';
 
 function RemoteButton({ onClick }: { onClick: () => void }) {
   return (
@@ -81,6 +82,23 @@ function Shell({
       </div>
       {children}
     </div>
+  );
+}
+
+/** 사람이 게임에서 넣을 큰 묶음(목재 50개짜리): 넣을 수 있는 동안 계속 보임 */
+export function HandPutBanner({ rows }: { rows: HandPut[] }) {
+  return (
+    <>
+      {rows.map((h) => (
+        <Shell
+          key={h.name}
+          tone="amber"
+          icon={<Hammer className="w-4 h-4 flex-shrink-0 mt-0.5 text-[#F59E0B]" />}
+          title={handText(h)}
+          desc={`빈 칸 ${h.free}개 · ${h.raw} ${h.have.toLocaleString('ko-KR')}개. PC는 작은 묶음만 넣을 수 있어서 게임에서 직접 넣어야 해요.`}
+        />
+      ))}
+    </>
   );
 }
 

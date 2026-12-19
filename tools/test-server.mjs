@@ -440,7 +440,7 @@ test('setup: 탭 9개·머리글·처음 항목 9개, 두 번 실행해도 그�
   eq(first.renamedFirstSheet, true);
   eq(first.itemsSeeded, 9);
   eq(first.settingsAdded, 37);
-  eq(first.pcKeysAdded, 21);
+  eq(first.pcKeysAdded, 22);
   eq(first.tokenSet, true);
   const names = s.state.ss.getSheets().map((x) => x.getName());
   eq(names, ['항목', '체크', 'PC상태', '명령', '재료', '기준값', '설정', '메모', '공방표']);
@@ -470,7 +470,7 @@ test('setup: 탭 9개·머리글·처음 항목 9개, 두 번 실행해도 그�
   ok(s.rows('설정').every((r) => r['설명']), '설정 설명');
   eq(s.rows('설정').find((r) => r['키'] === 'popupLimitMin')['값'], '60');
   eq(s.rows('PC상태').map((r) => r['키']), ['마지막보고', '게임실행', '커넥터상태', '현재작업id', '진행도', '마지막점호',
-    '마지막점호성공', '감독관확인까지분', '실행기시작', '실행기id', '마지막오류', '직접요리', '지금할일', '다음할일', '막힌일', '사다주세요', '샀어요', '공방', '공방시각', '노동상태', '가공템']);
+    '마지막점호성공', '감독관확인까지분', '실행기시작', '실행기id', '마지막오류', '직접요리', '지금할일', '다음할일', '막힌일', '사다주세요', '샀어요', '공방', '공방시각', '노동상태', '가공템', '직접넣기']);
   eq(s.rows('설정').find((r) => r['키'] === 'laborRecipes')['값'], '[]', '목록 설정은 JSON 글자');
 
   // 두 번째 실행
@@ -479,7 +479,7 @@ test('setup: 탭 9개·머리글·처음 항목 9개, 두 번 실행해도 그�
   eq(s.state.ss.getSheets().length, 9);
   eq(s.rows('항목').length, 9);
   eq(s.rows('설정').length, 37);
-  eq(s.rows('PC상태').length, 21);
+  eq(s.rows('PC상태').length, 22);
   eq(s.headers('항목').length, 12);
 
   // 로그: 토큰은 '설정됨'만, 값은 절대 안 나옴
@@ -529,7 +529,7 @@ test('dashboard: 모양과 기본값', () => {
   eq(d.commands, []);
   eq(d.materials, null);
   eq(d.pc, { lastReport: null, gameRunning: null, connector: '알 수 없음', currentCmdId: '', progress: '', lastRollCall: null,
-    lastRollCallOk: null, popupMinutes: null, runnerStart: null, lastError: '', manualCook: [], planNow: '', planNext: '', blocked: [], buy: [], bought: [], workshop: [], workshopAt: null, labor: null, stock: null });
+    lastRollCallOk: null, popupMinutes: null, runnerStart: null, lastError: '', manualCook: [], planNow: '', planNext: '', blocked: [], buy: [], bought: [], workshop: [], workshopAt: null, labor: null, stock: null, handPut: [] });
   eq(d.settings, {
     remoteName: 'Chrome 원격 데스크톱', remoteUrl: 'https://remotedesktop.google.com/access', rollCallAlertHour: 22,
     popupLimitMin: 60, tracyHideLimit: 10, tracyHideLogs: 1, tracyFineLimit: 10, tracyFineLogs: 10, malcolmQty: 30,
@@ -582,7 +582,7 @@ test('dashboard: 현재 기간 체크만, PC상태·재료 읽기', () => {
   const d2 = good(s.api('dashboard'));
   eq(d2.pc, { lastReport: kst('2026-12-15T11:59:30'), gameRunning: true, connector: '로그아웃', currentCmdId: '',
     progress: '경갑 제작 12/30', lastRollCall: null, lastRollCallOk: kst('2026-12-15T11:00:00'), popupMinutes: 12,
-    runnerStart: null, lastError: '팝업 확인 필요', manualCook: [], planNow: '', planNext: '', blocked: [], buy: [], bought: [], workshop: [], workshopAt: null, labor: null, stock: null });
+    runnerStart: null, lastError: '팝업 확인 필요', manualCook: [], planNow: '', planNext: '', blocked: [], buy: [], bought: [], workshop: [], workshopAt: null, labor: null, stock: null, handPut: [] });
   eq(d2.materials, { at: kst('2026-12-15T11:30:00'), dayKey: 'D2026-12-15', logs: 120, hide: 7, fineHide: 3, fineHidePlus: 1,
     gold: 123456, bagWeight: 850, bagMax: 1000, alteringDone: 2, bagItems: null });
   s.writeDirect('PC상태', pcRow('게임실행'), { '값': 'FALSE' });
@@ -1553,6 +1553,18 @@ test('노동상태: runnerSync·runnerProgress가 보낸 실행·쉼·팝업을 
   eq(pcOf().labor.why.length, 60);
   sync(s, false, { labor: null });
   eq(pcOf().labor, null, '노동이 꺼지면 지움');
+});
+
+test('직접넣기: runnerSync가 보낸 큰 묶음을 dashboard pc.handPut으로(틀린 줄은 버리고, 빈 목록이면 지움)', () => {
+  const s = ready();
+  eq(good(s.api('dashboard')).pc.handPut, []);
+  const row = { name: '목재', makes: 50, n: 3, raw: '통나무', have: 463, free: 7, due: true };
+  sync(s, false, { handPut: [row, { ...row, n: 0 }, { name: '목재' }, '목재', { ...row, name: '옷감\n', have: -1, due: 'x' }] });
+  eq(good(s.api('dashboard')).pc.handPut, [row, { ...row, name: '옷감', have: 0, due: false }]);
+  sync(s, false, {});
+  eq(good(s.api('dashboard')).pc.handPut.length, 2, '안 보내면 그대로');
+  sync(s, false, { handPut: [] });
+  eq(good(s.api('dashboard')).pc.handPut, []);
 });
 
 test('가공템: runnerSync가 보낸 개수·오늘 늘어난 수를 dashboard pc.stock으로(틀린 줄은 버리고, 안 보내면 그대로)', () => {

@@ -22,6 +22,7 @@ export function normalizeDashboard(d: Dashboard): Dashboard {
     workshop: Array.isArray(d.pc?.workshop) ? d.pc.workshop : [],
     workshopAt: typeof d.pc?.workshopAt === 'number' ? d.pc.workshopAt : null,
     stock: d.pc?.stock && Array.isArray(d.pc.stock.items) ? { ...d.pc.stock, notes: Array.isArray(d.pc.stock.notes) ? d.pc.stock.notes : [] } : null,
+    handPut: Array.isArray(d.pc?.handPut) ? d.pc.handPut : [],
   };
   const arr = <T,>(v: T[] | undefined): T[] => (Array.isArray(v) ? v : []);
   const settings = {

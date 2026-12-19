@@ -203,7 +203,16 @@ export function learnRead(shop, read, now = Date.now()) {
   for (const [name, group] of groups) {
     const sig = sameSig(group);
     const cur0 = shop.alter[name];
-    if (sig && !(cur0 && cur0.same && cur0.same.sig === sig)) {
+    const locks = (s) => String(s || '').split(REASON_SHORT.insufficient_facility_level).length;
+    if (sig && cur0 && cur0.same && cur0.same.sig === sig) {
+      // 시설 레벨이 올라 열렸거나 잠겼으면 글만 새로(12-19: 열린 목재 ×50이 기록에 옛 '시설 레벨 부족'으로 남아 있었음)
+      const text = sameText(group).slice(0, 120);
+      if (locks(cur0.same.list) !== locks(text)) {
+        cur0.same.list = text;
+        cur0.same.at = now;
+        ch.add('같은 이름', name);
+      }
+    } else if (sig) {
       const cur = cur0 || (shop.alter[name] = {});
       cur.same = { sig, n: group.length, list: sameText(group).slice(0, 120), at: now };
       ch.add('같은 이름', name);
@@ -557,6 +566,23 @@ export function idleAdd(sum, prev, at, shop, facs) {
     ms[f] = (ms[f] || 0) + Math.max(0, at - Math.max(sum.at, x && x.pending ? x.end : 0));
   }
   return { ...sum, at, ms };
+}
+
+/**
+ * 시설이 다 비기 시작한 시각 기억하기. old: { 시설: ms }, prev: 지난번 확인({ at, works }), cur: 이번 확인, facs: 볼 시설
+ * 하나라도 돌고 있으면 지우고, 비어 있으면 처음 빈 때(지난번 가공이 끝난 시각, 모르면 이번 확인)를 그대로 둔다
+ */
+export function emptySince(old, prev, cur, shop, facs) {
+  const now = facilityTimes(cur.works, shop, { base: cur.at });
+  const was = prev ? facilityTimes(prev.works, shop, { base: prev.at }) : new Map();
+  const out = {};
+  for (const f of facs) {
+    const x = now.get(f);
+    if (x && x.pending) continue;
+    const p = was.get(f);
+    out[f] = p && p.pending ? Math.min(p.end, cur.at) : old && old[f] > 0 ? Math.min(old[f], cur.at) : cur.at;
+  }
+  return out;
 }
 
 /** 캐는 동안 시설 상태를 다시 읽을 때인지: 앱이 열려 있고, 캐기 시작한 지 좀 됐고, 마지막 확인·시도가 PEEK_MS 전 */

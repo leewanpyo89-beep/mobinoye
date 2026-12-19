@@ -1,6 +1,6 @@
 import { Loader2, SlidersHorizontal } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { AlertBanner } from './components/AlertBanner';
+import { AlertBanner, HandPutBanner } from './components/AlertBanner';
 import { BottomBar } from './components/BottomBar';
 import { ClaudeScreen } from './components/ClaudeScreen';
 import { ConnectScreen, PairConfirmScreen } from './components/ConnectScreen';
@@ -15,7 +15,7 @@ import { Toast } from './components/Toast';
 import { Workbench } from './components/Workbench';
 import { useActions } from './hooks/useActions';
 import { useDashboard, type AuthErrorCode } from './hooks/useDashboard';
-import { useBuyNotify, useDesktopNotify } from './hooks/useDesktopNotify';
+import { useBuyNotify, useDesktopNotify, useHandNotify } from './hooks/useDesktopNotify';
 import { useNow } from './hooks/useNow';
 import { useToast } from './hooks/useToast';
 import { ApiError, pairClaim } from './lib/api';
@@ -292,6 +292,7 @@ function MainApp({
 
   // Windows 알림(앱이 열려 있고 다른 창을 볼 때)
   useDesktopNotify(data, data ? pickBanner(data, now, doneDismissed) : null);
+  useHandNotify(data);
   // 사다 주세요 칸을 숨겼으면 그 알림도 안 띄움
   useBuyNotify(data && data.settings.homeStore === '보임' ? data : null, toast.show);
 
@@ -365,6 +366,7 @@ function MainApp({
                   setDoneDismissed(key);
                 }}
               />
+              <HandPutBanner rows={data.pc.handPut} />
               <PcPanel
                 data={data}
                 now={now}

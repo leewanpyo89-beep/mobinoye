@@ -15,9 +15,10 @@ import { resultIsError } from '../runner/lib/claude.mjs';
 import {
   alterKnown, cleanShop, durText, emptyShop, estimateSec, gradeOf, facilityTimes, fillShop, hm, idleAdd, learnDiff, learnFull, learnRead, levelFacsOf, markLevelFacs, shopFromRows, shopRows, visitPlan, workshopRows, PEEK_MS, peekDue, worksAfter, worksGap, worksLater,
   alterRank, pickAlter, nameAlter, sameSig, sameText,
+  emptySince,
 } from '../runner/lib/workshop.mjs';
-import { toastDue, toastForAlterBlock, toastForFall, toastForBag, toastForConnector, toastForResult, toastForTool } from '../runner/lib/toast.mjs';
-import { BATCH_MS, GO_RUN_MS, RAW_FACS, RAW_LINES, RAW_PRODUCTS, buildRawPlan, buildSparePlan, learnBig, rawKey, rawMode, recipeOf, stockMade, stockNext, stockView, tally } from '../runner/lib/rawplan.mjs';
+import { toastDue, toastForAlterBlock, toastForFall, toastForHand, toastForBag, toastForConnector, toastForResult, toastForTool } from '../runner/lib/toast.mjs';
+import { BATCH_MS, GO_RUN_MS, RAW_FACS, RAW_LINES, RAW_PRODUCTS, buildRawPlan, buildSparePlan, handNow, handText, learnBig, rawKey, rawMode, recipeOf, stockMade, stockNext, stockView, tally } from '../runner/lib/rawplan.mjs';
 import { goldCost, nightLeft, rewardItems, workChange } from '../runner/lib/work.mjs';
 import {
   DEFAULT_LEVEL, blockText, buildPlan, classifyCall, completedPicks, connectorCmd, defaultBase, defaultLate, execLines, matchCalls,
@@ -2118,9 +2119,10 @@ eq(isFood('특제 기력 보충 라임 주스', { '특제 기력 보충 라임 �
   const mkShop = () => ({ alter: { ...Object.fromEntries(RAW_LINES.map((l) => [l.alter, entry(l, false)])), 철괴: entry(RAW_LINES[1], true) },
     fac: Object.fromEntries(RAW_FACS.map((x) => [x, { slots: 8, src: '가득', at: 1 }])) });
   const SH = mkShop();
-  // 가공 목록: 작은 것 + 큰 것(목재·철괴는 열림, 나머지는 시설 레벨 부족)
+  // 가공 목록: 작은 것 + 큰 것(철괴는 열림, 목재는 woodOpen일 때만, 나머지는 시설 레벨 부족)
+  let woodOpen = false;
   const list = (bag) => [...Object.entries(ALL).map(([nm, raw]) => rcp(nm, raw, bag[raw] || 0, 10, nm === '실크' ? 2 : 3)),
-    rcp('철괴', '철 광석', bag['철 광석'] || 0, 150, 50), rcp('목재', '통나무', bag.통나무 || 0, 150, 50),
+    rcp('철괴', '철 광석', bag['철 광석'] || 0, 150, 50), rcp('목재', '통나무', bag.통나무 || 0, 150, 50, woodOpen ? {} : LOCK),
     rcp('실크', '거미줄', 0, 150, 34, LOCK), rcp('옷감', '양털', 0, 150, 50, LOCK), rcp('가죽', '생가죽', 0, 150, 50, LOCK),
     { name: '상급 목재', ok: true, makes: 1, reason: '', missing: [] }, { name: '강철괴', ok: true, makes: 1, reason: '', missing: [] }];
   const R = (bag = {}, o = {}) => ({ ok: true, at: 0, bag, items: bag, works: [], bagPct: 40, skills: [], missions: [], completed: [], uses: {}, craft: {}, cats: {}, alter: list(bag), ...o });
@@ -2135,6 +2137,7 @@ eq(isFood('특제 기력 보충 라임 주스', { '특제 기력 보충 라임 �
   eq(['craft:리소토', 'alter:치즈', 'craft:유탄', 'gather:이끼'].map((k) => rawKey(k, goalSet)), [true, true, false, false], '켜 둔 목표 사슬의 막힘만');
 
   // 레시피 고르기: 이름이 다른 큰 묶음(철괴)은 바로, 이름이 같으면(목재) 시험해서 확인한 뒤에만, 시설 레벨이 모자라면 작은 것
+  woodOpen = true;
   const rec = (i, shop = SH, bag = {}, o = {}) => recipeOf(RAW_LINES[i], list(bag), shop, { now: 0, ...o });
   eq([rec(1).alter, rec(1).qty, rec(1).makes, rec(1).sec], ['철괴', 150, 50, 450]);
   eq([rec(1, SH, {}, { isBlocked: (k) => k === 'alter:철괴' }).alter, rec(1, SH, {}, { isBlocked: (k) => k === 'alter:철괴' }).qty], ['철괴(철 광석)', 10], '큰 묶음이 막히면 작은 것');
@@ -2142,7 +2145,8 @@ eq(isFood('특제 기력 보충 라임 주스', { '특제 기력 보충 라임 �
   const shNew = mkShop();
   delete shNew.alter.목재.same.big;
   eq(rec(0, shNew).bigTry, { qty: 150, makes: 50 }, '확인 전이면 시험');
-  eq(rec(0, SH, {}, { now: 8 * 86_400_000 }).bigTry, { qty: 150, makes: 50 }, '7일 지나면 다시 시험');
+  eq(rec(0, SH, {}, { now: 8 * 86_400_000 }).bigTry, null, '목재는 사람이 넣으니 7일이 지나도 다시 시험 안 함');
+  eq([rec(0).hand, rec(0, shNew).hand, rec(1).hand || null], [{ qty: 150, makes: 50, sec: 675 }, null, null], '못 고른다고 확인한 목재만 사람이 넣음');
   const tryP = P(R({ 통나무: 185 }), { shop: shNew });
   const tryL = tryP.lines.filter((l) => l.name === '목재');
   eq([tryL.length, tryL[0].verify, tryL[0].bigTry, tryL[0].same, !!tryL[1].verify], [4, true, { qty: 150, makes: 50 }, '3,50', false], '큰 것이 들어가도 나머지가 모자라지 않게 1 + 3번');
@@ -2150,6 +2154,8 @@ eq(isFood('특제 기력 보충 라임 주스', { '특제 기력 보충 라임 �
   eq([learnBig(shNew, tryL[0], 10, 5), shNew.alter.목재.same.big, rec(0, shNew).qty], ['no', 'no', 10]);
   eq([learnBig(shNew, tryL[0], 150, 5), rec(0, shNew).qty, rec(0, shNew).makes, rec(0, shNew).big], ['yes', 150, 50, true]);
   eq(learnBig(shNew, { name: '목재' }, 150), '', '시험 줄이 아니면 안 배움');
+  woodOpen = false;
+  eq(rec(0).hand, null, '50개짜리가 안 열렸으면 예전처럼 작은 묶음');
 
   // 넣기: 시설마다 빈칸만큼 한 번에. 생가죽은 남기지 않고 전부, 윗단계·제작 없음
   const p1 = P(R({ 통나무: 85, '철 광석': 320, 생가죽: 43 }));
@@ -2213,12 +2219,77 @@ eq(isFood('특제 기력 보충 라임 주스', { '특제 기력 보충 라임 �
   // 목재 50개짜리 시험 전: 150개가 모일 때까지 작은 것으로 쓰지 않고 통나무부터 캠. 시험할 만큼 모이면 넣음
   const shTry = mkShop();
   delete shTry.alter.목재.same.big;
+  woodOpen = true;
   const h1 = P(R({ '철 광석': 0 }), { shop: shTry });
   eq([dig(h1), cnt(h1, 'alter')], [['통나무', '통나무'], {}], '첫 묶음에 통나무 200개');
   const h2 = P(R({ 통나무: 106 }), { shop: shTry });
   eq([cnt(h2, 'alter'), dig(h2)[0]], [{}, '통나무'], '106개면(잘렸을 때) 쓰지 않고 마저 캠');
   eq([P(R({ 통나무: 200 }), { shop: shTry }).lines[0].bigTry, P(R({ 통나무: 106 }), { shop: shTry, popupAt: 5 * MINS }).lines[0].name], [{ qty: 150, makes: 50 }, '목재'], '팝업 직전에는 작은 것이라도 넣음');
   eq(cnt(P(R({ 통나무: 106 }, { bagPct: 90 }), { shop: shTry }), 'alter'), { 목재: 8 }, '가방이 차서 못 캐면 작은 것으로');
+
+  // 목재 50개짜리는 커넥터로 못 고름 → 사람이 넣음(12-19 19:30): 작은 묶음은 안 넣고 통나무만 빈 칸 수 × 150개 캐 둠
+  {
+    const WF = '목재 가공 시설';
+    const big = (k, left = 675) => Array.from({ length: k }, (_, i) => ({ name: '목재', facility: WF, done: false, state: i ? 'NotStarted' : 'InProgress', left: i ? 675 : left }));
+    const metal = W('철괴', '금속', 8);
+    const run = { works: [...big(3), ...metal] };
+    const a = P(R({ 통나무: 463 }, { works: metal }));
+    eq([cnt(a, 'alter'), a.hand], [{}, [{ fac: WF, name: '목재', makes: 50, qty: 150, raw: '통나무', have: 463, more: true }]], '작은 묶음은 안 넣음');
+    eq(dig(a), ['통나무', '통나무'], '빈 8칸 × 150 = 1,200개까지 더 캠');
+    eq(dig(P(R({}, { works: metal }))), ['통나무', '통나무'], '1건 몫(150개)이 모이면 바로 알리러');
+    eq(dig(P(R({}, {})))[0], '철 광석', '둘 다 비면 실행기가 넣을 수 있는 철괴부터');
+    // 직접 넣은 것은 그대로 두고 남은 빈 칸 몫만: 3건이 돌면 5칸 × 150
+    eq([P(R({ 통나무: 750, '철 광석': 1200 }, run)).hand[0].more, P(R({ 통나무: 740, '철 광석': 1200 }, run)).hand[0].more], [false, true], '빈 칸 몫이 모이면 그만 캠');
+    ok(P(R({ 통나무: 750 }, run)).lines.every((l) => !(l.kind === 'alter' && l.fac === WF)));
+    const mine = P(R({ 통나무: 0, '철 광석': 900 }, { works: [...big(2), { name: '강철괴', facility: '금속 가공 시설', done: false, state: 'InProgress', left: 740 }, ...W('철괴', '금속', 5, { state: 'NotStarted' })] }));
+    eq([cnt(mine, 'alter'), mine.lines.some((l) => l.kind === 'stop')], [{ 철괴: 2 }, false], '직접 넣은 강철괴는 두고 빈 2칸만');
+    // 통나무가 있으면 목재가 비어 있어도 옷감을 안 붙잡음, 1건 몫도 없으면 통나무부터
+    eq(cnt(P(R({ 통나무: 160, 양털: 100 }, { works: metal })), 'alter'), { 옷감: 8 });
+    eq(cnt(P(R({ 통나무: 100, 양털: 100 }, { works: metal })), 'alter'), {});
+    eq(dig(P(R({ 통나무: 1200 }, { works: metal })))[0], '양털', '다 캐 뒀으면 옷감 차례');
+    // 가방 80%부터는 1건 몫만(철 광석 자리), 85%면 안 캠
+    eq([dig(P(R({ 통나무: 160 }, { works: metal, bagPct: 81 }))).includes('통나무'), dig(P(R({ 통나무: 60 }, { works: metal, bagPct: 81 })))[0], dig(P(R({}, { works: metal, bagPct: 85 })))], [false, '통나무', []]);
+    // 다 빈 채로 15분: 그때만 작은 묶음으로 칸의 반(4칸)
+    const at = (min) => P(R({ 통나무: 463 }, { works: metal, at: 20 * MINS }), { now: 20 * MINS, emptyAt: { [WF]: (20 - min) * MINS } });
+    eq([cnt(at(14), 'alter'), cnt(at(15), 'alter')], [{}, { 목재: 4 }]);
+    eq([at(15).lines[0].text, at(15).hand[0].have], ['목재 가공 넣기', 423], '작은 묶음 4번에 쓴 통나무는 뺌');
+    eq(cnt(P(R({ 통나무: 463 }, { works: [...big(1, 30), ...metal], at: 20 * MINS }), { now: 20 * MINS, emptyAt: { [WF]: 1 } }), 'alter'), {}, '하나라도 돌면 안 넣음');
+    const wake = P(R({ 통나무: 1200, '철 광석': 1200, 양털: 200, 거미줄: 200 }, { works: [...metal, ...W('옷감', '옷감', 8, { left: 900 })], at: 20 * MINS }), { now: 20 * MINS, emptyAt: { [WF]: 8 * MINS } });
+    eq([wake.free, wake.visit.at], [true, 23 * MINS], '남는 시간에도 15분이 되는 때 돌아옴');
+    // 끝난 것은 받아서 칸을 비워 둠(2건 넘게 모이거나 도는 게 없을 때)
+    const fin = (k) => W('목재', '목재', k, { done: true, state: 'Completed', left: 0 });
+    const got = (w) => P(R({ 통나무: 900 }, { works: [...w, ...metal] })).lines.some((l) => l.kind === 'collect' && l.name === WF);
+    eq([got([...fin(1), ...big(2)]), got([...fin(2), ...big(2)]), got(fin(1))], [false, true, true]);
+    // 작은 묶음이 막혀 쉬는 중이어도 통나무는 캠, 야근에는 목재 작은 묶음·통나무 없음
+    eq(dig(P(R({}, { works: metal }), { blocked: { 'alter:목재': { until: 9, reason: '막힘' } } }))[0], '통나무');
+    const nt = P(R({ 통나무: 300 }, { works: metal }), { mode: '야근', quickDone: false });
+    eq([cnt(nt, 'alter'), dig(nt).includes('통나무')], [{}, false]);
+
+    // 지금 몇 건 넣을 수 있는지: 빈 칸과 통나무 중 적은 쪽, 시간이 지나 끝난 칸도 빈 칸으로
+    const hand = { fac: WF, name: '목재', makes: 50, qty: 150, raw: '통나무', have: 463, more: true };
+    const cur = (works) => ({ at: 0, works });
+    eq(handNow(hand, cur([]), SH, { now: 0 }), { name: '목재', makes: 50, n: 3, raw: '통나무', have: 463, free: 8, due: true });
+    eq(handText(handNow(hand, cur([]), SH, { now: 0 })), '목재 50개짜리 3개 넣어 주세요(통나무 충분)');
+    const h = (have, works, o = {}, more = true) => handNow({ ...hand, have, more }, cur(works), SH, { now: 0, ...o });
+    eq([h(149, []), h(900, big(8)), h(463, null)], [null, null, { name: '목재', makes: 50, n: 3, raw: '통나무', have: 463, free: 8, due: true }]);
+    eq([h(160, []).due, h(160, [], {}, false).due, h(160, [], { wait: true }).due], [false, true, true], '1건뿐이고 더 캐는 중이면 조금 기다렸다가 알림');
+    eq([h(463, big(5)).due, h(463, big(5), { now: 47 * MINS }).due, h(700, big(4)).due], [false, true, true], '곧 비거나(10분) 4건 넘게 넣을 수 있으면 알림');
+    eq(h(1200, big(5), { now: 12 * MINS }).free, 4, '12분 뒤엔 1건이 끝나 4칸');
+    const t = toastForHand(handNow(hand, cur([]), SH, { now: 0 }));
+    eq([t.title, t.body, t.repeatMs, toastForHand(h(463, []), true).repeatMs], ['목재 50개짜리 넣기', '목재 50개짜리 3개 넣어 주세요(통나무 충분) · 빈 칸 8개', 30 * MINS, 180 * MINS]);
+
+    // 다 비기 시작한 시각: 지난번 가공이 끝난 때부터, 도는 게 있으면 지움
+    const e1 = emptySince({}, cur(big(1, 60)), { at: 5 * MINS, works: [] }, SH, [WF]);
+    eq(e1, { [WF]: 1 * MINS });
+    eq(emptySince(e1, { at: 5 * MINS, works: [] }, { at: 9 * MINS, works: [] }, SH, [WF]), { [WF]: 1 * MINS }, '그대로 둠');
+    eq([emptySince(e1, null, { at: 9 * MINS, works: big(1) }, SH, [WF]), emptySince(null, null, { at: 9 * MINS, works: [] }, SH, [WF])], [{}, { [WF]: 9 * MINS }]);
+    // 시설 레벨이 올라 큰 묶음이 열리면 기록용 글도 새로(확인한 결과는 그대로)
+    const sl = { alter: { 목재: { same: { sig: '3,50', n: 2, list: '됨 ×3 / 시설 레벨 부족 ×50', at: 1, big: 'no', tried: '3,50' } } }, fac: {} };
+    const two3 = (o) => [{ name: '목재', ok: true, makes: 3, reason: '', missing: [] }, { name: '목재', ok: true, makes: 50, reason: '', missing: [], ...o }];
+    eq([learnRead(sl, { alter: two3({}), works: [] }, 5).map((c) => c.kind), sl.alter.목재.same.list, sl.alter.목재.same.big], [['같은 이름'], '됨 ×3 / 됨 ×50', 'no']);
+    eq(learnRead(sl, { alter: two3({ ok: false, reason: 'not_enough_ingredient', missing: [{ name: '통나무', req: 150, own: 44 }] }), works: [] }, 6), [], '재료가 있고 없고는 안 남김');
+  }
+  woodOpen = false;
   // 철괴 50개짜리에 같이 드는 석탄: 없으면 캐고(원재료와 같은 급함), 못 캐면 작은 레시피로
   const shCoal = mkShop();
   shCoal.alter.철괴.inputs.push({ name: '석탄', qty: 5 });

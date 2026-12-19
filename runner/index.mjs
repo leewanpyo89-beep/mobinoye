@@ -22,7 +22,7 @@ import { log, pruneLogs, setSecrets } from './lib/log.mjs';
 import { makeApi } from './lib/api.mjs';
 import { startClaude, warmDown, warmUp } from './lib/claude.mjs';
 import { exactPrompt, exactSpec, sizeClass } from './lib/bundle.mjs';
-import { showToast, toastDue, toastForAlterBlock, toastForBag, toastForConnector, toastForFall, toastForResult, toastForTool } from './lib/toast.mjs';
+import { showToast, toastDue, toastForAlterBlock, toastForBag, toastForConnector, toastForFall, toastForHand, toastForResult, toastForTool } from './lib/toast.mjs';
 import { SCREEN_RETRY_MS, buildRollCall, isPopup, popupKind, prepNames, rollCallCommands, screenBlock } from './lib/rollcall.mjs';
 import {
   EXECUTE_RE, POLICY, STOP_COMMANDS, collectPrompt, connectorFromCalls, freePrompt, gatherPrompt,
@@ -37,9 +37,9 @@ import {
   CONSUMABLE_REASON, consumableFromMessage, consumableOf, nextKstAt,
   targetChain,
 } from './lib/plan.mjs';
-import { NIGHT_RAW_BATCH_MAX, RAW_FACS, RAW_PRODUCTS, buildRawPlan, buildSparePlan, learnBig, rawKey, rawMode, stockMade, stockNext, stockView, tally } from './lib/rawplan.mjs';
+import { NIGHT_RAW_BATCH_MAX, RAW_FACS, RAW_PRODUCTS, buildRawPlan, buildSparePlan, handNow, learnBig, rawKey, rawMode, stockMade, stockNext, stockView, tally } from './lib/rawplan.mjs';
 import { nightLeft, workChange } from './lib/work.mjs';
-import { cleanShop, emptyShop, facilityTimes, fillShop, idleAdd, learnDiff, learnFull, learnRead, markLevelFacs, nameAlter, peekDue, shopFromRows, shopRows, workshopRows, worksAfter, worksGap } from './lib/workshop.mjs';
+import { cleanShop, emptyShop, emptySince, facilityTimes, fillShop, idleAdd, learnDiff, learnFull, learnRead, markLevelFacs, nameAlter, peekDue, shopFromRows, shopRows, workshopRows, worksAfter, worksGap } from './lib/workshop.mjs';
 
 const ONCE = process.argv.includes('--once');
 const RUNNER_ID = 'r' + randomUUID().replace(/-/g, '').slice(0, 15);
@@ -100,6 +100,8 @@ const state = {
   shop: emptyShop(), // 공방표: 가공 재료·시설·시간·시설 칸 수(lib/workshop.mjs)
   shopDirty: {}, // 시트 공방표에 아직 안 적은 줄: '종류|이름' → true
   stock: null, // 가공템 개수와 오늘 늘어난 수(앱 첫 화면, lib/rawplan.mjs stockNext)
+  hand: [], // 사람이 게임에서 넣을 큰 묶음(목재 50개짜리): 마지막 계획의 plan.hand
+  emptyAt: {}, // 시설 → 다 비기 시작한 시각(lib/workshop.mjs emptySince)
 };
 const live = { lastError: '', currentCmdId: '', progress: '', planNow: '', planNext: '', workshop: null, works: null, planBlocks: [] }; // works: { at, works } 마지막으로 확인한 가공 현황
 
@@ -317,6 +319,7 @@ function syncBody(claim, gameRunning) {
       ...(Array.isArray(state.buy) ? { buy: state.buy } : {}),
       ...workshopLive(),
       ...(state.stock ? { stock: stockView(state.stock, state.tools) } : {}),
+      handPut: handList(),
     },
   };
 }
@@ -403,7 +406,32 @@ function workshopLive() {
 /** 가공 현황({ at, works }) 기억. 노동 중이면 시설마다 비어 있던 시간도 셈(기록 '빈 시간') */
 function setWorks(cur) {
   if (labor && labor.mode === '노동') labor.empty = idleAdd(labor.empty, live.works, cur.at, state.shop, RAW_FACS);
+  state.emptyAt = emptySince(state.emptyAt, live.works, cur, state.shop, RAW_FACS);
   live.works = cur;
+}
+
+/** 사람이 게임에서 넣을 큰 묶음(목재 50개짜리) 중 지금 넣을 수 있는 것: 앱 안내 줄과 알림에 씀 */
+function handList() {
+  if (!rawMode(lastSettings) || !live.works) return [];
+  const o = { now: Date.now(), wait: state.connector === '팝업' };
+  return (Array.isArray(state.hand) ? state.hand : []).map((h) => handNow(labor ? h : { ...h, more: false }, live.works, state.shop, o)).filter(Boolean);
+}
+
+/** PC 알림: 노동·야근 중에만. 넣거나 시설이 넉넉해지면 잊어서, 다음에 빌 때 바로 다시 알림 */
+function handTick() {
+  if (!labor) return;
+  const due = handList().filter((x) => x.due);
+  for (const h of Array.isArray(state.hand) ? state.hand : []) {
+    const x = due.find((d) => d.name === h.name);
+    const key = 'hand-' + h.name;
+    if (!x) {
+      if (state.toasts && state.toasts[key]) delete state.toasts[key];
+      continue;
+    }
+    const t = toastForHand(x, labor.mode === '야근' || state.connector === '팝업');
+    if (toastDue(state.toasts && state.toasts[key], Date.now(), t.repeatMs)) log(`  직접 넣기 알림: ${t.body}`);
+    notify(t);
+  }
 }
 
 /** 확인한 가공 현황({ at, works })으로 시설 줄을 새로 만듦. 다음 방문 시각은 계획이 정한 것을 그대로 둠 */
@@ -894,6 +922,10 @@ async function doRollCall(cmd, settings, gameRunning) {
   const wr = parseRead(wl, r.calls);
   if (wl.length && !wr.problems.length) {
     showWorks({ at, works: wr.works });
+    // 사람이 넣을 큰 묶음의 원재료 개수도 점호 때 맞춤(노동이 꺼져 있을 때)
+    const inBag = b.rollCall && b.rollCall.bagItems;
+    if (inBag) state.hand = (Array.isArray(state.hand) ? state.hand : []).map((h) => (h.raw in inBag ? { ...h, have: inBag[h.raw] } : h));
+    saveState();
   }
   return { status: b.ok ? '완료' : '실패', result: b.result, rollCall: b.rollCall };
 }
@@ -1187,7 +1219,7 @@ function finishRead(list, calls) {
     const ch = learnRead(state.shop, read, now);
     for (const c of ch) {
       const e = c.kind === '같은 이름' && state.shop.alter[c.name];
-      if (e && e.same) log(`  같은 이름 가공: ${c.name} ${e.same.n}개(${e.same.list}) → 처음 넣을 때 가방 차이로 어느 것이 들어가는지 확인해요`);
+      if (e && e.same) log(`  같은 이름 가공: ${c.name} ${e.same.n}개(${e.same.list})${e.same.tried === e.same.sig ? '' : ' → 처음 넣을 때 가방 차이로 어느 것이 들어가는지 확인해요'}`);
     }
     markShop(ch);
   }
@@ -1292,6 +1324,7 @@ function makePlan(read, settings, need, mode) {
   const gatherable = read.gather || (state.gatherList && state.gatherList.items) || null;
   // 노동 방식(설정 laborPlan): 아랫단계 = 시설 4곳을 첫 단계 가공으로 늘 채움 + 남는 시간에 목표(lib/rawplan.mjs), 전체 = 예전 방식
   const now = Date.now();
+  setWorks({ at: Number.isFinite(read.at) ? read.at : now, works: read.works || [] });
   const common = {
     read, settings, blocked: blockedMap, now, gatherable, shop: state.shop, collectAvoid: collectAvoid(),
     gatherLog: labor ? labor.gatherLog : [], fishing: labor ? labor.fishing : null,
@@ -1300,7 +1333,7 @@ function makePlan(read, settings, need, mode) {
     const pm = mode === '야근' ? null : popupMinutes(settings); // 예상 시각이 지났는데 안 떴거나 모르면 평소대로
     const raw = buildRawPlan({
       ...common, mode, batch: labor ? labor.batch - (mode === '야근' ? labor.nightFrom || 0 : 0) : 0, rates: state.gatherRate,
-      popupAt: pm > 0 ? now + pm * MIN : null, nightMs: labor && labor.nightAt ? now - labor.nightAt : 0, need, quickDone: !!(labor && labor.nightQuick),
+      popupAt: pm > 0 ? now + pm * MIN : null, nightMs: labor && labor.nightAt ? now - labor.nightAt : 0, need, quickDone: !!(labor && labor.nightQuick), emptyAt: state.emptyAt,
     });
     return raw.free ? buildSparePlan(raw, common) : raw;
   };
@@ -1330,7 +1363,8 @@ function makePlan(read, settings, need, mode) {
   state.levelUnknown = (plan.levelUnknown || []).filter((n) => !state.lvAsked[n]).slice(0, 8);
   markLevelFacs(state.shop, plan.levelFacs);
   live.workshop = plan.workshop;
-  setWorks({ at: Number.isFinite(read.at) ? read.at : now, works: read.works || [] });
+  state.hand = plan.hand || [];
+  handTick();
   saveState();
   return plan;
 }
@@ -2169,6 +2203,7 @@ async function laborStep(game) {
   if (hold) {
     if (live.progress !== hold) log('노동 쉼: ' + hold);
     live.progress = hold;
+    handTick();
     await maybeAutoRollCall(lastGame); // 쉬는 동안에도 1시간 점호는 함(필요할 때만 넣음)
     return false;
   }

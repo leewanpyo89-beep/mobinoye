@@ -140,6 +140,7 @@ const pc: PcState = {
     ],
     notes: [],
   },
+  handPut: [{ name: '목재', makes: 50, n: 3, raw: '통나무', have: 463, free: 7, due: true }],
   labor: { mode: '노동', state: '실행', until: null, why: '' },
 };
 

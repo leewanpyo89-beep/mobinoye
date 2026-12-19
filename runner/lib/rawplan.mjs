@@ -2,7 +2,8 @@
 // - 목재·금속·옷감·가죽 시설의 대기칸을 원재료를 바로 가공하는 첫 단계(목재·철괴·실크·옷감·가죽)로 채움. 윗단계는 안 넣음.
 // - 순서(12-19 18:05): 목재·철괴 > 실크·옷감 > 가죽. 빈 시설이 제일 급하고, 옷감·실크·가죽은 목재·철괴 시설이 둘 다 돌고 있고 곧 비지 않을 때만.
 // - 칸이 빌 시각을 계산해 그 전에 원재료를 캐 두고, 시설에 가면 받기 + 넣을 수 있는 만큼 한 번에. 한 묶음은 5분 안(중간에 잘려도 급한 것부터 끝나게).
-// - 레시피는 50개짜리(큰 묶음)가 되면 그것부터(철괴 '철괴'). 이름이 작은 것과 같으면(목재) 이름으로 넣어 보고 어느 것인지 확인해서 씀.
+// - 레시피는 50개짜리(큰 묶음)가 되면 그것부터(철괴 '철괴'). 이름이 작은 것과 같으면 이름으로 넣어 보고 어느 것인지 확인해서 씀.
+// - 목재 50개짜리는 커넥터로 못 고름(12-19 18:52 확인) → 작은 묶음은 안 넣고, 통나무를 빈 칸 수 × 150개 캐 두고 사람에게 '넣어 주세요'(hand). 다 빈 채로 15분이면 작은 묶음으로 반만.
 // - 생가죽은 안 캐고 가방에 있는 것을 전부 가공. 실크와 옷감은 칸을 반씩 섞음(거미줄이 느려서, 모자라면 양털로 채움).
 // - 더 넣을 것도 캐 둘 것도 없으면 남는 시간: 설정의 목표(요리·약품)를 예전 계획(lib/plan.mjs buildPlan)으로, 칸이 비는 시각 전까지만(buildSparePlan).
 // - 무기·방어구 레벨업, 미션, 교환 준비는 안 함(코드는 그대로, 설정 laborPlan을 '전체'로 바꾸면 다시 씀).
@@ -18,10 +19,11 @@ import { DEFAULT_SLOTS, UNIT_MIN, VERIFY_RETRY_MS, alterKnown, facilityTimes, na
  * alter: 작은 레시피 이름, big: 큰 묶음(50개짜리). 이름으로 넣으므로 가공 목록의 이름 그대로.
  * 철괴는 작은 것 '철괴(철 광석)'과 큰 것 '철괴'의 이름이 달라서 골라 넣을 수 있고, 나머지는 이름이 같아 커넥터가 목록 첫 번째를 넣는다.
  * with: 큰 묶음에 같이 드는 재료(12-19 가방 차이: 철괴 50개짜리에 석탄 5개). 모자라면 캐고, 못 캐면 작은 레시피로.
+ * hand: 큰 묶음을 커넥터로 못 고르면 사람이 게임에서 넣음(12-19 19:30 결정, 목재 50개짜리 1건 675초).
  * rank: 채우는 순서(1 목재·철괴, 2 실크·옷감, 3 가죽). sec 0: 시간을 아직 모름(처음 넣으면 배움). trip: 캐러 한 번 가면 이만큼은 이어서 캠(이동이 60초라 자주 오가면 시설이 빔).
  */
 export const RAW_LINES = [
-  { product: '목재', rank: 1, alter: '목재', raw: '통나무', qty: 10, makes: 3, sec: 45, fac: '목재 가공 시설', gather: true, trip: 300, big: { alter: '목재', qty: 150, makes: 50, sec: 0 } },
+  { product: '목재', rank: 1, alter: '목재', raw: '통나무', qty: 10, makes: 3, sec: 45, fac: '목재 가공 시설', gather: true, trip: 300, hand: true, big: { alter: '목재', qty: 150, makes: 50, sec: 675 } },
   { product: '철괴', rank: 1, alter: '철괴(철 광석)', raw: '철 광석', qty: 10, makes: 3, sec: 30, fac: '금속 가공 시설', gather: true, trip: 300, big: { alter: '철괴', qty: 150, makes: 50, sec: 450, with: [{ name: '석탄', qty: 5 }] } },
   { product: '실크', rank: 2, alter: '실크', raw: '거미줄', qty: 10, makes: 2, sec: 90, fac: '옷감 가공 시설', gather: true, slow: true, trip: 0, big: { alter: '실크', qty: 150, makes: 34, sec: 0 } },
   { product: '옷감', rank: 2, alter: '옷감', raw: '양털', qty: 10, makes: 3, sec: 0, fac: '옷감 가공 시설', gather: true, trip: 300, big: { alter: '옷감', qty: 150, makes: 50, sec: 0 } },
@@ -32,7 +34,7 @@ export const RAW_PRODUCTS = RAW_LINES.map((l) => l.product);
 export const RAW_FACS = [...new Set(RAW_LINES.map((l) => l.fac))];
 /** 한 번에 이만큼 넘게 나오면 큰 묶음 */
 export const BIG_MAKES = 20;
-/** 이름이 같은 큰 묶음을 다시 시험해 보는 간격(이름으로 넣으니 작은 것이 들어갔을 때) */
+/** 이름이 같은 큰 묶음을 다시 시험해 보는 간격(이름으로 넣으니 작은 것이 들어갔을 때). 사람이 넣는 목재(hand)는 다시 시험 안 함 */
 export const BIG_RETRY_MS = 7 * 86_400_000;
 /** 시간을 모르는 아랫단계 가공 어림(초) */
 const SEC_GUESS = 60;
@@ -83,6 +85,14 @@ export const SILK_EVERY = 4;
 export const NIGHT_RAW_BATCH_MAX = 20;
 export const NIGHT_FILL_MAX_MS = 70 * 60_000;
 
+/** 사람이 넣는 시설(목재): 다 빈 채로 이만큼 지나면 작은 묶음으로 칸의 반만 채움 */
+export const HAND_WAIT_MS = 15 * 60_000;
+/** 사람이 넣을 통나무를 미리 캐는 건 가방이 기준보다 이만큼(%p) 낮을 때까지(철 광석 캘 자리를 남김). 그 위로는 1건 몫만 */
+const HAND_BAG_GAP = 5;
+/** 알림: 이만큼(건) 모였거나 빈 칸 몫이 다 모였을 때, 시설이 이 시간 안에 비거나 칸의 반 넘게 넣을 수 있으면 */
+const HAND_MIN = 3;
+const HAND_SOON_MS = 10 * 60_000;
+
 /** 노동 방식이 '아랫단계'인지(설정이 없으면 아랫단계) */
 export const rawMode = (settings) => !settings || settings.laborPlan !== '전체';
 
@@ -109,6 +119,7 @@ const OPEN = new Set(['', 'not_enough_ingredient', 'queue_full']);
 /**
  * 이 줄에서 지금 쓸 레시피: 큰 묶음이 열려 있고(시설 레벨) 골라 넣을 수 있으면 그것, 아니면 작은 것.
  * 이름이 같은 큰 묶음은 가방 차이로 확인한 뒤에만(shop.alter[이름].same.big 'yes'), 확인 전이면 bigTry(한 번 시험).
+ * hand: 큰 묶음이 열려 있는데 커넥터로는 못 고름('no') → 사람이 게임에서 넣을 것 { qty, makes, sec }
  */
 export function recipeOf(l, alters, shop, { isBlocked = () => false, now = Date.now() } = {}) {
   const named = (n) => (alters || []).filter((a) => a && a.name === n);
@@ -137,7 +148,8 @@ export function recipeOf(l, alters, shop, { isBlocked = () => false, now = Date.
   return {
     alter: l.alter, entry: small || group[0] || null, big: false, makes: (small && small.makes) || l.makes, k,
     qty: kq > 0 && kq < 100 ? kq : l.qty, sec: known ? k.sec : guess, est: !known && !l.sec,
-    bigTry: bigOpen && sameName && !(mark === 'no' && now - (k.same.bigAt || 0) < BIG_RETRY_MS) ? { qty: bigRow.qty, makes: bigRow.makes } : null,
+    bigTry: bigOpen && sameName && !(mark === 'no' && (l.hand || now - (k.same.bigAt || 0) < BIG_RETRY_MS)) ? { qty: bigRow.qty, makes: bigRow.makes } : null,
+    hand: l.hand && sameName && mark === 'no' && big && (big.ok || OPEN.has(big.reason || '')) ? { qty: bigRow.qty, makes: bigRow.makes, sec: bigRow.sec } : null,
     bigWhy: !big || bigOpen ? '' : big.reason === 'insufficient_facility_level' ? '시설 레벨 부족' : '막힘',
   };
 }
@@ -161,13 +173,14 @@ export function learnBig(shop, line, used, now = Date.now()) {
  * - longs: 야근 긴 가공 [{ fac, planned: [이름], end }] (기록용)
  * - fill: [{ fac, slots, used, end }] 이번에 넣은 뒤 시설마다 찬 칸과 다 끝나는 시각
  * - stockLines: [{ product, have, coming, rawBag }] (기록용)
+ * - hand: [{ fac, name, makes, qty, raw, have, more }] 사람이 게임에서 넣을 큰 묶음(목재 50개짜리). more: 원재료를 더 캐는 중. 지금 몇 건인지는 handNow
  * 순서: 시설마다 받기 → 넣을 수 있는 만큼 넣기(먼저 비는 시설부터) → 곧 빌 칸의 원재료 캐기(먼저 비는 시설부터, 한 묶음 BATCH_MS만큼).
  * rates: 채집물마다 배운 { per, travel }, popupAt: 팝업이 뜰 예상 시각(ms, 모르면 null), nightMs: 야근을 건 지 지난 시간,
- * need: 교환에 남겨 둘 것 [{ name, need }] (야근 긴 가공이 안 씀)
+ * need: 교환에 남겨 둘 것 [{ name, need }] (야근 긴 가공이 안 씀), emptyAt: 시설 → 다 비기 시작한 시각(ms, lib/workshop.mjs emptySince)
  */
 export function buildRawPlan({
   read, settings = {}, mode = '노동', blocked = {}, now = Date.now(), gatherLog = [], fishing = null, gatherable = null, shop = null,
-  collectAvoid = {}, batch = 0, rates = null, popupAt = null, nightMs = 0, need: keepList = [], quickDone = false,
+  collectAvoid = {}, batch = 0, rates = null, popupAt = null, nightMs = 0, need: keepList = [], quickDone = false, emptyAt = {},
 }) {
   const night = mode === '야근';
   const prep = !night && Number.isFinite(popupAt) && popupAt - now < PREP_MS;
@@ -221,6 +234,7 @@ export function buildRawPlan({
       const b = blocked[key];
       // 시설 레벨 때문에 막았는데 목록에서 사라졌으면 바로 다시(buildPlan과 같은 규칙)
       if (b.same && !group.some((x) => x.reason === 'insufficient_facility_level')) unblocks.push(key);
+      else if (r.hand) r.noSmall = true; // 사람이 넣는 큰 묶음의 원재료는 계속 캠
       else r.why = '막혀서 쉬는 중';
     }
     // 재료가 하나 더 드는 레시피로 바뀌었으면(게임 업데이트) 넣지 않고 알림
@@ -277,6 +291,18 @@ export function buildRawPlan({
     });
   }
 
+  /** 가방의 원재료로 실행기가 지금 넣을 수 있는 횟수. 사람이 넣는 시설은 작은 묶음을 허락한 때(small)만 */
+  const ready = (r) => (r.why || r.hold || (r.hand && !r.small) ? 0 : Math.min(Math.floor(r.left / r.qty), ...r.extra.map((x) => Math.floor(x.left / x.qty))));
+  // 사람이 넣는 시설(목재 50개짜리): 다 빈 채로 HAND_WAIT_MS가 지났을 때만 작은 묶음
+  for (const p of places.values()) {
+    const r = p.rows.find((x) => x.hand && !x.why) || null;
+    p.hand = r;
+    if (!r) continue;
+    p.smallAt = (p.pending ? p.end : Math.min(now, Number(emptyAt[p.fac]) || now)) + HAND_WAIT_MS;
+    r.small = !p.pending && now >= p.smallAt && !r.noSmall;
+    r.runs = ready(r);
+  }
+
   // 야근: 윗단계 긴 가공으로 기상까지. 먼저 넣고, 남는 칸만 아랫단계로
   const stopNight = night && nightMs > NIGHT_FILL_MAX_MS;
   const wakeAt = night ? nextKstAt(now, NIGHT_WAKE) : null;
@@ -314,7 +340,8 @@ export function buildRawPlan({
       r.held = Math.min(r.rawBag, longs.takes.get(nameKey(r.raw)) || 0);
       r.left = r.rawBag - r.held;
       for (const x of r.extra) x.left = Math.max(0, x.left - (longs.takes.get(nameKey(x.name)) || 0));
-      if (!r.why) r.runs = Math.min(Math.floor(r.left / r.qty), ...r.extra.map((x) => Math.floor(x.left / x.qty)));
+      if (r.hand && places.get(r.fac).longPut.length) r.small = false;
+      if (!r.why) r.runs = ready(r);
     }
   }
 
@@ -325,18 +352,20 @@ export function buildRawPlan({
   // 낮의 순서: 목재·철괴 시설(rank 1)이 늘 먼저, 실크·옷감(2), 가죽(3)은 그 두 시설이 돌고 있고 곧 비지 않을 때만.
   // fetch: 원재료가 없을 때 한 번 넣을 만큼 캐 오는 시간. 여유(slack) = 시설이 비기 전에 캐서 돌아오려면 몇 ms 뒤에 떠나야 하는지(빈 시설은 0보다 작음)
   const ranked = [...places.values()].sort((a, b) => a.rows[0].rank - b.rows[0].rank || (a.pending ? a.end : 0) - (b.pending ? b.end : 0));
-  const ready = (r) => (r.why || r.hold ? 0 : Math.min(Math.floor(r.left / r.qty), ...r.extra.map((x) => Math.floor(x.left / x.qty))));
   const dryOfP = (p) => p.end + p.rows.reduce((s, r) => s + ready(r) * r.sec * 1000, 0);
+  const dig = (per, travel, n) => (n > 0 ? (travel + Math.min(Math.ceil(n / PER_CALL) * PER_CALL, 200) * per) * 1000 : 0);
   const fetchMs = (p) => {
+    if (p.hand) return dig(p.hand.per, p.hand.travel, p.hand.hand.qty - p.hand.left); // 사람이 1건 넣을 통나무
     const r = p.rows.find((x) => x.canGather) || p.rows[0];
     const raw = (r.hold ? r.bigTry.qty : r.qty) - r.left;
-    const dig = (per, travel, n) => (n > 0 ? (travel + Math.min(Math.ceil(n / PER_CALL) * PER_CALL, 200) * per) * 1000 : 0);
     return (ready(r) > 0 ? dig(r.per, r.travel, r.qty) : dig(r.per, r.travel, raw)) + r.extra.reduce((s, x) => s + (x.left < x.qty ? dig(x.per, x.travel, EXTRA_TRIP) : 0), 0);
   };
   const slack = (p) => Math.min(dryOfP(p) - fetchMs(p), p.end) - VISIT_MS - now;
   const mains = ranked.filter((p) => p.rows[0].rank === 1 && p.rows.some((r) => !r.why && ((r.canGather && !bagFull) || ready(r) > 0)));
+  /** 사람이 넣는 시설: 넣을 원재료가 1건 몫은 있음 → 실행기가 할 일은 끝났으니 다른 시설을 붙잡지 않음 */
+  const handOk = (p, got = 0) => !!p.hand && p.hand.left + got >= p.hand.hand.qty;
   /** 목재·철괴 시설이 둘 다 돌고 있고, 다른 일에 ms를 써도 비기 전에 돌아올 수 있는지 */
-  const safe = (ms) => mains.every((p) => p.end > now && slack(p) >= ms);
+  const safe = (ms, but = null) => mains.every((p) => p === but || handOk(p) || (p.end > now && slack(p) >= ms));
 
   // 넣기: 시설마다 넣을 수 있는 만큼 한 번에. 실크·옷감은 칸을 반씩, 모자라면 있는 것으로 채움
   let putMs = 0;
@@ -347,7 +376,7 @@ export function buildRawPlan({
       continue;
     }
     const n = new Map(able.map((r) => [r, 0]));
-    let cap = p.free;
+    let cap = p.hand ? Math.min(p.free, Math.ceil(p.slots / 2)) : p.free; // 사람이 넣을 자리는 남겨 둠
     // 야근: 긴 가공을 넣을 준비 중이면(재료 캐기·앞 단계) 그동안 시설이 놀지 않을 만큼만(LOOK_MS어치)
     if (night && p.long.waiting) cap = Math.min(cap, Math.max(0, Math.floor((LOOK_MS - (p.end - now)) / (Math.min(...able.map((r) => r.sec)) * 1000))));
     if (cap <= 0) continue;
@@ -370,7 +399,7 @@ export function buildRawPlan({
     }
     const ms = VISIT_MS + [...n.values()].reduce((s, q) => s + q, 0) * PUT_MS;
     // 팝업 전에는 두 시설이 돌고만 있으면 넣어 둠(곧 눌러야 이어지니 가진 것은 다 넣음)
-    p.held = !night && p.rows[0].rank > 1 && !(prep ? mains.every((m) => m.end - now > putMs + ms) : safe(putMs + ms));
+    p.held = !night && p.rows[0].rank > 1 && !(prep ? mains.every((m) => m.hand || m.end - now > putMs + ms) : safe(putMs + ms));
     if (p.held) {
       notes.push(`${p.fac}: 목재·철괴 시설부터 채우고 넣어요`);
       continue;
@@ -398,7 +427,9 @@ export function buildRawPlan({
   });
   for (const p of ranked) {
     const c = picks.find((x) => x.facility === p.fac);
-    if (c && (p.put.length || (p.longPut && p.longPut.length) || (night && batch === 0) || (due.due && due.group.includes(p.fac) && safe(putMs + VISIT_MS)))) collect(c);
+    // 사람이 넣는 시설은 넣으러 안 가니, 끝난 것이 모이면 받아서 칸을 비워 둠
+    const clear = p.hand && p.f && (p.f.done >= 2 || (p.f.done > 0 && (!p.pending || prep))) && safe(putMs + VISIT_MS, p);
+    if (c && (p.put.length || (p.longPut && p.longPut.length) || (night && batch === 0) || clear || (due.due && due.group.includes(p.fac) && safe(putMs + VISIT_MS)))) collect(c);
     for (const w of p.longPut || []) {
       lines.push({
         key: 'alter:' + w.name, kind: 'alter', name: w.name, how: '가공', text: `${w.name} 가공 넣기 (야근 ${w.kind})`,
@@ -435,6 +466,17 @@ export function buildRawPlan({
     for (const p of ranked) {
       const can = p.rows.filter((r) => r.canGather);
       if (!can.length) continue;
+      if (p.hand) {
+        // 사람이 넣을 몫: 빈 칸(곧 빌 칸까지) 수 × 150개. 가방이 거의 차면 1건 몫만(철 광석 자리를 남김)
+        const r = p.hand;
+        const open = freeAt(p, now + LOOK_MS);
+        const near = typeof read.bagPct === 'number' && read.bagPct >= bagLimit - HAND_BAG_GAP;
+        if (near && open > 1) notes.push(`가방 ${read.bagPct}%: ${r.raw}은(는) ${r.hand.qty}개까지만 캐 둬요`);
+        const need = (near ? Math.min(open, 1) : open) * r.hand.qty - r.left;
+        p.more = need > 0;
+        if (need > 0) wants.push({ r, p, need, got: 0, long: true, main: true });
+        continue;
+      }
       const long = can.some((r) => r.sec >= LONG_SEC);
       let runs = freeAt(p, now + LOOK_MS);
       if (prep && popupAt - now > PREP_PUT_MS && !long) runs = p.slots; // 팝업 전: 짧은 것도 넣을 때 칸이 다 차게
@@ -462,7 +504,7 @@ export function buildRawPlan({
     // 지난 묶음에 짧은 가공(목재 10개짜리·옷감)의 원재료를 캤으면 이번에 넣고 끝(다시 긴 것을 캐러 가면 그사이 짧은 것이 다 끝남)
     for (const p of quickDone ? [] : ranked) {
       const r = p.rows.find((x) => x.canGather && !x.slow); // 거미줄은 느려서 야근에는 안 캠
-      if (!r) continue;
+      if (!r || p.hand) continue; // 사람이 넣는 시설: 자는 동안은 못 넣으니 안 캠
       const long = r.sec >= LONG_SEC;
       // 긴 가공으로 기상까지 도는 시설은 더 안 캠. 다른 시설이 긴 가공을 기다리면 금방 끝나는 것은 나중에
       if (p.long.reach || p.long.waiting || (waiting && !long)) continue;
@@ -516,16 +558,25 @@ export function buildRawPlan({
       return { target, n: target || PER_CALL, t: (w.r.gatherName === at ? SAME_SPOT_S : w.r.travel) + (target || PER_CALL) * w.r.per };
     };
     // 시설마다 이번 묶음에 캔 것까지 친 여유
-    const room = (p) => slack(p) - (night ? 0 : putMs + PLAN_MS) - spent * 1000 + wants.filter((w) => w.p === p && w.got && !w.extra).reduce((s, w) => s + gotMs(w), 0);
+    const used = () => (night ? 0 : putMs + PLAN_MS) + spent * 1000;
+    const room = (p) => (p.hand
+      ? p.end - VISIT_MS - now - used() - dig(p.hand.per, p.hand.travel, p.hand.hand.qty - p.hand.left - gotOf(p, p.hand.gatherName))
+      : slack(p) - used() + wants.filter((w) => w.p === p && w.got && !w.extra).reduce((s, w) => s + gotMs(w), 0));
+    const handFull = (p) => handOk(p, p.hand ? gotOf(p, p.hand.gatherName) : 0);
     // 이번 묶음에 캔 것까지 치면 그 시설에 넣을 수 있는지(50개짜리는 150개, 같이 드는 석탄까지)
     const gotOf = (p, name) => wants.filter((w) => w.p === p && w.r.gatherName === name).reduce((s, w) => s + w.got, 0);
     const fillable = (p) => p.rows.some((r) => !r.why && r.canGather && r.left + gotOf(p, r.gatherName) >= (r.hold ? r.bigTry.qty : r.qty)
       && r.extra.every((x) => x.left + (x.gather ? gotOf(p, x.gather) : 0) >= x.qty));
     const step = (w) => {
       if (night) return 0;
+      if (w.r.hand) {
+        // 1건 몫도 없이 곧 비면 다른 목재·철괴 줄과 같은 급함. 그다음은 시설이 비기 전에 빈 칸 몫이 다 모이게(철괴와 번갈아 캐니 시간을 두 배로 봄)
+        if (!handFull(w.p) && room(w.p) <= SOON_MS) return 0;
+        return soon || w.p.end - now - used() - 2000 * (w.r.travel + (w.need - w.got) * w.r.per) <= HAND_SOON_MS ? 1 : 3;
+      }
       if (w.main) return w.p.end <= now && !w.got ? -1 : room(w.p) <= SOON_MS ? 0 : soon ? 1 : 3;
       const t = timeOf(w).t * 1000;
-      return mains.every((p) => p.end > now && room(p) >= t) ? 2 : 9;
+      return mains.every((p) => handFull(p) || (p.end > now && room(p) >= t)) ? 2 : 9;
     };
     while (picksG.length < GATHER_LINES_MAX) {
       const open = wants.filter((w) => w.got < w.need);
@@ -533,18 +584,20 @@ export function buildRawPlan({
       // 목재·철괴에 캘 것이 하나도 없으면(도구 없음 등) 옷감을 붙잡아 두지 않음
       const list2 = can.some((x) => x.s < 9) ? can.filter((x) => x.s < 9) : open.some((w) => w.main) || picksG.length ? [] : can;
       if (!list2.length) break;
-      list2.sort((a, b) => a.s - b.s || (b.w.r.hold ? 1 : 0) - (a.w.r.hold ? 1 : 0) || (b.w.hungry ? 1 : 0) - (a.w.hungry ? 1 : 0) || (b.w.extra ? 1 : 0) - (a.w.extra ? 1 : 0)
+      // 똑같이 급하면 실행기가 바로 넣을 수 있는 것부터(사람이 넣을 통나무는 그다음)
+      list2.sort((a, b) => a.s - b.s || (a.s ? 0 : (a.w.r.hand ? 1 : 0) - (b.w.r.hand ? 1 : 0)) || (b.w.r.hold ? 1 : 0) - (a.w.r.hold ? 1 : 0) || (b.w.hungry ? 1 : 0) - (a.w.hungry ? 1 : 0) || (b.w.extra ? 1 : 0) - (a.w.extra ? 1 : 0)
         || (a.s < 0 || night ? 0 : room(a.w.p) - room(b.w.p)) || a.w.r.per - b.w.r.per);
       // 한 번 갔으면 정한 만큼(trip, 50개짜리면 150개가 모일 때까지) 이어서 캠
-      const w = list2.map((x) => x.w).find((x) => x.r.gatherName === at && !x.extra && (x.got < trip(x) || x.got < (x.r.hold ? x.r.bigTry.qty : x.r.qty) - x.r.left)) || list2[0].w; // 옷감은 이어 캐면 목재·철괴가 빌 때(9) 멈춤
+      const w = list2.map((x) => x.w).find((x) => x.r.gatherName === at && !x.extra && (x.got < trip(x) || x.got < (x.r.hold ? x.r.bigTry.qty : x.r.hand ? x.r.hand.qty : x.r.qty) - x.r.left)) || list2[0].w; // 옷감은 이어 캐면 목재·철괴가 빌 때(9) 멈춤
       const { target, n, t } = timeOf(w);
       if (picksG.length && spent + t > budget * 1.2) break;
+      const was = handFull(w.p);
       spent += t;
       at = w.r.gatherName;
       w.got += n;
       w.hungry = false;
       picksG.push({ r: w.r, target });
-      if (!night && w.main && w.p.end <= now && fillable(w.p)) break; // 빈 시설에 넣을 만큼 모였으면 더 캐지 말고 바로 넣으러 감
+      if (!night && w.main && w.p.end <= now && (w.p.hand ? !was && handFull(w.p) : fillable(w.p))) break; // 빈 시설에 넣을 만큼 모였으면 더 캐지 말고 바로 넣으러 감(사람이 넣는 것은 바로 알림)
     }
     // 같은 자리 채집은 붙여서(이동 줄이기)
     const seen = [...new Set(picksG.map((g) => g.r.gatherName))];
@@ -561,6 +614,11 @@ export function buildRawPlan({
   // 시설로 돌아올 시각: 원재료가 준비된(또는 캘 수 있는) 시설에 빈칸이 SPARE_RUN_MS어치 생기거나 다 끝나기 1분 전 중 이른 때
   const backs = [];
   for (const p of places.values()) {
+    if (p.hand) {
+      // 사람이 넣는 시설은 넣으러 안 감. 다 빈 채로 15분이 되는 때만
+      if (!p.hand.noSmall) backs.push({ fac: p.fac, at: Math.max(now + 30_000, p.put.length ? p.end + HAND_WAIT_MS : p.smallAt) });
+      continue;
+    }
     const r = p.rows.filter((x) => !x.why && (x.left >= x.qty || x.canGather)).sort((a, b) => a.sec - b.sec)[0];
     const later = p.ends.filter((e) => e > now).sort((a, b) => a - b);
     if (!r || !later.length) continue;
@@ -583,6 +641,7 @@ export function buildRawPlan({
     quick: night && picksG.some((g) => g.r.sec < LONG_SEC),
     longs: longs ? [...longs.byFac].filter(([, x]) => x.planned.length).map(([fac, x]) => ({ fac, planned: x.planned, feeds: x.feeds, end: x.planEnd, waiting: x.waiting })) : [],
     fill: [...places.values()].map((p) => ({ fac: p.fac, slots: p.slots, used: p.pending + p.put.length + (p.longPut ? p.longPut.length : 0), end: p.ends.length ? p.end : null })),
+    hand: [...places.values()].filter((p) => p.hand).map((p) => ({ fac: p.fac, name: p.hand.product, makes: p.hand.hand.makes, qty: p.hand.hand.qty, raw: p.hand.raw, have: p.hand.left, more: !!p.more })),
     stockLines: rows.map((r) => ({ product: r.product, have: r.have, coming: coming.get(r.product) || 0, rawBag: r.rawBag })),
   };
 }
@@ -608,6 +667,29 @@ export function buildSparePlan(raw, { read, settings = {}, ...args }) {
     visit: { ...raw.visit, at: at.length ? Math.min(...at) : null, next: at.length ? Math.min(...at) : null },
   };
 }
+
+// ---------- 사람이 게임에서 넣을 큰 묶음(목재 50개짜리) ----------
+
+/**
+ * 지금 몇 건 넣을 수 있는지. h: buildRawPlan의 hand 한 줄, cur: 마지막으로 확인한 가공 현황({ at, works }), wait: 팝업 대기 중(더 안 캠)
+ * → { name, makes, n, raw, have, free, due } | null(넣을 것이 없음). free: 빈 칸(끝난 것은 받으면 비므로 빈 칸으로), due: 알릴 때
+ */
+export function handNow(h, cur, shop, { now = Date.now(), wait = false } = {}) {
+  if (!h || !cur || !(h.qty > 0)) return null;
+  const f = facilityTimes(cur.works, shop, { base: cur.at, now }).get(h.fac);
+  const ends = f ? f.queue.filter((q) => q.end > now).map((q) => q.end) : [];
+  const busy = ends.length + (f ? f.pending - f.queue.length : 0);
+  const slots = f ? f.slots : DEFAULT_SLOTS;
+  const free = Math.max(0, slots - busy);
+  const n = Math.min(free, Math.floor((h.have || 0) / h.qty));
+  if (n <= 0) return null;
+  const enough = wait || !h.more || n >= Math.min(free, HAND_MIN);
+  const soon = wait || !busy || (ends.length === busy && Math.max(...ends) - now <= HAND_SOON_MS) || n >= Math.ceil(slots / 2);
+  return { name: h.name, makes: h.makes, n, raw: h.raw, have: h.have, free, due: enough && soon };
+}
+
+/** '목재 50개짜리 3개 넣어 주세요(통나무 충분)' */
+export const handText = (x) => `${x.name} ${x.makes}개짜리 ${x.n}개 넣어 주세요(${x.raw} 충분)`;
 
 // ---------- 가공템 개수와 오늘 늘어난 수(앱 첫 화면) ----------
 

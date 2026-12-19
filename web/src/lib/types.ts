@@ -102,6 +102,24 @@ export interface PcState {
   labor?: LaborLive | null;
   /** 가공템 개수·오늘 늘어난 수·가방 % (첫 화면, 아직 못 읽었거나 예전 실행기면 null) */
   stock?: StockState | null;
+  /** 사람이 게임에서 넣을 큰 묶음(커넥터로 못 고르는 목재 50개짜리). 지금 넣을 것이 없거나 예전 실행기면 [] */
+  handPut: HandPut[];
+}
+
+/** '목재 50개짜리 3개 넣어 주세요' 한 줄 */
+export interface HandPut {
+  name: string;
+  /** 1건에 나오는 개수 */
+  makes: number;
+  /** 지금 넣을 수 있는 건수 */
+  n: number;
+  /** 원재료 이름·가방 개수 */
+  raw: string;
+  have: number;
+  /** 시설 빈 칸 */
+  free: number;
+  /** 알릴 때(시설이 비거나 곧 비고 원재료가 모임) */
+  due: boolean;
 }
 
 /** 첫 화면 '가공템 개수' */

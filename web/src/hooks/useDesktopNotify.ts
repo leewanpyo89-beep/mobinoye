@@ -1,12 +1,13 @@
 // Windows(브라우저) 알림: 앱이 열려 있지만 다른 창을 보고 있을 때만 띄운다.
 // - 결근·로그아웃·감독관 팝업·미점호 배너가 새로 생길 때
 // - 지시가 실패로 끝났을 때(앱을 켠 뒤 끝난 것만)
+// - 사람이 넣을 큰 묶음(목재 50개짜리)이 새로 생겼을 때
 // - 사다 주세요에 새 재료가 생겼을 때(이 기기에서 이름마다 한 번, 앱을 보고 있으면 토스트로)
 // 폰 푸시는 하지 않는다(서버가 보내는 푸시 없음). 알림 글은 텍스트로만 넣는다.
 import { useEffect, useRef } from 'react';
 import { KEYS, getStr, setStr } from '../lib/storage';
 import type { BannerKind } from '../lib/status';
-import { cmdLabel } from '../lib/status';
+import { cmdLabel, handText } from '../lib/status';
 import type { Dashboard } from '../lib/types';
 
 const BANNER_TEXT: Partial<Record<BannerKind, string>> = {
@@ -82,6 +83,18 @@ export function useDesktopNotify(data: Dashboard | null, banner: BannerKind | nu
       if (!lookingAtApp()) void showNotify(`${cmdLabel(c)} · ${c.result || '실패'}`, 'cmd-' + c.id);
     }
   }, [data, banner]);
+}
+
+/** 사람이 게임에서 넣을 큰 묶음: 알릴 때(due)가 새로 되면 한 번. 앱을 보고 있으면 배너로 충분 */
+export function useHandNotify(data: Dashboard | null) {
+  const last = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    if (!data) return;
+    const due = data.pc.handPut.filter((h) => h.due);
+    const fresh = last.current ? due.filter((h) => !last.current!.has(h.name)) : [];
+    last.current = new Set(due.map((h) => h.name));
+    if (fresh.length && !lookingAtApp()) void showNotify(fresh.map(handText).join(', '), 'hand');
+  }, [data]);
 }
 
 function readSeen(): string[] | null {
