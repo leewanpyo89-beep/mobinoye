@@ -517,6 +517,10 @@ export function buildRawPlan({
     };
     // 시설마다 이번 묶음에 캔 것까지 친 여유
     const room = (p) => slack(p) - (night ? 0 : putMs + PLAN_MS) - spent * 1000 + wants.filter((w) => w.p === p && w.got && !w.extra).reduce((s, w) => s + gotMs(w), 0);
+    // 이번 묶음에 캔 것까지 치면 그 시설에 넣을 수 있는지(50개짜리는 150개, 같이 드는 석탄까지)
+    const gotOf = (p, name) => wants.filter((w) => w.p === p && w.r.gatherName === name).reduce((s, w) => s + w.got, 0);
+    const fillable = (p) => p.rows.some((r) => !r.why && r.canGather && r.left + gotOf(p, r.gatherName) >= (r.hold ? r.bigTry.qty : r.qty)
+      && r.extra.every((x) => x.left + (x.gather ? gotOf(p, x.gather) : 0) >= x.qty));
     const step = (w) => {
       if (night) return 0;
       if (w.main) return w.p.end <= now && !w.got ? -1 : room(w.p) <= SOON_MS ? 0 : soon ? 1 : 3;
@@ -540,6 +544,7 @@ export function buildRawPlan({
       w.got += n;
       w.hungry = false;
       picksG.push({ r: w.r, target });
+      if (!night && w.main && w.p.end <= now && fillable(w.p)) break; // 빈 시설에 넣을 만큼 모였으면 더 캐지 말고 바로 넣으러 감
     }
     // 같은 자리 채집은 붙여서(이동 줄이기)
     const seen = [...new Set(picksG.map((g) => g.r.gatherName))];

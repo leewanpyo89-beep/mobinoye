@@ -2196,7 +2196,7 @@ eq(isFood('특제 기력 보충 라임 주스', { '특제 기력 보충 라임 �
   eq(dig(P(R({}, { works: W('옷감', '옷감', 8) })))[0], '통나무', '둘 다 비면 빨리 캐는 통나무부터');
   eq(dig(P(R({}, { works: W('철괴', '금속', 1) })))[0], '통나무', '빈 목재가 곧 빌 금속(7분 30초)보다 먼저');
   eq(dig(P(R({}, { works: W('목재', '목재', 8) })))[0], '철 광석', '빈 금속이 도는 목재보다 먼저');
-  eq(dig(P(R({ 양털: 100 }, { works: W('철괴', '금속', 8) }))), ['통나무', '통나무'], '금속만 돌아도 목재가 비었으면 통나무만');
+  eq(dig(P(R({ 양털: 100 }, { works: W('철괴', '금속', 8) }))), ['통나무'], '금속만 돌아도 목재가 비었으면 통나무만, 넣을 만큼 캐면 바로 넣으러 감');
   eq(dig(P(R({}, busy)))[0], '양털', '두 시설이 오래 돌면 옷감 차례');
   ok(!dig(P(R({}, { works: [...W('목재', '목재', 3), ...W('철괴', '금속', 8)] }))).includes('양털'), '목재가 곧 비면(2분 15초) 옷감보다 먼저');
   const pHold = P(R({ 양털: 100, 거미줄: 100, 생가죽: 43, '철 광석': 160 }));
@@ -2224,7 +2224,8 @@ eq(isFood('특제 기력 보충 라임 주스', { '특제 기력 보충 라임 �
   shCoal.alter.철괴.inputs.push({ name: '석탄', qty: 5 });
   const GC = [...G, { name: '석탄', toolOk: true }];
   const c1 = P(R({ '철 광석': 250 }, { works: W('목재', '목재', 8) }), { shop: shCoal, gatherable: GC });
-  eq([cnt(c1, 'alter'), dig(c1)[0], c1.lines.find((l) => l.name === '석탄').text], [{}, '석탄', '석탄 채집 (철괴용)']);
+  eq([cnt(c1, 'alter'), dig(c1), c1.lines.find((l) => l.name === '석탄').text], [{}, ['석탄'], '석탄 채집 (철괴용)'], '철 광석이 있으면 석탄만 캐고 바로 넣으러 감');
+  eq(dig(P(R({ '철 광석': 20 }, { works: W('목재', '목재', 8) }), { shop: shCoal, gatherable: GC })).slice(0, 2), ['석탄', '철 광석'], '철 광석도 모자라면 이어서 캠');
   eq(cnt(P(R({ '철 광석': 450, 석탄: 11 }), { shop: shCoal, gatherable: GC }), 'alter'), { 철괴: 2 }, '석탄 11개 → 2번');
   ok(!dig(P(R({ '철 광석': 250, 석탄: 40 }, busy), { shop: shCoal, gatherable: GC })).includes('석탄'));
   const c2 = P(R({ '철 광석': 250 }), { shop: shCoal });
