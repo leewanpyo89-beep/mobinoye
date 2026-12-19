@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { itemQueries, prepNames, rollCallCommands, buildRollCall, isPopup, sumItems } from '../runner/lib/rollcall.mjs';
+import { itemQueries, prepNames, rollCallCommands, buildRollCall, isPopup, popupKind, screenBlock, SCREEN_RETRY_MS, sumItems } from '../runner/lib/rollcall.mjs';
 import { CLI } from '../runner/lib/config.mjs';
 import { POLICY, STOP_COMMANDS, connectorFromCalls, parseSnapshot, prepRows, preparedText, snapshotCommands, summaryOf, tagLines } from '../runner/lib/jobs.mjs';
 import { decide } from '../runner/guard.cjs';
@@ -21,6 +21,7 @@ import { goldCost, nightLeft, rewardItems, workChange } from '../runner/lib/work
 import {
   DEFAULT_LEVEL, blockText, buildPlan, classifyCall, completedPicks, connectorCmd, defaultBase, defaultLate, execLines, matchCalls,
   parseRead, planReadCommands, planText, readTargets, recipeLookupCommands, recipesFromLookup, retryFirst, skillOrder, snapshotOf,
+  CONSUMABLE_REASON, consumableFromMessage, consumableOf,
   stopAgain, fishingAfter, STOP_LEAD_S, STOP_RETRY_MAX, GATHER_SLACK_NEG, targetsOf, TARGET_AHEAD, SCRAP_LOW,
   actionCleared, gainedOf, levelFirst, messageOf, usageOf, buyList, keepBuy, refreshBuyBag, BUY_KEEP_MS, isFood, bagOfCall, ITEMS_CMD, STEP, toolNameOf, stoppedBy, gatherTarget, gatherDueAt, restReason, rawOf, learnGatherRate, weekEndsAt, nextKstAt,
   FAC_BLOCK_MS, blockFor, withBagReads, stopOutcome, activityStoppable, ACTIVITY_CMD, GOLD_CMD, goldOfCall,
@@ -1995,6 +1996,65 @@ eq(isFood('특제 기력 보충 라임 주스', { '특제 기력 보충 라임 �
   eq(fishingAfter(null, [{ kind: 'collect', ok: true }, { kind: 'fish', name: '송어', ok: true }]), '송어', '낚시 성공이면 그 낚시');
   eq(fishingAfter('농어', [{ kind: 'stop', ok: true }, { kind: 'fish', name: '송어', ok: false, error: 'tool_broken' }]), null);
   eq(fishingAfter('농어', []), '농어', '아무것도 안 했으면 그대로');
+}
+
+// ---------- 36번: 로딩 화면·다른 창에 막힘은 감독관 팝업과 다르게(잠깐 뒤 다시), 야근 팝업 알림 ----------
+{
+  const LIMIT = '{"error":"blocked","kind":"continuous_run_limit","message":"The AI agent has been running for the allowed limit"}';
+  const LOAD = '{"error":"blocked","kind":"loading","message":"A blocking UI is covering the screen, so the action cannot continue."}';
+  const MODAL = '{"status":"accepted","body":{"error":"blocked","kind":"unknown_modal","message":"A blocking UI is covering the screen","gained":12,"target":100}}';
+  const OK = '{"status":"accepted","body":{"result":"completed"}}';
+  eq([popupKind(LIMIT), popupKind(LOAD), popupKind(MODAL), popupKind(OK), popupKind('{"error":"blocked"}')], ['continuous_run_limit', 'loading', 'unknown_modal', '', 'blocked']);
+  ok(isPopup(LOAD) && isPopup(MODAL), '막힘인 건 같음(그 줄에서 멈춤)');
+  eq(screenBlock([{ stdout: OK }, { stdout: LOAD }]), 'loading', '12-19 05:53 야근');
+  eq(screenBlock([{ stdout: MODAL }]), 'unknown_modal', '12-19 04:06 야근');
+  eq(screenBlock([{ stdout: LOAD }, { stdout: LIMIT }]), '', '감독관 팝업이 섞이면 팝업 대기');
+  eq(screenBlock([{ stdout: '{"error":"blocked"}' }]), '', '종류를 모르면 팝업 대기');
+  eq(screenBlock([{ stdout: LOAD, denied: true }]), '', '실행 안 된 호출은 안 셈');
+  eq([screenBlock([{ stdout: OK }]), screenBlock([]), screenBlock(null)], ['', '', '']);
+  eq([SCREEN_RETRY_MS[0], SCREEN_RETRY_MS.length, SCREEN_RETRY_MS.reduce((a, b) => a + b, 0)], [20_000, 6, 320_000], '20초부터, 다 합쳐 5분 남짓');
+  ok(/야근을 이어서 걸어요/.test(toastForConnector('정상', '팝업', true).body) && !/노동/.test(toastForConnector('정상', '팝업', true).body), '야근 중이면 알림 글도 야근');
+  ok(/노동은 기다렸다가/.test(toastForConnector('정상', '팝업').body));
+}
+
+// ---------- 37번: 채집에 드는 소모품(빈 병) → 사다 주세요, 사 오면 바로 다시 ----------
+{
+  eq([consumableOf('우유'), consumableOf('물이 든 병'), consumableOf('통나무')], ['빈 병', '빈 병', '']);
+  eq(consumableOf('우유', { 우유: { name: '유리병' } }), '유리병', '게임 답에서 배운 이름이 먼저');
+  eq(consumableOf('우유', { 우유: { name: '', msg: 'x' } }), '빈 병', '이름을 못 찾았으면 표');
+  eq(consumableFromMessage("Required consumable '빈 병' is missing to gather '우유'.", '우유'), '빈 병');
+  eq(consumableFromMessage("Cannot gather '우유': required item [빈 병] ran out.", '우유'), '빈 병', '채집물 이름은 건너뜀');
+  eq([consumableFromMessage('The required item is missing.', '우유'), consumableFromMessage('', '우유')], ['', '']);
+  // 목표 리소토 5개(가방 0): 물에 불린 쌀 1·치즈 1씩 → 물에 불린 쌀 5개 = 1번(물이 든 병 6), 치즈 5개 = 2번(우유 12)
+  const RIS = { name: '리소토', variant: null, ok: false, reason: 'not_enough_ingredient', makes: 1, inputs: [{ name: '물에 불린 쌀', qty: 1 }, { name: '치즈', qty: 1 }, { name: '완두콩', qty: 8 }] };
+  const SC = { ...ST, laborTargets: [{ name: '리소토', keep: 5 }], laborRecipes: [
+    { name: '리소토', how: '요리', makes: 1, variant: null, inputs: [{ name: '물에 불린 쌀', qty: 1 }, { name: '치즈', qty: 1 }, { name: '완두콩', qty: 8 }] },
+    { name: '물에 불린 쌀', how: '가공', makes: 1, variant: null, inputs: [] }, { name: '치즈', how: '가공', makes: 1, variant: null, inputs: [] },
+    { name: '우유', how: '채집', makes: 1, variant: null, inputs: [] }, { name: '물이 든 병', how: '채집', makes: 1, variant: null, inputs: [] },
+    { name: '쌀', how: '채집', makes: 1, variant: null, inputs: [] }, { name: '완두콩', how: '직접', makes: 1, variant: null, inputs: [] }] };
+  const SHC = { alter: { '물에 불린 쌀': { inputs: [{ name: '물이 든 병', qty: 6 }, { name: '쌀', qty: 30 }], makes: 5, src: '확인' }, 치즈: { inputs: [{ name: '소금', qty: 1 }, { name: '우유', qty: 6 }], makes: 3, src: '확인' } }, fac: {} };
+  const rdC = { bag: { 쌀: 100, 소금: 50 }, cats: {}, skills: [], works: [], craft: { 리소토: [RIS] },
+    alter: [{ name: '물에 불린 쌀', ok: true, makes: 5, reason: '', missing: [] }, { name: '치즈', ok: true, makes: 3, reason: '', missing: [] }] };
+  eq(buyList({ read: rdC, settings: SC, shop: SHC }), [{ name: '빈 병', need: 18, bag: 0, buy: 18, for: ['리소토'] }], '물이 든 병 6 + 우유 12. 완두콩(직접)은 목표 몫이라 안 올림');
+  eq(buyList({ read: { ...rdC, bag: { ...rdC.bag, '빈 병': 10, 우유: 2, '물이 든 병': 33 } }, settings: SC, shop: SHC }), [{ name: '빈 병', need: 10, bag: 10, buy: 0, for: ['리소토'] }], '가방의 우유·물을 먼저 쓰고, 빈 병이 있으면 그만큼 뺌');
+  eq(buyList({ read: { ...rdC, bag: { ...rdC.bag, 리소토: 5 } }, settings: SC, shop: SHC }), [], '목표가 차 있으면 없음');
+  eq(buyList({ read: rdC, settings: { ...SC, laborTargets: [] }, week: [{ name: '리소토', need: 2 }], shop: SHC }).map((r) => [r.name, r.need]), [['빈 병', 12], ['완두콩', 16]], '교환이면 직접 재료도 같이(물 6 + 우유 6)');
+  // 맨 위가 레벨로 막힌 목표는 재료 1번 몫만
+  eq(buyList({ read: { ...rdC, craft: { 리소토: [{ ...RIS, reason: 'insufficient_facility_level' }] } }, settings: SC, shop: SHC })[0].need, 12, '물에 불린 쌀 1 → 물 6, 치즈 1 → 우유 6');
+  // 지금 막힌 채집(미션): 다른 데서 안 셌을 때만 더함
+  eq(buyList({ read: rdC, settings: { ...SC, laborTargets: [] }, stuck: [{ name: '물이 든 병', qty: 3, why: '미션' }] }), [{ name: '빈 병', need: 3, bag: 0, buy: 3, for: ['미션'] }]);
+  eq(buyList({ read: rdC, settings: SC, shop: SHC, stuck: [{ name: '물이 든 병', qty: 3, why: '미션' }] })[0].need, 18, '목표에서 이미 셈');
+  // 막힘: 소모품이 막힐 때보다 늘었으면 바로 풂
+  const rdM = { ...rd2, skills: [], missions: [], works: [], completed: [], uses: {}, bag: { '빈 병': 0 } };
+  const gC = [{ name: '우유', toolOk: true }];
+  const SM = { ...ST, laborBase: [], laborLate: [], laborRecipes: [{ name: '우유', how: '채집', makes: 1, variant: null, inputs: [] }] };
+  const bk = { 'gather:우유': { until: 9e12, name: '우유', reason: CONSUMABLE_REASON, use: '빈 병', had: 0 } };
+  const plan = (bag, blocked = bk) => buildPlan({ read: { ...rdM, bag }, settings: SM, need: [{ name: '우유', need: 20 }], gatherable: gC, now: 1000, blocked });
+  ok(!plan({}).lines.some((l) => l.key === 'gather:우유') && !plan({}).unblocks.length, '빈 병이 없으면 쉼');
+  const pU = plan({ '빈 병': 20 });
+  ok(pU.lines.some((l) => l.key === 'gather:우유'), '사 왔으면 바로 다시');
+  eq(pU.unblocks, ['gather:우유']);
+  ok(!plan({ '빈 병': 5 }, { 'gather:우유': { ...bk['gather:우유'], had: 5 } }).unblocks.length, '막힐 때 개수 그대로면(이름이 틀렸을 수 있음) 안 풂');
 }
 
 console.log(`실행기 테스트: 확인 ${n}개 모두 통과`);

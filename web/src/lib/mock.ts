@@ -403,6 +403,25 @@ function devScenario(text: string): boolean {
     case '테스트:정상':
       Object.assign(pc, { lastReport: now, connector: '정상', gameRunning: true });
       return true;
+    case '테스트:야근팝업':
+    case '테스트:재시작': {
+      const lost = text === '테스트:재시작';
+      for (const c of commands) if (c.status === '진행' || c.status === '대기') Object.assign(c, { status: '취소', endedAt: now });
+      Object.assign(pc, { lastReport: now, connector: lost ? '정상' : '팝업', labor: lost ? null : { mode: '야근', state: '팝업', until: null, why: '' } });
+      commands.push({
+        id: 'dev-' + now,
+        text: lost ? '노동' : '야근 걸기',
+        kind: lost ? '노동' : '야근',
+        source: '버튼',
+        status: lost ? '실패' : '진행',
+        result: lost ? '실패: 실행기가 결과를 보내지 못했어요. 다시 지시해 주세요.' : '',
+        progress: '',
+        createdAt: now,
+        startedAt: now,
+        endedAt: lost ? now : null,
+      });
+      return true;
+    }
     default:
       return false;
   }
@@ -423,7 +442,7 @@ function command(req: Req): Res {
     if (waiting) return { ok: true, command: clone(waiting) };
   }
   // 가짜 서버엔 실행기가 없으니 [눌렀어요]는 바로 팝업을 푼다
-  if (kind === '팝업확인') Object.assign(pc, { lastReport: Date.now(), connector: '정상' });
+  if (kind === '팝업확인') Object.assign(pc, { lastReport: Date.now(), connector: '정상', labor: pc.labor ? { ...pc.labor, state: '실행' } : pc.labor });
   const isDev = kind === '팝업확인' || devScenario(text);
   const cmd: Command = {
     id,

@@ -87,11 +87,14 @@ function Shell({
 /** 알림 배너: 한 번에 가장 중요한 하나 (우선순위는 lib/status.ts pickBanner) */
 export function AlertBanner({
   kind,
+  night = false,
   onRemote,
   onPopupDone,
   onDismissDone,
 }: {
   kind: BannerKind | null;
+  /** 야근을 거는 중(팝업 안내 글을 야근에 맞춤) */
+  night?: boolean;
   onRemote: () => void;
   onPopupDone: () => void;
   onDismissDone: () => void;
@@ -124,7 +127,7 @@ export function AlertBanner({
           tone="amber"
           icon={<AlertTriangle className={`${iconCls} text-[#F59E0B]`} />}
           title="감독관 등장: 팝업 확인 필요"
-          desc="게임 화면의 확인 팝업을 누른 뒤 [눌렀어요]를 눌러 주세요. 노동은 기다렸다가 이어서 해요."
+          desc={`게임 화면의 확인 팝업을 누른 뒤 [눌렀어요]를 눌러 주세요. ${night ? '그러면 야근을 이어서 걸어요.' : '노동은 기다렸다가 이어서 해요.'}`}
         >
           <PopupButtons onRemote={onRemote} onPopupDone={onPopupDone} />
         </Shell>

@@ -65,10 +65,11 @@ const CONNECTOR_TOAST = {
   끊김: ['커넥터 끊김', '게임이 켜져 있는지, [환경설정 > 게임]의 AI 커넥터가 켜져 있는지 확인해 주세요.'],
 };
 
-/** 연결 상태가 바뀔 때 알림 { title, body, key } (알릴 게 없으면 null) */
-export function toastForConnector(prev, next) {
+/** 연결 상태가 바뀔 때 알림 { title, body, key } (알릴 게 없으면 null). night: 야근을 거는 중 */
+export function toastForConnector(prev, next, night = false) {
   if (prev === next || !CONNECTOR_TOAST[next]) return null;
-  const [title, body] = CONNECTOR_TOAST[next];
+  const [title, text] = CONNECTOR_TOAST[next];
+  const body = night ? text.replace('노동은 기다렸다가 이어서 해요.', '그러면 야근을 이어서 걸어요.') : text;
   return { title, body, key: 'conn-' + next, repeatMs: 10 * 60_000 }; // 상태가 바뀔 때만 오므로 짧게
 }
 

@@ -111,7 +111,7 @@ export interface LiveLine {
  * - 실행 중: 초록 '지금: ○○ → 다음: ○○' (점호·수거 등 다른 지시를 하는 중이면 그 지시)
  * - 쉬는 중(다음 시설 방문·팝업 대기 등): 회색 '쉬는 중 · 이유'
  * - 대기 중(실행기가 아직 안 가져간 지시만 있음): 주황 '○○ 대기 중 · PC가 가져가면 시작해요'
- * - 꺼짐: 회색 '노동 꺼짐'
+ * - 꺼짐: 회색 '노동 꺼짐' (실행기를 다시 켜서 끊긴 거면 주황 '실행기를 다시 켰어요 — [노동]을 눌러 주세요')
  */
 export function liveLine(d: Dashboard, now: number): LiveLine {
   const pc = d.pc;
@@ -131,6 +131,7 @@ export function liveLine(d: Dashboard, now: number): LiveLine {
     const ls = pc.labor ?? null;
     // 예전 실행기는 노동 상태를 안 보냄: 진행도 글자로 짐작
     const state = ls ? ls.state : /^팝업 대기/.test(pc.progress) ? '팝업' : /^쉬는 중/.test(pc.progress) ? '쉼' : '실행';
+    if (state === '팝업' && laborCmd.kind === '야근') return line('야근이 팝업에 막혔어요 · 게임에서 팝업 누르고 [눌렀어요] → 야근을 이어서 걸어요', 'amber');
     if (state === '팝업') return line('쉬는 중 · 팝업 때문에 멈춤 · 게임에서 팝업 누르고 [눌렀어요]', 'gray');
     if (state === '쉼') {
       const why = ls ? ls.why || (ls.until ? `${kstHHMM(ls.until)}까지` : '') : pc.progress.replace(/^쉬는 중\s*/, '');
@@ -143,7 +144,35 @@ export function liveLine(d: Dashboard, now: number): LiveLine {
   }
   if (waiting.length) return line(`${cmdLabel(waiting[0])} 대기 중 · PC가 가져가면 시작해요`, 'amber');
   if (laborCmd) return line('노동 멈춤 · 실행기 응답 없음', 'gray');
+  const lost = absent ? null : laborLost(d, now);
+  if (lost) return line(`실행기를 다시 켰어요 — [${LABOR_BTN[lost] ?? '노동'}]을 눌러 주세요`, 'amber');
   return line('노동 꺼짐', 'gray');
+}
+
+/** 노동 지시마다 다시 누를 버튼 이름 */
+const LABOR_BTN: Partial<Record<CmdKind, string>> = { 노동: '노동', 준비: '교환', 야근: '야근' };
+/** 실행기를 다시 켜면 서버가 하던 지시를 이 결과로 닫는다(apps-script/Runner.js runnerSync_) */
+const LOST_RE = /실행기가 결과를 보내지 못했어요/;
+/** 이만큼 지나면 '다시 켰어요' 안내를 그만 보임 */
+const LOST_MS = 12 * 60 * 60_000;
+
+/**
+ * 실행기를 다시 켜서 끊긴 노동(노동·교환 준비·야근)의 종류. 그 뒤에 노동을 다시 눌렀거나 퇴근했으면 null.
+ * 실행기를 다시 켜면 노동은 꺼진 채라 [눌렀어요]만으로는 이어지지 않는다.
+ */
+export function laborLost(d: Dashboard, now: number): CmdKind | null {
+  let last: Command | null = null;
+  for (const c of d.commands) {
+    if (c.status === '취소' || (c.kind !== '퇴근' && !LABOR_KINDS.includes(c.kind))) continue;
+    if (!last || c.createdAt >= last.createdAt) last = c;
+  }
+  if (!last || last.kind === '퇴근' || last.status !== '실패' || !LOST_RE.test(last.result)) return null;
+  return now - (last.endedAt ?? last.createdAt) < LOST_MS ? last.kind : null;
+}
+
+/** 야근을 거는 중(팝업 안내 글을 야근에 맞추려고) */
+export function nightOnOf(d: Dashboard): boolean {
+  return d.commands.some((c) => c.kind === '야근' && c.status === '진행');
 }
 
 /** 끝난 지시 결과를 보여 주는 시간 */

@@ -71,6 +71,24 @@ export function isPopup(v) {
   const s = typeof v === 'string' ? v : JSON.stringify(v ?? '');
   return /continuous_run_limit/.test(s) || /"(?:status|error)"\s*:\s*"blocked"/.test(s);
 }
+/** 막힘 답의 종류(kind): continuous_run_limit(감독관 1시간 팝업)·loading(로딩 화면)·unknown_modal(다른 창) 등. 막힘이 아니면 '' */
+export function popupKind(v) {
+  if (!isPopup(v)) return '';
+  const s = typeof v === 'string' ? v : JSON.stringify(v ?? '');
+  if (/continuous_run_limit/.test(s)) return 'continuous_run_limit';
+  const m = /"kind"\s*:\s*"([A-Za-z0-9_]+)"/.exec(s);
+  return m ? m[1] : 'blocked';
+}
+/**
+ * 화면이 잠깐 가려진 것(로딩 화면·다른 창)만으로 막혔으면 그 종류, 감독관 팝업이 하나라도 있거나 안 막혔으면 ''.
+ * 이때는 팝업 대기로 가지 않고 조금 뒤 다시 해 본다(12-19 야근이 loading·unknown_modal에 막혀 끝난 일, 36번)
+ */
+export function screenBlock(calls) {
+  const kinds = (calls || []).filter((c) => c && !c.denied).map((c) => popupKind(c.stdout)).filter(Boolean);
+  return kinds.length && kinds.every((k) => k === 'loading' || k === 'unknown_modal') ? kinds[0] : '';
+}
+/** 화면이 가려졌을 때 다시 해 보는 간격(ms). 다 쓰면 팝업 대기로 넘어감 */
+export const SCREEN_RETRY_MS = [20_000, 20_000, 40_000, 60_000, 60_000, 120_000];
 
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 

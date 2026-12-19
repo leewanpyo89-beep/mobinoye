@@ -716,13 +716,34 @@ function lookups(read, recipes, gatherable, shop = null) {
 
 export const BUY_MAX = 20;
 
+/** 채집할 때 1번에 1개씩 드는 소모품(37번). 게임 답에 이름이 나오면 배운 이름(state.consumables)이 먼저 */
+export const GATHER_CONSUMABLE = { 우유: '빈 병', '물이 든 병': '빈 병' };
+export const CONSUMABLE_REASON = '소모품 없음';
+/** 그 채집물에 드는 소모품 이름(모르면 ''). learned: { 채집물: { name } } */
+export function consumableOf(item, learned = null) {
+  const l = learned && Object.prototype.hasOwnProperty.call(learned, item) ? learned[item] : null;
+  if (l && l.name) return l.name;
+  return Object.prototype.hasOwnProperty.call(GATHER_CONSUMABLE, item) ? GATHER_CONSUMABLE[item] : '';
+}
+/** 소모품 없음 답(message)에서 소모품 이름 찾기: 따옴표·괄호 안의 한글 이름 중 그 채집물이 아닌 것. 없으면 '' */
+export function consumableFromMessage(message, item) {
+  const s = String(message || '');
+  for (const m of s.matchAll(/['"‘“「\[(]([^'"’”」\])]{1,30})['"’”」\])]/g)) {
+    const n = m[1].trim();
+    if (/[가-힣]/.test(n) && nameKey(n) !== nameKey(item)) return n;
+  }
+  return '';
+}
+
 /**
  * 사다 주세요: 이번 주 남은 교환에 필요한데 채집·가공·제작으로 못 구하는 재료(제작표 '직접', 요리가 아닌 것).
  * week: 서버 prep.week [{ name, need }](일일 교환은 남은 날 수만큼) → [{ name, need, bag, buy, for: [교환 물품] }]
  * 위에서부터 '필요 − 가방'으로 내려가며 세고(같은 재료는 합침), 직접 구할 재료는 가방에 있어도 총 필요 수로 센다
  * (살 개수 = 필요 − 가방, 0이면 자동 체크).
+ * 채집에 드는 소모품(빈 병 등, consumables: 배운 이름)도 센다: 캐야 하는 개수만큼. 교환·레벨업 재료에 목표(laborTargets) 사슬까지
+ * (목표의 '직접' 재료는 여기에 안 올림). stuck: 소모품이 없어 지금 막힌 채집 [{ name, qty, why }] (다른 데서 안 셌을 때만 더함)
  */
-export function buyList({ read, settings = {}, week = [], gatherable = null, shop = null }) {
+export function buyList({ read, settings = {}, week = [], gatherable = null, shop = null, consumables = null, stuck = [] }) {
   const recipes = recipeMap(settings);
   const { bag, alterOf, craftBy, howOf, know, incoming } = lookups(read, recipes, gatherable, shop);
   const cats = read.cats || {};
@@ -751,9 +772,11 @@ export function buyList({ read, settings = {}, week = [], gatherable = null, sho
   // name이 q개 필요: 직접 구할 재료면 총량을 세고, 아니면 가방에서 빼고 모자란 만큼 만드는 재료로 내려간다.
   // top: 어디에 쓰는지(교환 물품 바로 아래 단계의 이름, 교환 물품을 그대로 사는 거면 '교환', 레벨업이면 '중갑 제작 레벨업')
   // 캘 수도 만들 수도 없는지는 제작표의 '직접'으로만 본다(레벨업 재료도 처음 보면 실행기가 찾아봐서 제작표에 넣음)
+  let goalOnly = false; // 목표 사슬을 세는 중: 소모품만 올림
+  const counted = new Set(); // 소모품을 센 채집물
   const need = (name, q, top, depth) => {
     if (q <= 0 || depth > MAX_DEPTH) return;
-    if (direct(name)) return add(name, q, depth === 0 ? '교환' : top);
+    if (direct(name)) return goalOnly ? undefined : add(name, q, depth === 0 ? '교환' : top);
     const short = take(name, q);
     if (short <= 0) return;
     const how = howOf(name);
@@ -774,7 +797,14 @@ export function buyList({ read, settings = {}, week = [], gatherable = null, sho
         : mergeInputs(k.inputs, a && !a.ok ? (a.missing || []).map((m) => ({ name: m.name, qty: m.req })) : []);
       for (const i of inputs) need(i.name, i.qty * works, top, depth + 1);
     }
-    // 채집·낚시는 직접 캐니 사다 주세요가 아님
+    // 채집·낚시는 직접 캐니 사다 주세요가 아님. 다만 채집에 드는 소모품(빈 병)은 캘 개수만큼 사야 함
+    else if (how === '채집') {
+      const c = consumableOf(name, consumables);
+      if (c) {
+        add(c, short, depth === 0 ? '교환' : top);
+        counted.add(nameKey(name));
+      }
+    }
   };
   for (const r of week || []) if (r && typeof r.name === 'string' && r.need > 0) need(r.name, r.need, r.name, 0);
   // 레벨업 재료(교환 다음): 먼저 할 스킬 전부 + 그다음 스킬 2개의 레벨업 한 번 분량(표의 횟수).
@@ -800,6 +830,20 @@ export function buyList({ read, settings = {}, week = [], gatherable = null, sho
       const inputs = live ? live.inputs : row && Array.isArray(row.inputs) ? row.inputs : [];
       for (const i of inputs) need(i.name, i.qty * (e.count || 1), top, 1);
     }
+  }
+  // 목표(계속 만들 것): 유지 수까지 모자란 만큼의 사슬. 맨 위가 레벨로 막혔으면 재료 1번 몫만(계획과 같게)
+  goalOnly = true;
+  for (const t of targetsOf(settings)) {
+    const row = recipes.get(t.name);
+    const live = craftBy(t.name, row && row.variant != null ? row.variant : null);
+    if (bag(t.name) < t.keep && live && !live.ok && live.reason && live.reason !== 'not_enough_ingredient') {
+      for (const i of live.inputs) need(i.name, i.qty, t.name, 1);
+    } else need(t.name, t.keep, t.name, 0);
+  }
+  goalOnly = false;
+  for (const s of stuck || []) {
+    const c = s && s.qty > 0 ? consumableOf(s.name, consumables) : '';
+    if (c && !counted.has(nameKey(s.name))) add(c, s.qty, s.why || s.name);
   }
   return [...out.values()].slice(0, BUY_MAX).map((x) => {
     const b = bag(x.name);
@@ -1008,10 +1052,19 @@ export function buildPlan({ read, settings = {}, need = [], week = null, mode = 
     if (tableFood && !foods.some((x) => x.name === tableFood)) foods.push({ name: tableFood, short: 0, table: true });
     return foods;
   };
-  const isBlocked = (key) => blocked[key] && blocked[key].until > now;
+  const unblocks = new Set();
+  const isBlocked = (key) => {
+    const b = blocked[key];
+    if (!b || !(b.until > now)) return false;
+    // 소모품 없음(37번): 막힐 때보다 그 소모품이 가방에 늘었으면(사 왔으면) 바로 다시
+    if (b.use && bag(b.use) > (b.had || 0)) {
+      unblocks.add(key);
+      return false;
+    }
+    return true;
+  };
   // 같은 이름 가공을 이름으로 넣었더니 시설 레벨 부족 레시피가 들어가 '커넥터로 못 넣음'으로 막은 것(blocked[…].same):
   // 목록에서 그 이름의 시설 레벨 부족이 사라지면(시설 레벨업 등) 06:00까지 기다리지 않고 바로 다시(unblocks → 실행기가 풂)
-  const unblocks = new Set();
   const alterBlocked = (n) => {
     const key = 'alter:' + n;
     if (!isBlocked(key)) return false;

@@ -21,7 +21,7 @@ import { ApiError, pairClaim } from './lib/api';
 import { now as clockNow } from './lib/clock';
 import { isValidApiUrl, readPairHash } from './lib/connect';
 import { kstHHMM } from './lib/period';
-import { currentDayKey, pickBanner } from './lib/status';
+import { currentDayKey, nightOnOf, pickBanner } from './lib/status';
 import {
   clearAll,
   getStr,
@@ -345,7 +345,10 @@ function MainApp({
               <AlertBanner
                 kind={banner}
                 onRemote={() => open('remote')}
-                onPopupDone={() => command('팝업확인', '팝업확인', '버튼', '[눌렀어요]를 보냈어요. PC가 받으면 노동을 이어가요.')}
+                night={nightOnOf(data)}
+                onPopupDone={() =>
+                  command('팝업확인', '팝업확인', '버튼', `[눌렀어요]를 보냈어요. PC가 받으면 ${nightOnOf(data) ? '야근을 이어서 걸어요' : '하던 노동을 이어가요'}.`)
+                }
                 onDismissDone={() => {
                   const key = currentDayKey(data, clockNow());
                   setStr(KEYS.doneDismissed, key);

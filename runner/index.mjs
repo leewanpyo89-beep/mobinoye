@@ -23,7 +23,7 @@ import { makeApi } from './lib/api.mjs';
 import { startClaude, warmDown, warmUp } from './lib/claude.mjs';
 import { exactPrompt, exactSpec, sizeClass } from './lib/bundle.mjs';
 import { showToast, toastDue, toastForAlterBlock, toastForBag, toastForConnector, toastForFall, toastForResult, toastForTool } from './lib/toast.mjs';
-import { buildRollCall, isPopup, prepNames, rollCallCommands } from './lib/rollcall.mjs';
+import { SCREEN_RETRY_MS, buildRollCall, isPopup, popupKind, prepNames, rollCallCommands, screenBlock } from './lib/rollcall.mjs';
 import {
   EXECUTE_RE, POLICY, STOP_COMMANDS, collectPrompt, connectorFromCalls, freePrompt, gatherPrompt,
   parseSnapshot, preparedText, rulesSystem, snapshotCommands, summaryOf, tagLines,
@@ -34,6 +34,7 @@ import {
   actionCleared, gainedOf, messageOf, usageOf, toolNameOf, stoppedBy, gatherDueAt, learnGatherRate, NIGHT_WAKE, blockFor, withBagReads,
   ACTIVITY_CMD, activityStoppable, stopOutcome, fallBlock, STEP, restReason, rawOf, fishWaitUntil,
   stopAgain, fishingAfter, targetsOf, STOP_RETRY_MS, SCRAP_NAME, SCRAP_LOW,
+  CONSUMABLE_REASON, consumableFromMessage, consumableOf, nextKstAt,
 } from './lib/plan.mjs';
 import { nightLeft, workChange } from './lib/work.mjs';
 import { cleanShop, emptyShop, fillShop, learnDiff, learnFull, learnRead, markLevelFacs, nameAlter, shopFromRows, shopRows } from './lib/workshop.mjs';
@@ -84,6 +85,7 @@ const state = {
   buy: null, // 사다 주세요 [{ name, need, bag, buy, for }] (null이면 아직 안 셈 → 서버 값 그대로)
   buyShort: {}, // 사다 주세요: 이름 → 마지막으로 모자랐던 시각(가방에 들어와도 하루 동안 자동 체크로 남김)
   falls: {}, // 채집 중 넘어짐(25번): 채집물 → { day: 그날이 끝나는 06:00, n }
+  consumables: null, // 채집에 드는 소모품(37번): 채집물 → { name, msg(게임 답), at }
   fallBuy: {}, // 넘어져서 다음 06:00까지 쉬는 교환·미션 채집물: 이름 → { until, need, bag, for }
   blocked: {}, // 막힌 일: 키 → { until, name, reason } (몇 시간 쉬고 다시)
   gatherList: null, // 채집 목록 { at, items }
@@ -127,6 +129,11 @@ function loadState() {
   if (state.blocked && typeof state.blocked === 'object') {
     for (const k of Object.keys(state.blocked)) if (k.startsWith('collect:') || k === 'alter:은합금괴') delete state.blocked[k];
   }
+  if (!state.consumables || typeof state.consumables !== 'object') {
+    // 처음 한 번: 예전에 '소모품 없음'으로 막힌 채집을 풀어 다시 해 보고, 게임 답에서 소모품 이름을 배운다(37번)
+    state.consumables = {};
+    for (const [k, b] of Object.entries(state.blocked || {})) if (b && b.reason === CONSUMABLE_REASON && !b.use) delete state.blocked[k];
+  }
   delete state.defaultsSaved;
   state.shop = cleanShop(state.shop);
   if (!state.shopDirty || typeof state.shopDirty !== 'object') state.shopDirty = {};
@@ -167,7 +174,7 @@ function setConnector(c, calls = []) {
     popupCleared('행동 명령이 성공했어요', calls.slice(i));
     return;
   }
-  notify(toastForConnector(state.connector, c));
+  notify(toastForConnector(state.connector, c, !!labor && labor.mode === '야근'));
   state.connector = c;
   state.connectorAt = Date.now();
   saveState();
@@ -180,6 +187,7 @@ function popupCleared(why, callsAfter = []) {
   state.connectorAt = Date.now();
   saveState();
   log('팝업 풀림: ' + why);
+  if (labor) labor.nightWait = false;
   if (labor && labor.popupRetryAt) {
     labor.popupRetryAt = 0;
     live.progress = '';
@@ -904,7 +912,11 @@ function toolsFromList(list) {
 function updateBuy(read, settings) {
   const week = prepWeek();
   if (!week || !read || !read.ok) return;
-  setBuy(buyList({ read, settings, week, gatherable: read.gather || (state.gatherList && state.gatherList.items) || null, shop: state.shop }));
+  const stuck = Object.values(state.blocked || {}).filter((b) => b && b.use && b.until > Date.now()).map((b) => ({ name: b.name, qty: b.qty || 0, why: b.why || '' }));
+  setBuy(buyList({
+    read, settings, week, gatherable: read.gather || (state.gatherList && state.gatherList.items) || null, shop: state.shop,
+    consumables: state.consumables, stuck,
+  }));
 }
 
 function prepNeed() {
@@ -939,7 +951,7 @@ const POPUP_WAIT_TEXT = '팝업 대기: 게임에서 팝업을 누르고 앱에�
 function laborHold() {
   if (!labor) return null;
   const now = Date.now();
-  if (state.connector === '팝업' && labor.popupRetryAt && now < labor.popupRetryAt) return POPUP_WAIT_TEXT;
+  if (state.connector === '팝업' && labor.popupRetryAt && now < labor.popupRetryAt) return labor.mode === '야근' ? NIGHT_POPUP_TEXT : POPUP_WAIT_TEXT;
   if (labor.restUntil && now < labor.restUntil) return labor.restText;
   if (labor.waitUntil && now < labor.waitUntil) return `${labor.fishing ? labor.fishing + ' 낚시 ' : ''}기다리는 중(${Math.ceil((labor.waitUntil - now) / MIN)}분)`;
   return null;
@@ -976,9 +988,44 @@ function restLabor(cmdId, why, ms = 0, show = '') {
  * 팝업에 막힘: 노동을 끝내지 않고 '팝업 대기'로 멈춘다(알림은 연결 상태가 팝업으로 바뀔 때).
  * POPUP_RETRY_MS마다 묶음을 다시 해 봐서 행동 명령이 성공하면 이어가고, 앱의 [눌렀어요]면 바로 이어간다.
  */
+/**
+ * 로딩 화면·다른 창에 가려 행동 명령이 막힘(36번): 게임을 누르지 않고 SCREEN_RETRY_MS 간격으로 다시 해 본다.
+ * 다 해 봐도 막히면 다음 묶음에서 팝업 대기로 넘어간다(알림·앱 배너).
+ */
+function screenWait(cmdId, kind) {
+  const t = labor.screenTries || 0;
+  labor.screenTries = t + 1;
+  if (labor.mode === '야근') labor.nightFrom = labor.batch;
+  const what = kind === 'loading' ? '게임 로딩 화면' : '게임에 다른 창이 떠 있음';
+  restLabor(cmdId, `${what} ${t + 1}번째`, SCREEN_RETRY_MS[t], `${what}(${t + 1}번째) · 곧 다시 해요`);
+}
+
+const NIGHT_POPUP_TEXT = POPUP_WAIT_TEXT + '(야근을 이어서 걸어요)';
+
+/**
+ * 야근 중 팝업(36번): 끝내지 않고 기다렸다가 앱의 [눌렀어요](팝업 풀림)면 야근을 이어서 건다. 노동과 달리 10분마다 다시 해 보지 않는다
+ * (사용자가 그사이 켜 둔 낚시를 이동으로 끊지 않게). 기상 시각까지 안 풀리면 '실패'로 끝낸다(endNightPopup).
+ */
+function nightPopupWait(cmdId, plan) {
+  const put = Object.entries(labor.nightPut || {}).map(([n, k]) => `${n} ${k}건`);
+  labor.nightLeft = plan ? nightLeft(plan, labor.batchPut || {}) : labor.nightLeft || null;
+  labor.nightWait = true;
+  labor.nightFrom = labor.batch;
+  labor.screenTries = 0;
+  labor.nextRead = null;
+  labor.popupRetryAt = labor.nightEnd || nextKstAt(Date.now(), NIGHT_WAKE);
+  live.currentCmdId = '';
+  live.planNow = '';
+  live.planNext = '';
+  live.progress = NIGHT_POPUP_TEXT;
+  sendProgress(cmdId, NIGHT_POPUP_TEXT);
+  log(`야근 팝업 대기: 앱에서 [눌렀어요]를 누르면 야근을 이어서 걸어요(기상 ${hhmm(labor.popupRetryAt)}까지 기다림) · 넣은 것 ${put.join(', ') || '없음'} · 못 채운 시설: ${labor.nightLeft ? labor.nightLeft.join(', ') || '없음' : '계획 전에 막혀서 모름'}`);
+}
+
 function popupWait(cmdId) {
   const first = !labor.popupRetryAt;
   labor.popupRetryAt = Date.now() + POPUP_RETRY_MS;
+  labor.screenTries = 0; // 팝업이 풀린 뒤 화면이 또 가려지면 다시 처음부터 세어 봄
   live.currentCmdId = '';
   live.planNow = '';
   live.planNext = '';
@@ -1149,7 +1196,7 @@ function makePlan(read, settings, need, mode) {
     const b = state.blocked[key];
     if (!b) continue;
     delete state.blocked[key];
-    log(`  ${b.name}: 목록에서 시설 레벨 부족이 사라져서 바로 다시 해 봐요`);
+    log(b.use ? `  ${b.name}: ${b.use}이(가) 가방에 생겨서 바로 다시 해요` : `  ${b.name}: 목록에서 시설 레벨 부족이 사라져서 바로 다시 해 봐요`);
   }
   for (const item of plan.tools || []) needTool(item, '채집 목록에서 도구 없음·고장');
   if (plan.bagFull != null) notify(toastForBag(plan.bagFull));
@@ -1197,6 +1244,8 @@ async function doPlanPreview(cmd, settings, gameRunning) {
 async function laborBatch(settings, gameRunning) {
   const pre = preflight(gameRunning);
   if (pre) return endLabor('실패', pre);
+  // 야근인데 기상 시각이 지남(팝업을 안 눌러 기다리다 아침이 됨 등): 낮에 긴 가공을 넣지 않게 끝냄
+  if (labor.mode === '야근' && labor.nightEnd && Date.now() >= labor.nightEnd) return labor.nightWait ? endNightPopup() : endNight(null);
   // 팝업이면 이번 묶음이 '다시 해 보기': 첫 행동 명령이 성공하면 풀림, 또 막히면 다시 팝업 대기
   if (state.connector === '로그아웃') return endLabor('실패', '실패: 로그아웃: 원격 화면에서 로그인 필요');
   const cmdId = labor.cmd.id;
@@ -1210,7 +1259,7 @@ async function laborBatch(settings, gameRunning) {
     read = await readGame(settings, need, cmdId, mode);
   }
   if (!labor || labor.stop) return; // 그사이 퇴근
-  if (read.stop && state.connector === '팝업') return mode === '야근' ? endNightPopup(null) : popupWait(cmdId);
+  if (read.stop && state.connector === '팝업') return mode === '야근' ? nightPopupWait(cmdId, null) : popupWait(cmdId);
   // Claude가 커넥터를 못 부름: 로그인 문제가 아니면 연달아 NO_CALL_MAX번까지는 쉬었다가 다시
   if (read.stop && read.noCalls && !/로그인/.test(read.stop) && ++labor.noCalls < NO_CALL_MAX) return restLabor(cmdId, read.stop, RETRY_REST_MS);
   if (read.stop) return endLabor('실패', '실패: ' + read.stop);
@@ -1378,7 +1427,7 @@ async function laborBatch(settings, gameRunning) {
         const ln = run.find((l) => l.cmd === call.command);
         const sec = Number.isFinite(call.startedAt) && Number.isFinite(call.endedAt) ? Math.round((call.endedAt - call.startedAt) / 1000) : null;
         const sent = ln ? cutStopAt.get(ln.key) : null;
-        log(`  팝업 기록(28번): ${ln ? ln.text : '(줄 모름)'} 호출 ${sec ?? '?'}초${sent ? `, 멈춤 보낸 뒤 ${Math.round((call.endedAt - sent) / 1000)}초` : ''}에 팝업 답 · ${rawOf(call)}`);
+        log(`  팝업 기록(28번): ${ln ? ln.text : '(줄 모름)'} 호출 ${sec ?? '?'}초${sent ? `, 멈춤 보낸 뒤 ${Math.round((call.endedAt - sent) / 1000)}초` : ''}에 팝업 답(${popupKind(call.stdout)}) · ${rawOf(call)}`);
       }
       if (c.outcome === 'stop' && !stopWhy) {
         stopWhy = c.reason;
@@ -1398,7 +1447,9 @@ async function laborBatch(settings, gameRunning) {
   live.planNext = rest[0] ? rest[0].text : '';
   if (!labor) return recordChange(cmdId, mode, batchAt, r, run, read, null, missionsOf(read)); // 그사이 끝남(퇴근): 한 만큼은 남김
   const conn = connectorFromCalls(r.calls, gameRunning !== false);
-  setConnector(conn.connector, r.calls);
+  // 로딩 화면·다른 창에 가려 막힘(36번): 감독관 팝업이 아니니 팝업 대기로 가지 않고 조금 뒤 다시(SCREEN_RETRY_MS를 다 쓰면 팝업 대기)
+  const screen = state.connector !== '팝업' && (labor.screenTries || 0) < SCREEN_RETRY_MS.length ? screenBlock(r.calls) : '';
+  setConnector(screen ? null : conn.connector, r.calls);
 
   // 줄마다 결과: 성공 / 넘김 / 막힘(몇 시간 쉼) / 멈춤
   const hours = (settings.laborBlockHours || 3) * 60 * MIN;
@@ -1412,6 +1463,7 @@ async function laborBatch(settings, gameRunning) {
   const matched = matchCalls(run, r.calls);
   const lineCalls = new Set(matched.map((m) => m.call).filter(Boolean)); // 줄로 쓴 호출(다음 묶음 읽기에서 뺌)
   const results = []; // 줄마다 결과(자동 낚시 기억, 35번)
+  const usedUp = []; // 소모품이 떨어져 막은 채집 줄(37번)
   for (const { line, call, tries } of matched) {
     if (!call || line.kind === 'read') continue;
     const c = classifyCall(call);
@@ -1542,6 +1594,24 @@ async function laborBatch(settings, gameRunning) {
       }
       const now = Date.now();
       const b = blockFor(line, c.code, { now, hours });
+      if (c.code === 'required_consumable_missing' && line.kind === 'gather') {
+        // 채집에 드는 소모품(빈 병 등)이 떨어짐(37번): 이름을 배우고 사다 주세요에 올림. 떨어지기 전에 캔 것은 한 일로 셈.
+        // 가방에 그 소모품이 생기면 계획이 바로 풂
+        const got = gainedOf(call);
+        if (got > 0) {
+          done.push(`${line.text}(${got}개)`);
+          gathered.push(line.name);
+        }
+        const m = messageOf(call);
+        const found = consumableFromMessage(m, line.name);
+        if (found || m) state.consumables[line.name] = { name: found || (state.consumables[line.name] || {}).name || '', msg: String(m).slice(0, 160), at: now };
+        const use = consumableOf(line.name, state.consumables);
+        log(`  ${line.text}: 소모품 없음(${use || '이름 모름'}${found ? ', 게임 답에서 확인' : use ? ', 표에서' : ''})${got ? ` · ${got}개 캔 뒤` : ''} · 게임 답: ${m || '(글 없음)'}`);
+        const qty = Math.max(1, (line.short || line.target || 0) - (got || 0));
+        block(line.key, line.name, b.reason, b.until - now, use ? { use, had: 0, qty, why: line.why || '' } : {});
+        if (use) usedUp.push(line.key);
+        continue;
+      }
       block(line.key, line.name || line.text, b.reason, b.until - now, b.same ? { same: b.same } : {});
       if (b.same) {
         // 같은 이름 가공: 이름으로 넣었더니 시설 레벨 부족 레시피가 들어감 → 공방표에 남김(레시피를 고를 방법이 없음)
@@ -1621,6 +1691,11 @@ async function laborBatch(settings, gameRunning) {
       }
     }
   }
+  // 소모품 없음으로 막은 채집: 지금 가방 개수를 기준으로 남김(그보다 늘면 다음 계획이 풂). 사다 주세요는 다음 묶음 계획 때 다시 셈
+  if (usedUp.length && nr.ok) {
+    for (const key of usedUp) if (state.blocked[key]) state.blocked[key].had = Math.max(0, Number((nr.bag || {})[state.blocked[key].use]) || 0);
+    saveState();
+  }
   // 작업분(명령이 바꾼 양) + 묶음 끝 재료·미션으로 바로 판정(가공 재료 확인으로 새로 배운 재료까지 넣어서 셈)
   const after = nr.ok ? snapshotOf(nr, workNames(settings, need)) : null;
   recordChange(cmdId, mode, batchAt, r, run, { ...read, craft: { ...read.craft, ...(nr.craft || {}) } }, after, missionsOf(nr) || missionsOf(read));
@@ -1636,10 +1711,13 @@ async function laborBatch(settings, gameRunning) {
   labor.history.push(`묶음 ${n}: ${done.join(', ') || '한 일 없음'}`);
   log(`  묶음 ${n} 결과: ${done.join(', ') || '한 일 없음'}`);
 
+  // 화면이 가려져 막힘: 팝업 대기로 가지 않고 잠깐 뒤 다시(야근은 묶음 수에 안 셈)
+  if (!labor.stop && screen) return screenWait(cmdId, screen);
   // 팝업: 이번에 막혔거나 아직 안 풀림(다른 이유로 멈춘 건 그 이유로 끝냄) → 끝내지 않고 팝업 대기
   if (!labor.stop && (conn.connector === '팝업' || (state.connector === '팝업' && !stopWhy))) {
-    return night ? endNightPopup(plan) : popupWait(cmdId);
+    return night ? nightPopupWait(cmdId, plan) : popupWait(cmdId);
   }
+  labor.screenTries = 0;
   if (conn.fail && conn.connector !== '팝업') return endLabor('실패', conn.fail);
   if (labor.stop) return; // 퇴근이 끝낸다
   if (r.isError && usageLimited(r)) return endLabor('실패', '멈춤: Claude 사용량 한도');
@@ -1653,7 +1731,7 @@ async function laborBatch(settings, gameRunning) {
   }
   labor.noCalls = 0;
   // 야근: 한 일이 없거나 묶음을 NIGHT_BATCH_MAX번 했으면 끝(남은 확인용 가공은 다음 묶음에서)
-  if (night && (!done.length || labor.batch >= NIGHT_BATCH_MAX)) return endNight(plan);
+  if (night && (!done.length || labor.batch - (labor.nightFrom || 0) >= NIGHT_BATCH_MAX)) return endNight(plan);
   if (done.length || again) {
     labor.idle = 0;
     labor.idleLines = {};
@@ -1697,17 +1775,14 @@ async function endNight(plan) {
     : `완료: 야근으로 넣을 긴 가공이 없어요(기상 ${wake}까지)${why}`);
 }
 
-/**
- * 야근 중 팝업: 노동처럼 10분마다 다시 해 보지 않고 바로 끝낸다(사용자가 그사이 켜 둔 낚시를 이동으로 끊지 않게).
- * 앱에 '팝업 때문에 야근이 멈췄어요 · 팝업 누르고 [야근] 다시'를 띄우고, 넣은 것과 못 채운 시설을 결과·실행기 기록에 남긴다(다음 날 점검용).
- */
-async function endNightPopup(plan) {
+/** 야근이 팝업에 막힌 채 기상 시각이 됨: 넣은 것과 못 채운 시설을 결과·실행기 기록에 남기고 끝냄(다음 날 점검용) */
+async function endNightPopup() {
   const put = Object.entries(labor.nightPut || {}).map(([n, k]) => `${n} ${k}건`);
-  const left = nightLeft(plan, labor.batchPut || {});
-  log(`야근 멈춤(팝업): 넣은 것 ${put.join(', ') || '없음'} · 못 채운 시설: ${plan ? left.join(', ') || '없음' : '계획 전에 막혀서 모름'}`);
+  const left = labor.nightLeft;
+  log(`야근 멈춤(팝업): 기상 ${hhmm(labor.nightEnd)}까지 [눌렀어요]가 없었어요 · 넣은 것 ${put.join(', ') || '없음'} · 못 채운 시설: ${left ? left.join(', ') || '없음' : '계획 전에 막혀서 모름'}`);
   live.currentCmdId = '';
-  const tail = [`넣은 것: ${put.join(', ') || '없음'}`, left.length ? `못 채운 시설: ${left.join(', ')}` : plan ? '' : '못 채운 시설: 계획 전에 막힘'].filter(Boolean);
-  return endLabor('실패', `팝업 때문에 야근이 멈췄어요 · 팝업 누르고 [야근] 다시 · ${tail.join(' · ')}`);
+  const tail = [`넣은 것: ${put.join(', ') || '없음'}`, left && left.length ? `못 채운 시설: ${left.join(', ')}` : left ? '' : '못 채운 시설: 계획 전에 막힘'].filter(Boolean);
+  return endLabor('실패', `팝업 때문에 야근을 못 걸었어요(기상 ${hhmm(labor.nightEnd)}까지 [눌렀어요]가 없었어요) · ${tail.join(' · ')}`);
 }
 
 /**
@@ -1719,8 +1794,9 @@ async function doStop(cmd, settings, gameRunning) {
   const fishing = labor ? labor.fishing : null; // 실행기가 켠 자동 낚시(게임에서 계속 도는 중)
   if (labor) {
     const last = labor.history.length ? labor.history[labor.history.length - 1] : '';
-    await endLabor('완료', '퇴근으로 멈췄어요.' + (last ? ' ' + last : ''), { defer: true });
-    parts.push('노동 멈춤');
+    const nightStuck = labor.mode === '야근' && !!labor.popupRetryAt && state.connector === '팝업';
+    await endLabor('완료', (nightStuck ? '팝업 때문에 야근을 못 건 채 퇴근했어요.' : '퇴근으로 멈췄어요.') + (last ? ' ' + last : ''), { defer: true });
+    parts.push(nightStuck ? '야근은 팝업 때문에 못 걸었어요' : '노동 멈춤');
   }
   const asked = stopAsked;
   stopAsked = null;
@@ -1747,7 +1823,11 @@ async function execute(cmd, settings, memos, gameRunning) {
     live.currentCmdId = '';
     const was = state.connector === '팝업';
     if (was) popupCleared('앱에서 [눌렀어요]');
-    const text = was ? '완료: 팝업을 눌렀다고 표시했어요' + (labor ? ' · 노동을 이어서 해요' : '') : '완료: 팝업 대기 중이 아니었어요';
+    // 화면이 가려져 잠깐 쉬던 중이면 기다리지 않고 바로 다시
+    const screen = !was && !!labor && labor.screenTries > 0 && labor.restUntil > Date.now();
+    if (screen) labor.restUntil = 0;
+    const go = !labor ? ' · 노동은 꺼져 있어요(하려면 [노동]을 눌러 주세요)' : labor.mode === '야근' ? ' · 야근을 이어서 걸어요' : ' · 노동을 이어서 해요';
+    const text = was || screen ? '완료: 팝업을 눌렀다고 표시했어요' + go : '완료: 팝업 대기 중이 아니었어요' + (labor ? '' : go);
     await sendResult(cmd.id, '완료', text, null);
     log('지시 끝: 완료 · ' + text);
     return;
@@ -1766,7 +1846,7 @@ async function execute(cmd, settings, memos, gameRunning) {
       await sendResult(cmd.id, '실패', pre);
       return;
     }
-    labor = newLabor(cmd, '야근', { fishing });
+    labor = newLabor(cmd, '야근', { fishing, nightEnd: nextKstAt(Date.now(), NIGHT_WAKE) });
     log(`야근 걸기: 받기 → 시설마다 기상 ${NIGHT_WAKE}까지 끝나는 긴 가공(채집·제작은 안 함, 밤엔 점호만)`);
     return;
   }
