@@ -32,7 +32,7 @@ function settingDefs_() {
     { key: 'modelCollect', type: 'model', def: 'haiku', max: 64, label: '수거 모델', desc: '실행기 모델: 수거' },
     { key: 'modelLabor', type: 'model', def: 'haiku', max: 64, label: '노동 모델', desc: '실행기 모델: 노동(할 일 목록 실행만)' },
     { key: 'modelChat', type: 'model', def: 'sonnet', max: 64, label: '명령창 모델', desc: '실행기 모델: 명령창' },
-    { key: 'laborPlan', type: 'choice', options: ['아랫단계', '전체'], def: '아랫단계', label: '노동 방식', desc: "노동: '아랫단계'면 목재·금속·옷감·가죽 시설을 첫 단계 가공으로 늘 채우고 남는 시간에만 목표(요리·약품), '전체'면 목표·레벨업·미션·교환 준비·제작까지" },
+    { key: 'laborPlan', type: 'choice', options: ['아랫단계', '전체'], def: '아랫단계', label: '노동 방식', desc: "노동: '아랫단계'면 목재·금속·옷감·가죽 시설을 첫 단계 가공으로 늘 채우고 남는 시간에만 목표(요리·약품), 야근 때만 후반 재료의 긴 가공, '전체'면 목표·레벨업·미션·교환 준비·제작까지" },
     { key: 'homeTasks', type: 'choice', options: ['숨김', '보임'], def: '숨김', label: '첫 화면 할 일 칸', desc: '첫 화면: 일일미션·숙제·교환 할 일 칸 (숨김/보임)' },
     { key: 'homeStore', type: 'choice', options: ['숨김', '보임'], def: '숨김', label: '첫 화면 곳간·공방 칸', desc: '첫 화면: 교환 준비물·사다 주세요·가공 시설 표 칸 (숨김/보임)' },
     { key: 'laborBlockHours', type: 'int', def: 3, min: 1, max: 48, label: '막힌 일 쉬는 시간(시간)', desc: '노동: 레벨·시설·도구·레시피로 막힌 일을 쉬는 시간' },

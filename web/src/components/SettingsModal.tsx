@@ -493,7 +493,7 @@ export function SettingsModal({
               ]}
               value={plan}
               onChange={setPlan}
-              hint="아랫단계: 목재·금속·옷감·가죽 시설을 첫 단계 가공으로 늘 채워요. 더 넣을 게 없는 남는 시간에만 아래 목표를 만들어요. 교환 준비·레벨업은 안 해요. 다음 묶음부터 바뀌어요."
+              hint="아랫단계: 목재·금속·옷감·가죽 시설을 첫 단계 가공으로 늘 채워요. 더 넣을 게 없는 남는 시간에만 아래 목표를 만들어요. 야근 때만 긴 가공을 넣어요. 교환 준비·레벨업은 안 해요. 다음 묶음부터 바뀌어요."
             />
             {plan === '전체' && (
             <p className="text-[12.5px] text-[#5C616B]">
@@ -530,15 +530,23 @@ export function SettingsModal({
               rows={4}
               placeholder={'통나무 20~40\n양털 20'}
             />
+            </>
+            )}
             <ListField
               id="st-llate"
-              label="후반 재료 목표"
-              hint="이름 목표. 오래 걸리거나 여러 단계인 가공품을 미리 만들어 둬요. 교환용 몫은 쓰지 않아요."
+              label={plan === '전체' ? '후반 재료 목표' : '야근 긴 가공 (후반 재료)'}
+              hint={
+                plan === '전체'
+                  ? '이름 목표. 오래 걸리거나 여러 단계인 가공품을 미리 만들어 둬요. 교환용 몫은 쓰지 않아요.'
+                  : '야근 때 이 목록과 그 재료 중에서 긴 가공을 골라 08:00까지 채워요. 안 만들 것은 줄을 지우세요. 개수는 전체 방식에서만 써요. 교환용 몫은 쓰지 않아요.'
+              }
               value={lateText}
               onChange={setLateText}
               rows={4}
               placeholder={'특급 목재 20\n상급 가죽 20'}
             />
+            {plan === '전체' && (
+            <>
             <ListField
               id="st-llvl"
               label="레벨업 표"

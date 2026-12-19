@@ -177,7 +177,7 @@ export function PcPanel({
           <span>교환</span>
         </button>
         )}
-        {/* 야근 걸기: 하던 노동을 멈추고 받기 → 원재료를 캐서 시설 4곳을 가득 채우기(노동 방식이 전체면 기상 08:00까지 끝나는 긴 가공) */}
+        {/* 야근 걸기: 하던 노동을 멈추고 받기 → 재료를 캐서 시설 4곳을 긴 가공으로 08:00까지 채우기(노동 방식이 전체면 기상 08:00까지 끝나는 긴 가공) */}
         <button type="button" onClick={() => onCommand('야근', '야근 걸기')} className={btnCls(nightOn ? 'on' : 'off')} aria-label={nightOn ? '야근 거는 중' : '야근 걸기'} aria-pressed={nightOn} title="야근 걸기">
           <Moon className="w-4 h-4" />
           <span>야근</span>

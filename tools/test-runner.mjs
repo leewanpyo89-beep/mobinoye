@@ -2177,7 +2177,8 @@ eq(isFood('특제 기력 보충 라임 주스', { '특제 기력 보충 라임 �
   eq([cnt(n1, 'alter'), Object.keys(cnt(n1, 'gather')), n1.nightDone, n1.free], [{ 목재: 8, 옷감: 2 }, ['철 광석'], false, false]);
   const n2 = N(R({ '철 광석': 150 }, { works: W('철괴', '금속', 7) }), { batch: 3, gatherLog: [['철 광석', '철 광석']] });
   eq([cnt(n2, 'alter'), Object.keys(cnt(n2, 'gather')).sort(), n2.nightDone], [{ 철괴: 1 }, ['양털', '통나무'], false]);
-  const n3 = N(R({ 통나무: 106, 양털: 100 }, { works: W('철괴', '금속', 7) }), { batch: 4, gatherLog: [['철 광석'], ['양털', '통나무']] });
+  eq([n1.quick, n2.quick], [false, true], '마지막 묶음 표시 → 다음 묶음은 넣고 끝');
+  const n3 = N(R({ 통나무: 106, 양털: 100 }, { works: W('철괴', '금속', 7) }), { batch: 4, quickDone: true });
   eq([cnt(n3, 'alter'), cnt(n3, 'gather'), n3.nightDone], [{ 목재: 8, 옷감: 8 }, {}, true]);
   eq(n3.fill.map((f) => f.used), [8, 7, 8, 0]);
   ok(N(R({}), { nightMs: 71 * MINS }).nightDone, '70분이 넘으면 그만 캠');
@@ -2185,6 +2186,74 @@ eq(isFood('특제 기력 보충 라임 주스', { '특제 기력 보충 라임 �
   const dw = [{ name: '치즈', facility: '식재료 가공 시설', done: true, state: 'Completed', left: 0 }];
   const dwN = (batch) => N(R({}, { works: dw }), { batch }).lines.filter((l) => l.kind === 'collect').length;
   eq([dwN(0), dwN(1)], [1, 0], '다른 시설의 끝난 것은 야근 처음 한 번만 받음');
+
+  // 야근 긴 가공(12-19 저녁): 윗단계 긴 가공으로 기상(08:00)까지. 낮엔 안 넣음
+  {
+    const T23 = Date.UTC(2026, 11, 19, 14, 0); // 23:00 KST
+    const HM = (t) => new Date(t + 9 * 3_600_000).toISOString().slice(11, 16);
+    const sh = mkShop();
+    for (const f of Object.values(sh.fac)) f.at = T23;
+    const metal = '금속 가공 시설';
+    const I = (o) => Object.entries(o).map(([name, qty]) => ({ name, qty }));
+    Object.assign(sh.alter, {
+      강철괴: { inputs: I({ 석탄: 4, 철괴: 3 }), makes: 3, src: '확인', fac: metal, sec: 300 },
+      합금강괴: { inputs: I({ 강철괴: 3, '동 광석': 15, 석탄: 8 }), makes: 3, src: '확인', fac: metal, sec: 3000 },
+      운철괴: { inputs: I({ 석탄: 20, '운철 광석': 20, 은합금괴: 5 }), makes: 3, src: '확인', fac: metal, sec: 14_400 },
+      '상급 가죽': { inputs: I({ '상급 생가죽': 15 }), makes: 3, src: '확인', fac: '가죽 가공 시설', sec: 3000 },
+      '상급 목재': { inputs: I({ '상급 통나무': 15 }), makes: 3, src: '모자란 재료', fac: '목재 가공 시설', sec: 3000 },
+    });
+    const up = (bag) => ['강철괴', '합금강괴', '운철괴', '상급 가죽', '상급 목재'].map((nm) => {
+      const miss = sh.alter[nm].inputs.filter((i) => (bag[i.name] || 0) < i.qty).map((i) => ({ name: i.name, req: i.qty, own: bag[i.name] || 0 }));
+      return { name: nm, ok: !miss.length, makes: 3, reason: miss.length ? 'not_enough_ingredient' : '', missing: miss };
+    });
+    const GL = [...G, ...['석탄', '동 광석', '운철 광석', '상급 통나무'].map((name) => ({ name, toolOk: true }))];
+    const late = { laborBagMax: 85, laborLate: ['합금강괴', '운철괴', '상급 가죽', '상급 목재'].map((name) => ({ name, target: 20 })) };
+    const RL = (bag, o = {}) => ({ ...R(bag, o), at: T23, alter: [...list(bag).filter((a) => !['상급 목재', '강철괴'].includes(a.name)), ...up(bag)], ...o });
+    const NL = (bag, o = {}, ro = {}) => buildRawPlan({ read: RL(bag, ro), settings: late, mode: '야근', now: T23, gatherable: GL, shop: sh, batch: 1, rates: { 석탄: { per: 0.7, travel: 60 }, '동 광석': { per: 1.2, travel: 60 } }, ...o });
+    const longOf = (p, fac = metal) => (p.longs.find((x) => x.fac === fac) || { planned: [] }).planned;
+    const rich = { 강철괴: 40, '동 광석': 300, 석탄: 300, '운철 광석': 20, 은합금괴: 16 };
+
+    // 8칸에 50분짜리만으로는 기상까지 못 채우니 긴 것 하나만 섞고, 나머지는 낮은 단계. 기상을 넘기지 않음
+    const a1 = NL(rich);
+    eq(longOf(a1), ['운철괴', ...Array(6).fill('합금강괴')]);
+    eq([cnt(a1, 'alter'), HM(a1.longs[0].end), a1.longs[0].waiting], [{ 운철괴: 1, 합금강괴: 6 }, '08:00', 0]);
+    eq(a1.lines.filter((l) => l.kind === 'alter').map((l) => l.text).slice(0, 2), ['운철괴 가공 넣기 (야근 긴 가공)', '합금강괴 가공 넣기 (야근 긴 가공)']);
+    // 낮에는 윗단계를 안 넣음
+    const day = buildRawPlan({ read: RL(rich), settings: late, now: T23, gatherable: GL, shop: sh, batch: 1 });
+    eq([cnt(day, 'alter'), day.longs], [{}, []], '낮엔 긴 가공 없음');
+    // 후반 재료 설정에 없으면 안 넣음
+    eq(NL(rich, { settings: { laborBagMax: 85 } }).longs, []);
+    // 교환에 남겨 둘 은합금괴는 안 씀
+    eq(longOf(NL(rich, { need: [{ name: '은합금괴', need: 14 }] })), Array(8).fill('합금강괴'));
+    // 기상이 가까우면 그때까지 끝나는 만큼만
+    const T6 = T23 + 7 * 3_600_000;
+    eq(longOf(NL(rich, { now: T6 }, { at: T6 })), ['합금강괴', '합금강괴'], '06:00이면 2건(07:40까지)');
+
+    // 재료가 모자라면 캐서: 모자란 개수만큼, 아랫단계 원재료보다 먼저. 그동안 긴 가공은 있는 만큼만
+    const a2 = NL({ 강철괴: 40, '동 광석': 20, 석탄: 20 });
+    eq([longOf(a2).length, cnt(a2, 'alter'), a2.nightDone, a2.noCut], [8, { 합금강괴: 1 }, false, true]);
+    eq(a2.lines.filter((l) => l.kind === 'gather').map((l) => l.name), ['석탄', '동 광석'], '석탄 44, 동 광석 100');
+    ok(a2.lines.filter((l) => l.kind === 'gather').every((l) => /야근 긴 가공 재료/.test(l.text)));
+    // 도구가 없거나 막힌 재료면 있는 것만, 알림
+    const noCu = NL({ 강철괴: 40, '동 광석': 20, 석탄: 20 }, { gatherable: GL.map((g) => (g.name === '동 광석' ? { ...g, toolOk: false } : g)) });
+    eq([longOf(noCu), noCu.tools], [['합금강괴'], ['동 광석']]);
+
+    // 앞 단계(강철괴)가 없으면 필요한 만큼만 먼저 넣고, 긴 가공은 그게 끝난 뒤에
+    const a3 = NL({ 철괴: 99, '동 광석': 300, 석탄: 300 });
+    eq([longOf(a3), a3.longs[0].feeds, cnt(a3, 'alter')], [Array(8).fill('합금강괴'), [{ name: '강철괴', works: 8 }], { 강철괴: 8 }]);
+    const run8 = Array.from({ length: 8 }, (_, i) => ({ name: '강철괴', facility: metal, done: false, state: i ? 'NotStarted' : 'InProgress', left: 300 }));
+    const a4 = NL({ '동 광석': 300, 석탄: 300 }, { quickDone: true }, { works: run8 });
+    eq([cnt(a4, 'alter'), a4.lines.length, a4.nightDone, (a4.nightWaitAt - T23) / MINS], [{}, 0, false, 40], '다 될 때까지 기다림');
+    const a5 = NL({ '동 광석': 300, 석탄: 300 }, { quickDone: true }, { works: run8.map((w) => ({ ...w, done: true, state: 'Completed', left: 0 })) });
+    eq([a5.lines[0].key, cnt(a5, 'alter'), a5.nightDone], ['collect:' + metal, { 합금강괴: 8 }, true], '받고 바로 넣음');
+    // 70분이 넘으면 앞 단계·캐기 없이 있는 것만
+    const a6 = NL({ 강철괴: 6, 철괴: 99, '동 광석': 300, 석탄: 300 }, { nightMs: 71 * MINS });
+    eq([cnt(a6, 'alter'), a6.nightDone], [{ 합금강괴: 2 }, true]);
+
+    // 캘 수 없는 재료(상급 생가죽)는 있는 만큼, 확인 안 한 레시피(상급 목재)는 안 넣음. 그 시설은 아랫단계로
+    const a7 = NL({ '상급 생가죽': 16, '상급 통나무': 99, 통나무: 80 }, { quickDone: true });
+    eq([longOf(a7, '가죽 가공 시설'), longOf(a7, '목재 가공 시설'), cnt(a7, 'alter')], [['상급 가죽'], [], { '상급 가죽': 1, 목재: 8 }]);
+  }
 
   // 남는 시간: 설정의 목표만(요리·약품). 아랫단계 시설·교환·미션·레벨업은 안 하고, 시설로 돌아올 시각에 끊음
   const sp = { laborTargets: [{ name: '리소토', keep: 5 }, { name: '유탄', keep: 0 }], laborBase: [{ name: '밀', min: 100, max: 200 }], laborLate: [{ name: '상급 목재', target: 999 }],

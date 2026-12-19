@@ -6,7 +6,9 @@
 // - 더 넣을 것도 캐 둘 것도 없으면 남는 시간: 설정의 목표(요리·약품)를 예전 계획(lib/plan.mjs buildPlan)으로, 칸이 비는 시각 전까지만(buildSparePlan).
 // - 무기·방어구 레벨업, 미션, 교환 준비는 안 함(코드는 그대로, 설정 laborPlan을 '전체'로 바꾸면 다시 씀).
 // - 개수 상한 없음. 캐기를 멈추는 건 가방 기준(laborBagMax, 기본 85%)뿐. 야근 걸 때와 팝업이 뜨기 전에는 칸을 가득 채움.
+// - 야근 때만 윗단계 긴 가공을 넣어 기상(08:00)까지 돌림(lib/nightlong.mjs). 낮에는 안 넣음.
 import { BAG_FULL_PCT, GATHER_FULL, NIGHT_WAKE, STEP, blockText, buildPlan, completedPicks, connectorCmd, gatherTarget, nextKstAt, targetChain } from './plan.mjs';
+import { planLongs } from './nightlong.mjs';
 import { DEFAULT_SLOTS, UNIT_MIN, VERIFY_RETRY_MS, alterKnown, facilityTimes, nameAlter, nameKey, sameSig, visitPlan, workshopRows } from './workshop.mjs';
 
 /**
@@ -35,6 +37,11 @@ const SEC_GUESS = 60;
 /** 아직 안 배운 채집물의 개당 시간(초, 12-17~19 기록)과 이동 시간 */
 const PER_S = { 통나무: 0.94, '철 광석': 1.08, 거미줄: 4.9, 양털: 0.5 };
 const TRAVEL_S = 60;
+/** 야근 긴 가공 재료(상급 양털 등)의 개당 시간을 아직 안 배웠을 때(초), 한 묶음에 캐는 시간(초) */
+const NIGHT_PER_S = 5;
+const NIGHT_LONG_BATCH_S = 12 * 60;
+/** 야근: 시설이 이만큼 넘게 더 돌면 목재·옷감처럼 금방 끝나는 것의 원재료는 더 안 캠 */
+const NIGHT_LONG_OK_MS = 60 * 60_000;
 const SAME_SPOT_S = 15;
 /** 한 번 채집에 캐는 양(커넥터 한도) */
 const PER_CALL = 100;
@@ -63,7 +70,7 @@ const LONG_SEC = 300;
 /** 거미줄을 이만큼의 묶음 동안 안 캤으면 한 번 캔다(실크도 섞이게) */
 export const SILK_EVERY = 4;
 /** 야근(아랫단계): 칸을 채우는 최대 묶음 수·시간 */
-export const NIGHT_RAW_BATCH_MAX = 14;
+export const NIGHT_RAW_BATCH_MAX = 20;
 export const NIGHT_FILL_MAX_MS = 70 * 60_000;
 
 /** 노동 방식이 '아랫단계'인지(설정이 없으면 아랫단계) */
@@ -139,15 +146,18 @@ export function learnBig(shop, line, used, now = Date.now()) {
  * 할 일 목록(아랫단계). buildPlan과 같은 모양을 돌려주고, 더 있는 것:
  * - raw: true, noCut: 원재료를 캐는 묶음이면 true(채집을 시설 방문 시각에 끊지 않음)
  * - spare: 낮인데 더 캘 것이 없음 → 부르는 쪽이 buildSparePlan으로 요리·약품을 붙임. visit.at = 시설로 돌아올 시각
- * - nightDone: 야근인데 이번에 넣으면 끝(더 캘 것이 없음)
+ * - nightDone: 야근인데 이번에 넣으면 끝(더 캘 것도 기다릴 것도 없음), nightWaitAt: 앞 단계가 끝나거나 자리가 날 때까지 기다릴 시각
+ * - quick: 야근 마지막 묶음(금방 끝나는 목재·옷감의 원재료를 캠). 다음 묶음에 quickDone: true로 돌려주면 넣고 끝냄
+ * - longs: 야근 긴 가공 [{ fac, planned: [이름], end }] (기록용)
  * - fill: [{ fac, slots, used, end }] 이번에 넣은 뒤 시설마다 찬 칸과 다 끝나는 시각
  * - stockLines: [{ product, have, coming, rawBag }] (기록용)
  * 순서: 시설마다 받기 → 넣을 수 있는 만큼 넣기(먼저 비는 시설부터) → 곧 빌 칸의 원재료 캐기(먼저 비는 시설부터, 한 묶음 BATCH_MS만큼).
- * rates: 채집물마다 배운 { per, travel }, popupAt: 팝업이 뜰 예상 시각(ms, 모르면 null), nightMs: 야근을 건 지 지난 시간
+ * rates: 채집물마다 배운 { per, travel }, popupAt: 팝업이 뜰 예상 시각(ms, 모르면 null), nightMs: 야근을 건 지 지난 시간,
+ * need: 교환에 남겨 둘 것 [{ name, need }] (야근 긴 가공이 안 씀)
  */
 export function buildRawPlan({
   read, settings = {}, mode = '노동', blocked = {}, now = Date.now(), gatherLog = [], fishing = null, gatherable = null, shop = null,
-  collectAvoid = {}, batch = 0, rates = null, popupAt = null, nightMs = 0,
+  collectAvoid = {}, batch = 0, rates = null, popupAt = null, nightMs = 0, need: keepList = [], quickDone = false,
 }) {
   const night = mode === '야근';
   const prep = !night && Number.isFinite(popupAt) && popupAt - now < PREP_MS;
@@ -225,8 +235,49 @@ export function buildRawPlan({
       fac: r.fac, f, slots, pending, rows: rows.filter((x) => x.fac === r.fac),
       // 칸 수를 확인 안 했으면 1칸 더 넣어 봄(가득 참으로 배움)
       free: Math.max(0, slots - pending + (f && f.sure ? 0 : 1)),
-      ends: f ? f.queue.map((q) => q.end) : [], end: f && pending ? Math.max(now, f.end) : now, put: [],
+      ends: f ? f.queue.map((q) => q.end) : [], end: f && pending ? Math.max(now, f.end) : now, put: [], queue: f ? f.queue : [],
     });
+  }
+
+  // 야근: 윗단계 긴 가공으로 기상까지. 먼저 넣고, 남는 칸만 아랫단계로
+  const bagLimit = Number(settings.laborBagMax) > 0 ? Number(settings.laborBagMax) : BAG_FULL_PCT;
+  const bagFull = typeof read.bagPct === 'number' && read.bagPct >= bagLimit;
+  const stopNight = night && nightMs > NIGHT_FILL_MAX_MS;
+  const wakeAt = night ? nextKstAt(now, NIGHT_WAKE) : null;
+  const keepOf = new Map((keepList || []).filter((x) => x && x.need > 0).map((x) => [nameKey(x.name), x.need]));
+  const longs = night ? planLongs({
+    places: [...places.values()], read, shop, settings, now, wakeAt, unitMs, isBlocked, reserve: (k) => keepOf.get(k) || 0,
+    raws: new Set(RAW_LINES.flatMap((l) => [l.product, l.alter, l.big.alter])), noWait: stopNight, budgetMs: Math.max(0, NIGHT_FILL_MAX_MS - nightMs),
+    gatherOf: (n) => {
+      const g = list && list.get(nameKey(n));
+      if (!g || bagFull || stopNight || isBlocked('gather:' + g.name)) return null;
+      if (g.toolOk === false) {
+        if (!tools.includes(g.name)) {
+          tools.push(g.name);
+          notes.push(`${g.name}: 도구가 없어서 긴 가공 재료를 못 캐요`);
+        }
+        return null;
+      }
+      const rate = (rates && rates[g.name]) || null;
+      return { name: g.name, per: rate && rate.per > 0 ? rate.per : PER_S[g.name] || NIGHT_PER_S, travel: rate && rate.travel > 0 ? Math.min(rate.travel, 180) : TRAVEL_S };
+    },
+  }) : null;
+  const waiting = longs ? [...longs.byFac.values()].some((x) => x.waiting > 0) : false;
+  if (longs) {
+    for (const p of places.values()) {
+      const x = longs.byFac.get(p.fac);
+      p.long = x;
+      p.longPut = x.put;
+      p.free -= x.put.length;
+      for (const w of x.put) p.ends.push(w.end);
+      if (x.put.length) p.end = x.put[x.put.length - 1].end;
+      if (!x.planned.length && !x.put.length) notes.push(`${p.fac}: 기상까지 돌릴 긴 가공이 없어요(재료·레시피)`);
+    }
+    // 긴 가공에 쓸 양털 등은 아랫단계 가공에 안 씀
+    for (const r of rows) {
+      r.held = Math.min(r.rawBag, longs.takes.get(nameKey(r.raw)) || 0);
+      if (!r.why) r.runs = Math.floor((r.rawBag - r.held) / r.qty);
+    }
   }
 
   const lines = [];
@@ -242,6 +293,9 @@ export function buildRawPlan({
     }
     const n = new Map(able.map((r) => [r, 0]));
     let cap = p.free;
+    // 야근: 긴 가공을 넣을 준비 중이면(재료 캐기·앞 단계) 그동안 시설이 놀지 않을 만큼만(LOOK_MS어치)
+    if (night && p.long.waiting) cap = Math.min(cap, Math.max(0, Math.floor((LOOK_MS - (p.end - now)) / (Math.min(...able.map((r) => r.sec)) * 1000))));
+    if (cap <= 0) continue;
     const slow = able.length > 1 ? able.find((r) => r.slow) : null;
     const give = (r, want) => {
       // 큰 묶음을 시험할 때: 큰 것이 들어가면 그만큼 줄어드니 나머지는 남는 원재료만큼만
@@ -268,7 +322,7 @@ export function buildRawPlan({
       }
     }
   }
-  for (const r of rows) r.left = Math.max(0, r.rawBag - (r.put || 0) * r.qty); // 이번에 넣고 남는 원재료
+  for (const r of rows) r.left = Math.max(0, r.rawBag - (r.held || 0) - (r.put || 0) * r.qty); // 이번에 넣고 남는 원재료
 
   // 받기 + 넣기 줄: 먼저 비는 시설부터, 시설 하나를 끝내고 다음 시설로(오가는 시간 줄이기)
   const main = new Map([...facs].filter(([f]) => places.has(f)));
@@ -281,7 +335,14 @@ export function buildRawPlan({
   const order = [...places.values()].sort((a, b) => (a.f && a.pending ? a.f.end : 0) - (b.f && b.pending ? b.f.end : 0));
   for (const p of order) {
     const c = picks.find((x) => x.facility === p.fac);
-    if (c && (p.put.length || (night && batch === 0) || (due.due && due.group.includes(p.fac)))) collect(c);
+    if (c && (p.put.length || (p.longPut && p.longPut.length) || (night && batch === 0) || (due.due && due.group.includes(p.fac)))) collect(c);
+    for (const w of p.longPut || []) {
+      lines.push({
+        key: 'alter:' + w.name, kind: 'alter', name: w.name, how: '가공', text: `${w.name} 가공 넣기 (야근 ${w.kind})`,
+        cmd: connectorCmd('execute_altering', { displayName: w.name }), step: STEP.late, why: '야근', fac: p.fac, makes: w.makes, sec: w.sec,
+        ...(w.verify ? { verify: true, ...(w.same ? { same: w.same } : {}) } : {}),
+      });
+    }
     const first = new Set();
     for (const r of p.put) {
       const k = r.k;
@@ -300,25 +361,23 @@ export function buildRawPlan({
   if (night && batch === 0) for (const c of picks) if (!places.has(c.facility)) collect(c);
 
   // 캐기: 곧 빌 칸에 넣을 원재료. 가방 기준 아래일 때만
-  const bagLimit = Number(settings.laborBagMax) > 0 ? Number(settings.laborBagMax) : BAG_FULL_PCT;
-  const bagFull = typeof read.bagPct === 'number' && read.bagPct >= bagLimit;
   const freeAt = (p, t) => Math.max(0, p.slots - p.ends.filter((e) => e > t).length);
   const wants = [];
-  const stopNight = night && nightMs > NIGHT_FILL_MAX_MS;
   if (bagFull) notes.push(`가방 ${read.bagPct}%: 원재료 캐기는 쉬어요(가방 정리 필요)`);
-  else if (!stopNight) {
+  else if (!stopNight && !(longs && longs.gathers.length)) {
     // 야근: 지난 묶음에 짧은 가공(목재 10개짜리·옷감)의 원재료를 캤으면 이번에 넣고 끝(다시 긴 것을 캐러 가면 그사이 짧은 것이 다 끝남)
-    const lastG = night && batch > 0 ? (gatherLog || [])[(gatherLog || []).length - 1] || [] : [];
-    const longRaws = new Set(rows.filter((r) => r.sec >= LONG_SEC).map((r) => r.gatherName));
-    const lastRound = Array.isArray(lastG) && lastG.some((n) => !longRaws.has(n));
+    const lastRound = night && quickDone;
     const look = night ? 0 : LOOK_MS;
     for (const p of lastRound ? [] : places.values()) {
       const can = p.rows.filter((r) => r.canGather);
       if (!can.length) continue;
       const long = can.some((r) => r.sec >= LONG_SEC);
+      // 야근: 긴 가공으로 기상까지 도는 시설은 더 안 캠. 다른 시설이 긴 가공을 기다리면 금방 끝나는 것은 나중에
+      if (night && (p.long.reach || p.long.waiting || (waiting && !long))) continue;
       let runs = freeAt(p, now + look);
       // 야근: 긴 가공은 채우는 동안 1칸이 끝나니 1칸 몫을 더 캠. 짧은 것은 마지막에 한 번 가득
       if (night && long && runs > 0) runs += 1;
+      if (night && !long && p.end - now > NIGHT_LONG_OK_MS) continue; // 긴 가공이 몇 시간 돌면 금방 끝나는 것은 더 안 캠
       if (night && !long && runs > 0) runs = p.slots;
       if (prep && popupAt - now > PREP_PUT_MS && !long) runs = p.slots; // 팝업 전: 짧은 것도 넣을 때 8칸이 다 차게
       const slow = can.find((r) => r.slow) || null;
@@ -336,6 +395,24 @@ export function buildRawPlan({
         const need = slowRuns * slow.qty - slow.left;
         const hungry = fast && (gatherLog || []).length >= SILK_EVERY && !gatherLog.slice(-SILK_EVERY).some((g) => Array.isArray(g) && g.includes(slow.gatherName));
         if (need > 0) wants.push({ r: slow, p, need, dry: fast && !hungry ? Math.max(dry, now + LOOK_MS) : dry, got: 0, long: false, hungry });
+      }
+    }
+  }
+  // 야근: 긴 가공의 재료부터. 빨리 캐는 것부터 한 묶음(시설을 다시 채울 때까지)만큼
+  if (longs && longs.gathers.length) {
+    let spent = 0;
+    let count = 0;
+    for (const g of longs.gathers) {
+      for (let left = g.qty; left > 0 && count < GATHER_LINES_MAX; left -= PER_CALL) {
+        const target = left < GATHER_FULL ? gatherTarget(left) : null;
+        const t = (target || PER_CALL) * g.per + g.travel;
+        if (count && spent + t > NIGHT_LONG_BATCH_S) break;
+        spent += t;
+        count++;
+        lines.push({
+          key: 'gather:' + g.name, kind: 'gather', name: g.name, how: '채집', text: `${g.name} 채집 (야근 긴 가공 재료)`, cmd: connectorCmd('execute_gathering', { displayName: g.name }),
+          step: STEP.base, why: '야근 재료', ...(target ? { target } : {}),
+        });
       }
     }
   }
@@ -396,12 +473,17 @@ export function buildRawPlan({
   if (prep && backAt) backAt = Math.min(backAt, Math.max(now + 60_000, popupAt - PREP_PUT_MS));
   const visit = { group: backs.length ? backs.filter((b) => b.at <= backAt + 30_000).map((b) => b.fac).concat(backs[0].fac).filter((f, i, a) => a.indexOf(f) === i) : [], at: backAt, due: false, next: backAt };
 
+  const digs = picksG.length > 0 || !!(longs && longs.gathers.length);
+  const waits = longs ? [...longs.byFac.values()].filter((x) => x.waiting > 0) : [];
   return {
     lines, notes: [...new Set(notes)], blocks, unblocks, unknown: [], manual: [], buy: [], tools, levelUnknown: [], levelSkipped: false, levelWhy: [],
     visit, workshop: workshopRows(facs, visit), levelFacs: [], goalFacs: [], spare: null, bagFull: bagFull ? read.bagPct : null, bagLimit,
-    wakeAt: night ? nextKstAt(now, NIGHT_WAKE) : null, scrapLow: null, raw: true, noCut: picksG.length > 0, prep,
-    free: !night && !picksG.length, nightDone: night && !picksG.length,
-    fill: [...places.values()].map((p) => ({ fac: p.fac, slots: p.slots, used: p.pending + p.put.length, end: p.ends.length ? p.end : null })),
+    wakeAt, scrapLow: null, raw: true, noCut: digs, prep,
+    free: !night && !digs, nightDone: night && !digs && !waits.length,
+    nightWaitAt: night && !digs && waits.length ? Math.max(now + 30_000, Math.min(...waits.map((x) => x.waitAt || now + 60_000))) : null,
+    quick: night && picksG.some((g) => g.r.sec < LONG_SEC),
+    longs: longs ? [...longs.byFac].filter(([, x]) => x.planned.length).map(([fac, x]) => ({ fac, planned: x.planned, feeds: x.feeds, end: x.planEnd, waiting: x.waiting })) : [],
+    fill: [...places.values()].map((p) => ({ fac: p.fac, slots: p.slots, used: p.pending + p.put.length + (p.longPut ? p.longPut.length : 0), end: p.ends.length ? p.end : null })),
     stockLines: rows.map((r) => ({ product: r.product, have: r.have, coming: coming.get(r.product) || 0, rawBag: r.rawBag })),
   };
 }
