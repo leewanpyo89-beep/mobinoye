@@ -13,7 +13,7 @@ import { decide } from '../runner/guard.cjs';
 import { ALIAS_RE, BUNDLE_LIMIT, aliasCalls, aliasOf, exactPrompt, exactSpec, guessSize, packGroups, sizeClass, splitBundle } from '../runner/lib/bundle.mjs';
 import { resultIsError } from '../runner/lib/claude.mjs';
 import {
-  alterKnown, cleanShop, durText, emptyShop, estimateSec, gradeOf, facilityTimes, fillShop, hm, learnDiff, learnFull, learnRead, levelFacsOf, markLevelFacs, shopFromRows, shopRows, visitPlan, workshopRows,
+  alterKnown, cleanShop, durText, emptyShop, estimateSec, gradeOf, facilityTimes, fillShop, hm, learnDiff, learnFull, learnRead, levelFacsOf, markLevelFacs, shopFromRows, shopRows, visitPlan, workshopRows, PEEK_MS, peekDue, worksAfter, worksGap, worksLater,
   alterRank, pickAlter, nameAlter, sameSig, sameText,
 } from '../runner/lib/workshop.mjs';
 import { toastDue, toastForAlterBlock, toastForFall, toastForBag, toastForConnector, toastForResult, toastForTool } from '../runner/lib/toast.mjs';
@@ -804,6 +804,44 @@ eq(buildPlan({ read: rd4, settings: ST4, need: [], now: 1000 }).lines.filter((l)
   eq(buildPlan({ read: rdT, settings: ST, need: [], gatherable: rd.gather, now: 1000 }).tools, [], '도구가 있으면 없음');
 }
 
+// ---------- 앱 '지금 가공 중': 넣기·받기 바로 뒤의 상태를 게임을 안 읽고 셈(lib/workshop.mjs worksLater·worksAfter) ----------
+function facilityNowTests() {
+  const A = '옷감 가공 시설';
+  const B = '금속 가공 시설';
+  const w = (name, facility, state, left) => ({ name, facility, done: state === 'Completed', state, left });
+  const sh = emptyShop();
+  sh.alter['옷감'] = { fac: A, sec: 60 };
+  const works = [w('옷감', A, 'Completed', 0), w('옷감', A, 'InProgress', 30), w('옷감', A, 'NotStarted', 60), w('옷감', A, 'NotStarted', 60), w('철괴', B, 'InProgress', 300)];
+  const brief = (l) => l.map((x) => `${x.name}:${x.state[0]}${x.left ?? '?'}`);
+  eq(brief(worksLater(works, 0)), ['옷감:C0', '옷감:I30', '옷감:N60', '옷감:N60', '철괴:I300']);
+  eq(brief(worksLater(works, 50_000)), ['옷감:C0', '옷감:C0', '옷감:I40', '옷감:N60', '철괴:I250'], '시설마다 차례로 1건씩');
+  eq(brief(worksLater(works, 3600_000)), ['옷감:C0', '옷감:C0', '옷감:C0', '옷감:C0', '철괴:C0']);
+  // 받기: 그때까지 끝난 것만 빠지고 다른 시설은 그대로
+  const c1 = worksAfter({ at: 0, works }, { kind: 'collect', name: A }, sh, 50_000);
+  eq([c1.at, brief(c1.works)], [50_000, ['옷감:I40', '옷감:N60', '철괴:I250']]);
+  // 넣기: 앞에 만드는 게 있으면 대기, 시설이 비었으면 바로 시작. 시간은 줄(sec) → 공방표 순
+  const c2 = worksAfter(c1, { kind: 'alter', name: '옷감' }, sh, 60_000);
+  eq(brief(c2.works), ['옷감:I30', '옷감:N60', '철괴:I240', '옷감:N60']);
+  const c3 = worksAfter({ at: 0, works: [] }, { kind: 'alter', name: '철괴', fac: B, sec: 660 }, sh, 1000);
+  eq(workshopRows(facilityTimes(c3.works, sh, { base: c3.at }), null).find((r) => r.fac === B),
+    { fac: B, slots: 7, total: 1, done: 0, busy: '철괴', end: 661_000, visitAt: 661_000, queue: [{ name: '철괴', end: 661_000, sec: 660 }] }, '진행 막대: 시작~끝');
+  // 시간을 모르는 것: 개수만 늘고 끝나는 시각은 안 보냄(0초로 쳐서 다 됐다고 하지 않음)
+  const c4 = worksAfter({ at: 0, works: [] }, { kind: 'alter', name: '새 가공', fac: B }, sh, 1000);
+  const r4 = workshopRows(facilityTimes(worksLater(c4.works, 99_000), sh, { base: 100_000 }), null).find((r) => r.fac === B);
+  eq([r4.total, r4.done, r4.busy, r4.queue], [1, 0, '새 가공', []]);
+  eq(worksAfter(null, { kind: 'collect', name: A }, sh, 1), null, '아직 안 읽었으면 그대로');
+  eq(worksAfter(c4, { kind: 'alter', name: '모르는 것' }, sh, 2000), c4, '시설을 모르면 그대로');
+  // 가공 중인 것의 전체 시간: 공방표, 남은 시간이 더 길면 그걸로
+  eq(facilityTimes(works, sh, { base: 0 }).get(A).queue[0], { name: '옷감', end: 30_000, sec: 60 });
+  eq(facilityTimes([w('옷감', A, 'InProgress', 90)], sh, { base: 0 }).get(A).queue[0].sec, 90);
+  // 계산과 실제 읽은 것의 차이
+  eq(worksGap({ at: 0, works }, { at: 50_000, works: worksLater(works, 47_000) }, sh), { count: 0, sec: 3 });
+  eq(worksGap({ at: 0, works }, { at: 0, works: works.slice(1) }, sh).count, 1);
+  // 캐는 동안 다시 읽기: 앱이 열려 있고 마지막 확인·시도가 3분 전일 때만
+  const p = { now: 10 * 60_000, appActive: true, gatherAt: 9 * 60_000, readAt: 10 * 60_000 - PEEK_MS };
+  eq([p, { ...p, appActive: false }, { ...p, gatherAt: NaN }, { ...p, gatherAt: p.now - 5000 }, { ...p, readAt: p.now - 60_000 }, { ...p, triedAt: p.now - 60_000 }].map(peekDue), [true, false, false, false, false, false]);
+}
+
 // ---------- 가공 시설 방문 규칙(lib/workshop.mjs facilityTimes·visitPlan, 계획의 받기·넣기) ----------
 {
   const M = 60_000;
@@ -842,7 +880,8 @@ eq(buildPlan({ read: rd4, settings: ST4, need: [], now: 1000 }).lines.filter((l)
   eq(visitPlan(ft, 5 * M), { group: ['가죽 가공 시설', '옷감 가공 시설', '금속 가공 시설'], at: 5 * M, due: true, next: 60 * M }, '5분이 되면 들르고, 다음은 목재(60분)');
   const ft2 = facilityTimes(works.filter((w) => w.facility !== '금속 가공 시설'), shF, { base: 0, now: 0 });
   eq(visitPlan(ft2, 0), { group: ['가죽 가공 시설', '옷감 가공 시설'], at: 4 * M, due: false, next: 4 * M }, '가죽(지금)과 옷감(4분)을 4분 뒤에 같이');
-  eq(workshopRows(ft, visitPlan(ft, 0)).find((r) => r.fac === '옷감 가공 시설'), { fac: '옷감 가공 시설', slots: 7, total: 3, done: 1, busy: '상급 옷감', end: (240 + 9000) * 1000, visitAt: 5 * M, queue: [{ name: '상급 옷감', end: 240_000 }, { name: '상급 옷감+', end: 9240_000 }] }, '가공 순서대로 끝나는 시각');
+  eq(workshopRows(ft, visitPlan(ft, 0)).find((r) => r.fac === '옷감 가공 시설'), { fac: '옷감 가공 시설', slots: 7, total: 3, done: 1, busy: '상급 옷감', end: (240 + 9000) * 1000, visitAt: 5 * M, queue: [{ name: '상급 옷감', end: 240_000 }, { name: '상급 옷감+', end: 9240_000, sec: 9000 }] }, '가공 순서대로 끝나는 시각');
+  facilityNowTests();
   eq(workshopRows(ft, visitPlan(ft, 0)).find((r) => r.fac === '가죽 가공 시설').visitAt, 5 * M, '묶이면 묶음 시각');
   eq(workshopRows(ft, null).find((r) => r.fac === '식재료 가공 시설'), { fac: '식재료 가공 시설', slots: 6, total: 0, done: 0, busy: '', end: null, visitAt: null, queue: [] });
 

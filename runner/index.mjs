@@ -30,7 +30,7 @@ import {
 } from './lib/jobs.mjs';
 import {
   DEFAULT_LEVEL, isFood, blockText, buildPlan, buyList, classifyCall, defaultBase, defaultLate, execLines, keepBuy, matchCalls, refreshBuyBag,
-  parseRead, planReadCommands, planText, readTargets, recipeLookupCommands, recipesFromLookup, retryFirst, snapshotOf, bagOfCall, ITEMS_CMD,
+  connectorCmd, parseRead, planReadCommands, planText, readTargets, recipeLookupCommands, recipesFromLookup, retryFirst, snapshotOf, bagOfCall, ITEMS_CMD,
   actionCleared, gainedOf, messageOf, usageOf, toolNameOf, stoppedBy, gatherDueAt, learnGatherRate, NIGHT_WAKE, blockFor, withBagReads,
   ACTIVITY_CMD, activityStoppable, stopOutcome, fallBlock, STEP, restReason, rawOf, fishWaitUntil,
   stopAgain, fishingAfter, targetsOf, STOP_RETRY_MS, SCRAP_NAME, SCRAP_LOW,
@@ -39,7 +39,7 @@ import {
 } from './lib/plan.mjs';
 import { NIGHT_RAW_BATCH_MAX, RAW_PRODUCTS, buildRawPlan, buildSparePlan, learnBig, rawKey, rawMode, stockMade, stockNext, stockView, tally } from './lib/rawplan.mjs';
 import { nightLeft, workChange } from './lib/work.mjs';
-import { cleanShop, emptyShop, facilityTimes, fillShop, learnDiff, learnFull, learnRead, markLevelFacs, nameAlter, shopFromRows, shopRows, workshopRows } from './lib/workshop.mjs';
+import { cleanShop, emptyShop, facilityTimes, fillShop, learnDiff, learnFull, learnRead, markLevelFacs, nameAlter, peekDue, shopFromRows, shopRows, workshopRows, worksAfter, worksGap } from './lib/workshop.mjs';
 
 const ONCE = process.argv.includes('--once');
 const RUNNER_ID = 'r' + randomUUID().replace(/-/g, '').slice(0, 15);
@@ -101,7 +101,7 @@ const state = {
   shopDirty: {}, // 시트 공방표에 아직 안 적은 줄: '종류|이름' → true
   stock: null, // 가공템 개수와 오늘 늘어난 수(앱 첫 화면, lib/rawplan.mjs stockNext)
 };
-const live = { lastError: '', currentCmdId: '', progress: '', planNow: '', planNext: '', workshop: null, planBlocks: [] };
+const live = { lastError: '', currentCmdId: '', progress: '', planNow: '', planNext: '', workshop: null, works: null, planBlocks: [] }; // works: { at, works } 마지막으로 확인한 가공 현황
 
 /**
  * 막힌 일 정리하고 지금 쉬는 것들 → ['호박 수프 (요리 레벨 부족)', ...]. 실제로 해 보고 막힌 것(시간으로 쉼) 다음에
@@ -315,7 +315,7 @@ function syncBody(claim, gameRunning) {
       blocked: blockedNow(),
       labor: laborLive(),
       ...(Array.isArray(state.buy) ? { buy: state.buy } : {}),
-      ...(Array.isArray(live.workshop) ? { workshop: live.workshop } : {}),
+      ...workshopLive(),
       ...(state.stock ? { stock: stockView(state.stock, state.tools) } : {}),
     },
   };
@@ -354,18 +354,83 @@ async function safeApi(action, args) {
   }
 }
 
+// 진행도·지금 할 일·시설 상태를 앱에: 보통은 5초 모아서, 가공을 넣거나 받은 바로 뒤(soon)는 1초 모아서.
+// 한 번에 하나만 보냄(앞 요청이 안 끝났으면 끝난 뒤 가장 새 것으로 한 번 더) → 예전 상태가 나중에 덮지 않음
+const PROGRESS_MS = 5000;
+const PROGRESS_SOON_MS = 1000;
 let progressTimer = null;
+let progressAt = 0;
 let progressDue = null;
-function sendProgress(cmdId, text) {
+let progressBusy = false;
+let worksSentAt = 0; // 마지막으로 서버에 저장된 시설 상태의 확인 시각
+function sendProgress(cmdId, text, soon = false) {
   live.progress = String(text).slice(0, 60);
   progressDue = { cmdId, text: live.progress };
-  if (progressTimer) return;
-  progressTimer = setTimeout(() => {
+  progressSoon(soon ? PROGRESS_SOON_MS : PROGRESS_MS);
+}
+function progressSoon(ms) {
+  if (progressBusy) return;
+  const at = Date.now() + ms;
+  if (progressTimer && progressAt <= at) return;
+  if (progressTimer) clearTimeout(progressTimer);
+  progressAt = at;
+  progressTimer = setTimeout(async () => {
     progressTimer = null;
     const p = progressDue;
     progressDue = null;
-    if (p) safeApi('runnerProgress', { id: p.cmdId, progress: p.text, labor: laborLive(), planNow: live.planNow, planNext: live.planNext });
-  }, 5000);
+    if (!p) return;
+    progressBusy = true;
+    const worksAt = live.works ? live.works.at : 0;
+    try {
+      const ok = await safeApi('runnerProgress', { id: p.cmdId, progress: p.text, labor: laborLive(), planNow: live.planNow, planNext: live.planNext, ...workshopLive() });
+      // 얼마나 늦게 보이는지 점검용: 게임에서 확인(읽기·넣기·받기)하고 서버에 저장될 때까지
+      if (ok && worksAt > worksSentAt) {
+        worksSentAt = worksAt;
+        log(`  시설 상태 보냄: 확인하고 ${((Date.now() - worksAt) / 1000).toFixed(1)}초 뒤 서버에 저장`);
+      }
+    } finally {
+      progressBusy = false;
+      if (progressDue) progressSoon(PROGRESS_SOON_MS);
+    }
+  }, ms);
+}
+
+/** 앱 '지금 가공 중'에 보낼 것: 시설 줄과 게임에서 마지막으로 확인한 시각(읽기·넣기·받기) */
+function workshopLive() {
+  return Array.isArray(live.workshop) ? { workshop: live.workshop, ...(live.works ? { workshopAt: live.works.at } : {}) } : {};
+}
+
+/** 확인한 가공 현황({ at, works })으로 시설 줄을 새로 만듦. 다음 방문 시각은 계획이 정한 것을 그대로 둠 */
+function showWorks(cur) {
+  if (!cur) return;
+  live.works = cur;
+  const old = new Map((live.workshop || []).map((x) => [x.fac, x.visitAt]));
+  live.workshop = workshopRows(facilityTimes(cur.works, state.shop, { base: cur.at, now: Date.now() }), null).map((x) => ({ ...x, visitAt: labor ? old.get(x.fac) ?? null : null }));
+}
+
+/** 캐는 동안 시설 상태만 다시 읽어 앱에 보냄(앱이 열려 있을 때만). 읽기는 정령의 날개가 안 들고 캐기를 안 끊음(12-19 확인) */
+let peekBusy = false;
+let peekAt = 0;
+async function peekWorks(settings) {
+  peekBusy = true;
+  peekAt = Date.now();
+  try {
+    const cmd = connectorCmd('get_altering_works');
+    const r = await runExact({ kind: '시설 보기', cmdId: '', model: settings.modelRollCall || 'haiku', reads: [cmd], timeoutMs: 60_000, bare: true, retry: 0 });
+    const got = parseRead([{ key: 'works', cmd }], r.calls);
+    const call = r.calls.find((c) => c.command === cmd);
+    const at = (call && call.endedAt) || Date.now();
+    if (got.problems.length || !labor || (live.works && live.works.at > at)) return;
+    const gap = live.works ? worksGap(live.works, { at, works: got.works }, state.shop) : null;
+    if (gap) log(`  시설 보기(캐는 중): ${gap.count ? `개수가 다른 시설 ${gap.count}곳` : '개수 같음'} · 끝나는 시각 차이 최대 ${gap.sec}초`);
+    showWorks({ at, works: got.works });
+    progressDue = progressDue || { cmdId: labor.cmd.id, text: live.progress };
+    progressSoon(PROGRESS_SOON_MS);
+  } catch (e) {
+    log('  시설 보기 실패: ' + e.message);
+  } finally {
+    peekBusy = false;
+  }
 }
 
 /**
@@ -515,7 +580,8 @@ async function runJob({ kind, cmdId, model, prompt, policy, decode = false, syst
     if (hb) clearInterval(hb);
     if (!bare) current = null;
   }
-  countUsage(r.calls);
+  // 다른 작업이 도는 동안 한 읽기·멈추기(bare)는 그 작업 시간에 이미 들어 있음: 여기서 세면 1시간 팝업 예상이 줄어듦
+  if (!(bare && current)) countUsage(r.calls);
   learnSizes(r.calls);
   log(`Claude 끝(${kind}, ${model}${r.warm ? ', 미리 켜 둠' : ''}): ${(r.ms / 1000).toFixed(1)}초${timing(r)}, 호출 ${r.calls.length}개, 거절 ${r.denials.length}개` +
     (r.timedOut ? ', 시간 초과' : '') + (r.killed && !r.timedOut ? ', 멈춤' : ''));
@@ -821,9 +887,7 @@ async function doRollCall(cmd, settings, gameRunning) {
   const wl = list.filter((x) => x.key === 'altering').map((x) => ({ ...x, key: 'works' }));
   const wr = parseRead(wl, r.calls);
   if (wl.length && !wr.problems.length) {
-    const now = Date.now();
-    const old = new Map((live.workshop || []).map((x) => [x.fac, x.visitAt]));
-    live.workshop = workshopRows(facilityTimes(wr.works, state.shop, { base: at, now }), null).map((x) => ({ ...x, visitAt: labor ? old.get(x.fac) ?? null : null }));
+    showWorks({ at, works: wr.works });
   }
   return { status: b.ok ? '완료' : '실패', result: b.result, rollCall: b.rollCall };
 }
@@ -1259,6 +1323,7 @@ function makePlan(read, settings, need, mode) {
   state.levelUnknown = (plan.levelUnknown || []).filter((n) => !state.lvAsked[n]).slice(0, 8);
   markLevelFacs(state.shop, plan.levelFacs);
   live.workshop = plan.workshop;
+  live.works = { at: Number.isFinite(read.at) ? read.at : now, works: read.works || [] };
   saveState();
   return plan;
 }
@@ -1474,6 +1539,13 @@ async function laborBatch(settings, gameRunning) {
     };
     cutTimer = setTimeout(tick, 5000);
   }
+  // 캐는 동안 몇 분마다 시설 상태 다시 읽기
+  const peekTimer = setInterval(() => {
+    if (!labor || labor.stop || !current || current.stopping || peekBusy) return;
+    const inf = current.handle.inflight();
+    const gatherAt = inf && /\sexecute_gathering(\s|$)/.test(inf.command) ? inf.startedAt : NaN;
+    if (peekDue({ now: Date.now(), appActive, gatherAt, readAt: live.works ? live.works.at : 0, triedAt: peekAt })) peekWorks(settings);
+  }, 5000);
   // 실행이 끝나면 같은 Claude가 다음 묶음용 상태도 읽는다(Claude를 한 번만 띄워 빠르게)
   const nextList = readList(settings, need);
   const batchAt = Date.now();
@@ -1499,9 +1571,14 @@ async function laborBatch(settings, gameRunning) {
       if (j < 0) j = run.findIndex((l) => l.cmd === call.command);
       idx = j >= 0 ? j + 1 : Math.max(idx, run.length);
       showLine();
+      // 가공을 받거나 넣은 바로 뒤: 시설 상태를 계산해서 묶음이 끝나기 전에 앱에 보냄
+      if (j >= 0 && c.outcome === 'ok' && (run[j].kind === 'collect' || run[j].kind === 'alter')) {
+        showWorks(worksAfter(live.works, run[j], state.shop, call.endedAt || Date.now()));
+        sendProgress(cmdId, live.planNow, true);
+      }
       if (j >= 0 && c.code === 'interrupted_by_attack') sendProgress(cmdId, `${run[j].text}: 공격받아 넘어짐(그 채집은 쉬고 다른 일)`);
     },
-  });
+  }).finally(() => clearInterval(peekTimer));
   if (cutTimer) clearTimeout(cutTimer);
   live.currentCmdId = '';
   live.planNow = '';

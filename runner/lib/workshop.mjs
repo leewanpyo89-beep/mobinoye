@@ -461,11 +461,20 @@ export function facilityTimes(works, shop, { base = Date.now(), now = base, unit
     let t = base + (prog.length ? Math.max(...prog.map((w) => Math.max(0, w.left || 0))) : 0) * 1000;
     let lastStart = base;
     // 가공 순서대로 끝나는 시각(앱 '지금 가공 중'이 지금 만드는 것·남은 시간·대기 개수를 셈)
-    const queue = prog.map((w) => ({ name: w.name, end: base + Math.max(0, w.left || 0) * 1000 }));
+    // sec: 그 1건의 가공 시간(초, 앱 진행 막대). 가공 중인 것은 배운 시간으로, 모르면 뺌. left가 null이면(시간 모르는 것을 방금 넣음) 줄에서 뺌
+    const queue = [];
+    const inLine = (w, end, sec) => {
+      if (w.left !== null) queue.push({ name: w.name, end, ...(sec > 0 ? { sec: Math.round(sec) } : {}) });
+    };
+    for (const w of prog) {
+      const left = Math.max(0, w.left || 0);
+      const whole = w.sec || ((shop && shop.alter && shop.alter[w.name]) || {}).sec || 0;
+      inLine(w, base + left * 1000, whole ? Math.max(whole, left) : 0);
+    }
     for (const w of wait) {
       lastStart = t;
       t += Math.max(0, w.left || 0) * 1000;
-      queue.push({ name: w.name, end: t });
+      inLine(w, t, w.left || 0);
     }
     const pending = prog.length + wait.length;
     const long = t - base > unitMs;
@@ -481,6 +490,65 @@ export function facilityTimes(works, shop, { base = Date.now(), now = base, unit
     });
   }
   return out;
+}
+
+/** 가공 현황을 ms만큼 뒤의 모습으로: 시설마다 차례로 1건씩 끝남(남은 시간을 모르는 것에서는 멈춤) */
+export function worksLater(works, ms) {
+  const time = new Map(); // 시설 → 아직 안 쓴 시간(초)
+  const order = [...(works || [])].sort((a, b) => (a.state === 'InProgress' ? 0 : 1) - (b.state === 'InProgress' ? 0 : 1));
+  const next = new Map();
+  for (const w of order) {
+    if (w.done) continue;
+    const t = time.has(w.facility) ? time.get(w.facility) : Math.max(0, ms) / 1000;
+    if (t < 0) continue; // 앞의 것이 아직 안 끝남
+    if (w.left !== null && w.left <= t) {
+      next.set(w, { ...w, done: true, state: 'Completed', left: 0 });
+      time.set(w.facility, t - w.left);
+    } else {
+      next.set(w, { ...w, state: 'InProgress', left: w.left === null ? null : w.left - t });
+      time.set(w.facility, -1);
+    }
+  }
+  return (works || []).map((w) => next.get(w) || w);
+}
+
+/**
+ * 가공을 받거나 넣은 바로 뒤의 가공 현황(게임을 다시 안 읽고 앱에 바로 보여 주려고 셈).
+ * cur: { at: 읽은 시각, works }, line: { kind: 'collect'|'alter', name, fac?, sec? }(collect는 name이 시설), at: 그 명령이 끝난 시각
+ * → { at, works }. 시설을 모르면 cur 그대로
+ */
+export function worksAfter(cur, line, shop, at) {
+  if (!cur || !line || !Number.isFinite(at)) return cur;
+  const works = worksLater(cur.works, at - cur.at);
+  if (line.kind === 'collect') return { at, works: works.filter((w) => !(w.done && w.facility === line.name)) };
+  if (line.kind !== 'alter') return cur;
+  const known = (shop && shop.alter && shop.alter[line.name]) || {};
+  const facility = line.fac || known.fac || (works.find((w) => w.name === line.name) || {}).facility;
+  if (!facility) return cur;
+  const sec = line.sec || known.sec || null;
+  const busy = works.some((w) => w.facility === facility && !w.done);
+  return { at, works: [...works, { name: line.name, facility, done: false, state: busy ? 'NotStarted' : 'InProgress', left: sec, ...(sec ? { sec } : {}) }] };
+}
+
+/** 계산으로 센 시설 상태와 게임에서 읽은 상태가 얼마나 다른지: { count: 남은·끝난 개수가 다른 시설 수, sec: 다 끝나는 시각 차이(초, 가장 큰 것) } */
+export function worksGap(calc, read, shop) {
+  const a = facilityTimes(worksLater(calc.works, read.at - calc.at), shop, { base: read.at });
+  const b = facilityTimes(read.works, shop, { base: read.at });
+  const out = { count: 0, sec: 0 };
+  for (const [fac, y] of b) {
+    const x = a.get(fac);
+    if (!x || x.total !== y.total) out.count++;
+    else out.sec = Math.max(out.sec, Math.round(Math.abs(x.end - y.end) / 1000));
+  }
+  return out;
+}
+
+/** 캐는 동안 시설 상태를 다시 읽을 때인지: 앱이 열려 있고, 캐기 시작한 지 좀 됐고, 마지막 확인·시도가 PEEK_MS 전 */
+export const PEEK_MS = 3 * 60_000;
+const PEEK_AFTER_MS = 20_000;
+export function peekDue({ now, appActive, gatherAt, readAt, triedAt = 0 }) {
+  if (!appActive || !Number.isFinite(gatherAt) || now - gatherAt < PEEK_AFTER_MS) return false;
+  return now - Math.max(readAt || 0, triedAt || 0) >= PEEK_MS;
 }
 
 /**
