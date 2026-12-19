@@ -543,6 +543,22 @@ export function worksGap(calc, read, shop) {
   return out;
 }
 
+/**
+ * 시설이 비어 있던 시간 더하기(실행기 기록 '빈 시간'). prev: 지난번 확인({ at, works }), at: 이번 확인 시각
+ * sum: { from, at, ms: { 시설: 빈 시간 } } | null(처음이면 여기서부터 셈). 지난 확인 뒤 다 끝나고부터 이번 확인까지가 빈 시간
+ */
+export function idleAdd(sum, prev, at, shop, facs) {
+  if (!sum || !prev) return { from: at, at, ms: Object.fromEntries(facs.map((f) => [f, 0])) };
+  if (!(at > sum.at)) return sum;
+  const t = facilityTimes(prev.works, shop, { base: prev.at });
+  const ms = { ...sum.ms };
+  for (const f of facs) {
+    const x = t.get(f);
+    ms[f] = (ms[f] || 0) + Math.max(0, at - Math.max(sum.at, x && x.pending ? x.end : 0));
+  }
+  return { ...sum, at, ms };
+}
+
 /** 캐는 동안 시설 상태를 다시 읽을 때인지: 앱이 열려 있고, 캐기 시작한 지 좀 됐고, 마지막 확인·시도가 PEEK_MS 전 */
 export const PEEK_MS = 3 * 60_000;
 const PEEK_AFTER_MS = 20_000;

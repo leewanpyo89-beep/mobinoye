@@ -37,9 +37,9 @@ import {
   CONSUMABLE_REASON, consumableFromMessage, consumableOf, nextKstAt,
   targetChain,
 } from './lib/plan.mjs';
-import { NIGHT_RAW_BATCH_MAX, RAW_PRODUCTS, buildRawPlan, buildSparePlan, learnBig, rawKey, rawMode, stockMade, stockNext, stockView, tally } from './lib/rawplan.mjs';
+import { NIGHT_RAW_BATCH_MAX, RAW_FACS, RAW_PRODUCTS, buildRawPlan, buildSparePlan, learnBig, rawKey, rawMode, stockMade, stockNext, stockView, tally } from './lib/rawplan.mjs';
 import { nightLeft, workChange } from './lib/work.mjs';
-import { cleanShop, emptyShop, facilityTimes, fillShop, learnDiff, learnFull, learnRead, markLevelFacs, nameAlter, peekDue, shopFromRows, shopRows, workshopRows, worksAfter, worksGap } from './lib/workshop.mjs';
+import { cleanShop, emptyShop, facilityTimes, fillShop, idleAdd, learnDiff, learnFull, learnRead, markLevelFacs, nameAlter, peekDue, shopFromRows, shopRows, workshopRows, worksAfter, worksGap } from './lib/workshop.mjs';
 
 const ONCE = process.argv.includes('--once');
 const RUNNER_ID = 'r' + randomUUID().replace(/-/g, '').slice(0, 15);
@@ -400,10 +400,16 @@ function workshopLive() {
   return Array.isArray(live.workshop) ? { workshop: live.workshop, ...(live.works ? { workshopAt: live.works.at } : {}) } : {};
 }
 
+/** 가공 현황({ at, works }) 기억. 노동 중이면 시설마다 비어 있던 시간도 셈(기록 '빈 시간') */
+function setWorks(cur) {
+  if (labor && labor.mode === '노동') labor.empty = idleAdd(labor.empty, live.works, cur.at, state.shop, RAW_FACS);
+  live.works = cur;
+}
+
 /** 확인한 가공 현황({ at, works })으로 시설 줄을 새로 만듦. 다음 방문 시각은 계획이 정한 것을 그대로 둠 */
 function showWorks(cur) {
   if (!cur) return;
-  live.works = cur;
+  setWorks(cur);
   const old = new Map((live.workshop || []).map((x) => [x.fac, x.visitAt]));
   live.workshop = workshopRows(facilityTimes(cur.works, state.shop, { base: cur.at, now: Date.now() }), null).map((x) => ({ ...x, visitAt: labor ? old.get(x.fac) ?? null : null }));
 }
@@ -1036,6 +1042,7 @@ async function endLabor(status, result, { defer = false } = {}) {
   const pct = l.last && typeof l.last.bagPct === 'number' ? ` · 가방 ${l.last.bagPct}%` : '';
   const text = `${String(result).slice(0, 300)} · 묶음 ${l.batch}개 · ${raw ? '늘어난 것' : '준비한 것'}: ${prepared || '없음'}${pct}`;
   log(`노동 끝: ${status} · ${text}`);
+  if (l.empty) log('  ' + emptyText(l.empty));
   notify(toastForResult(l.cmd, status, text));
   await sendResult(l.cmd.id, status, text, null);
 }
@@ -1323,7 +1330,7 @@ function makePlan(read, settings, need, mode) {
   state.levelUnknown = (plan.levelUnknown || []).filter((n) => !state.lvAsked[n]).slice(0, 8);
   markLevelFacs(state.shop, plan.levelFacs);
   live.workshop = plan.workshop;
-  live.works = { at: Number.isFinite(read.at) ? read.at : now, works: read.works || [] };
+  setWorks({ at: Number.isFinite(read.at) ? read.at : now, works: read.works || [] });
   saveState();
   return plan;
 }
@@ -1470,6 +1477,7 @@ async function laborBatch(settings, gameRunning) {
   const goldReads = run.filter((l) => l.kind === 'read' && String(l.key).startsWith('read:gold:g')).length;
   log(`${mode === '준비' ? '교환 준비' : night ? '야근' : '노동'} 묶음 ${n}: ${tally(run.filter((l) => !/^read:(items|gold):g/.test(String(l.key))).map((l) => l.text)).join(' / ')}${gReads ? ` (채집 앞뒤 가방 읽기 ${gReads}번${goldReads ? ` · 골드 ${goldReads}번` : ''})` : ''}`);
   if (plan.raw) log(`  시설 칸(넣은 뒤): ${fillText(plan.fill)}${plan.spareTime ? ' · 남는 시간: 요리·약품' : plan.prep ? ' · 팝업 전이라 칸을 가득 채워요' : ''}`);
+  if (plan.raw && labor.empty) log('  ' + emptyText(labor.empty));
   if (plan.raw) log('  쌓인 것: ' + plan.stockLines.map((x) => `${x.product} ${x.have}${x.coming ? `(+${x.coming})` : ''} · 원재료 ${x.rawBag}`).join(' / '));
   if (night) log(plan.raw ? `  야근: 긴 가공(기상 ${hhmm(plan.wakeAt)}까지): ${longsText(plan.longs)} · 남는 칸은 아랫단계로${plan.nightDone ? '(이번에 넣으면 끝)' : ''}` : `  야근: 시설마다 기상 ${hhmm(plan.wakeAt)}까지 끝나는 긴 가공만`);
   else if (visit.group.length && !plan.noCut) {
@@ -1794,7 +1802,7 @@ async function laborBatch(settings, gameRunning) {
   }
   labor.fishing = fishingAfter(labor.fishing, results); // 멈춤 성공·이미 멈춤·다른 행동 성공이면 지움, 낚시 성공이면 그 낚시
   saveState();
-  labor.gatherLog = [...labor.gatherLog, gathered].slice(-5);
+  labor.gatherLog = [...labor.gatherLog, gathered].slice(-20);
   if (night && plan.raw) labor.nightQuick = !!plan.quick; // 야근 마지막 묶음이었으면 다음에 넣고 끝
   // 실행 끝에 읽은 상태: 다 읽었으면 작업분을 바로 기록하고 다음 묶음에 씀
   const nr = finishRead(nextList, r.calls.filter((c) => !lineCalls.has(c)));
@@ -1914,6 +1922,12 @@ function newLabor(cmd, mode, extra = {}) {
 /** 아랫단계 시설 4곳의 찬 칸과 다 끝나는 시각: '목재 8/8(18:20까지) · 금속 3/8(18:40까지)' */
 function fillText(fill) {
   return (fill || []).map((f) => `${f.fac.replace(/ 가공 시설$/, '')} ${Math.min(f.used, f.slots)}/${f.slots}${f.end ? `(${hhmm(f.end)}까지)` : ''}`).join(' · ');
+}
+
+/** 노동을 켠 뒤 시설마다 비어 있던 시간: '빈 시간(노동 켠 뒤 63분): 목재 4분(6%) · 금속 2분(3%)' */
+function emptyText(e) {
+  const all = Math.max(1, e.at - e.from);
+  return `빈 시간(노동 켠 뒤 ${Math.round(all / 60_000)}분): ${Object.entries(e.ms).map(([f, ms]) => `${f.replace(/ 가공 시설$/, '')} ${Math.round(ms / 60_000)}분(${Math.round((ms / all) * 100)}%)`).join(' · ')}`;
 }
 
 /** 야근 긴 가공 계획: '금속 운철괴·합금강괴×6(07:50까지, 앞으로 넣을 것 3)' */
